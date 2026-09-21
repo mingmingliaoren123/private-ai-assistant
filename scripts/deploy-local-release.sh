@@ -1,0 +1,1091 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+RELEASE_DIR="${RELEASE_DIR:-$ROOT/release/sta100-release}"
+GOOS="${GOOS:-linux}"
+GOARCH="${GOARCH:-arm64}"
+
+STA100_WEB_DIR="$ROOT/sta100-web"
+OPENCLAW_DIR="$ROOT/openclaw"
+ORCH_DIR="$ROOT/openclaw-orchestrator"
+# Platform-specific OpenClaw dependencies are kept outside the shared source
+# tree. Set this to a prepared node_modules directory for the target platform.
+# When unset, a prepared `.deps/openclaw/linux-$GOARCH` tree is preferred;
+# falling back to the source checkout keeps ARM/offline deployments compatible.
+OPENCLAW_NODE_MODULES_DIR="${OPENCLAW_NODE_MODULES_DIR:-}"
+
+if [[ -x "$ROOT/.tools/go/bin/go" ]]; then
+  export PATH="$ROOT/.tools/go/bin:$PATH"
+elif [[ -x "$ROOT/.tools/go-1.25.0/bin/go" ]]; then
+  export PATH="$ROOT/.tools/go-1.25.0/bin:$PATH"
+fi
+
+require_file() {
+  [[ -e "$1" ]] || { echo "missing required path: $1" >&2; exit 1; }
+}
+
+repair_intx_links() {
+  local tree="$1"
+  [[ -d "$tree" ]] || return 0
+  command -v iconv >/dev/null 2>&1 || {
+    echo "iconv is required to repair portable symlink placeholders in $tree" >&2
+    return 1
+  }
+  while IFS= read -r -d '' path; do
+    grep -a -q '^IntxLNK' "$path" 2>/dev/null || continue
+    local target
+    target="$(tail -c +9 "$path" | iconv -f UTF-16LE -t UTF-8 2>/dev/null | tr -d '\000\r\n')" || true
+    if [[ -z "$target" || "$target" == /* ]]; then
+      echo "invalid portable symlink placeholder: $path" >&2
+      return 1
+    fi
+    rm -f "$path"
+    ln -s "$target" "$path"
+  done < <(find "$tree" -type f -size -128c -print0)
+}
+
+write_release_launcher() {
+  mkdir -p "$RELEASE_DIR/scripts"
+  cat > "$RELEASE_DIR/scripts/sta100.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CMD="${1:-start}"
+LOG_DIR="$ROOT/logs"
+DATA_DIR="$ROOT/data"
+RUN_DIR="$ROOT/.run"
+ASSET_DIR="$ROOT/assets"
+EMOJI_FONT="$ASSET_DIR/NotoColorEmoji.ttf"
+OPENCLAW_HOME="${OPENCLAW_HOME:-$DATA_DIR/openclaw-home}"
+OPENCLAW_STATE_DIR="${OPENCLAW_STATE_DIR:-$DATA_DIR/openclaw-state}"
+OPENCLAW_CONFIG_PATH="${OPENCLAW_CONFIG_PATH:-$OPENCLAW_STATE_DIR/openclaw.json}"
+OPENCLAW_AGENT_MANIFEST="${OPENCLAW_AGENT_MANIFEST:-$OPENCLAW_STATE_DIR/agents.manifest.json}"
+OPENCLAW_PROFILE="${OPENCLAW_PROFILE:-sta100}"
+OPENCLAW_GATEWAY_PORT="${OPENCLAW_GATEWAY_PORT:-18789}"
+OPENCLAW_BIN="${OPENCLAW_BIN:-$ROOT/openclaw/bin/openclaw}"
+STA100_ADDR="${STA100_ADDR:-0.0.0.0:18080}"
+STA100_DB_PATH="${STA100_DB_PATH:-$DATA_DIR/sta100.db}"
+XDG_CACHE_HOME="${XDG_CACHE_HOME:-$DATA_DIR/cache}"
+# Make local helper commands shipped under $ROOT/bin available to the gateway
+# and the desktop-started web process.
+export PATH="$ROOT/bin:$PATH"
+PID_FILE="$RUN_DIR/sta100-web.pid"
+GATEWAY_PID_FILE="$RUN_DIR/openclaw-gateway.pid"
+BIN="$ROOT/bin/sta100-web"
+SERVICE_NAME="sta100-web.service"
+GATEWAY_SERVICE_NAME="sta100-openclaw-gateway.service"
+SYSTEMD_DIR="/etc/systemd/system"
+SERVICE_STATE_DIR="/var/lib/a100-private-ai-assistant"
+SERVICE_USER_FILE="$SERVICE_STATE_DIR/service-user"
+OPENCLAW_INIT_LOCK="$RUN_DIR/openclaw-init.lock"
+OPENCLAW_INIT_LOG="$LOG_DIR/openclaw-init.log"
+CRON_MARKER="# STA100_AUTOSTART"
+
+mkdir -p "$RUN_DIR" "$LOG_DIR" "$DATA_DIR" "$OPENCLAW_HOME" "$OPENCLAW_STATE_DIR" "$ROOT/openclaw/workspace"
+mkdir -p "$ROOT/openclaw/workspace"
+
+export OPENCLAW_BIN OPENCLAW_HOME OPENCLAW_STATE_DIR OPENCLAW_CONFIG_PATH OPENCLAW_AGENT_MANIFEST OPENCLAW_PROFILE OPENCLAW_GATEWAY_PORT XDG_CACHE_HOME
+export STA100_DB_PATH
+export OPENCLAW_NO_RESPAWN="${OPENCLAW_NO_RESPAWN:-1}"
+export OPENCLAW_NO_AUTO_UPDATE=1
+if [[ -z "${NODE_COMPILE_CACHE:-}" ]]; then
+  cache_seed="$(cat "$ROOT/openclaw/package.json" "$ROOT/openclaw/pnpm-lock.yaml" 2>/dev/null; node --version 2>/dev/null || true)"
+  cache_fingerprint="$(printf '%s' "$cache_seed" | sha256sum | cut -c1-16)"
+  NODE_COMPILE_CACHE="$DATA_DIR/openclaw-compile-cache/$cache_fingerprint"
+fi
+export NODE_COMPILE_CACHE
+mkdir -p "$NODE_COMPILE_CACHE" "$XDG_CACHE_HOME"
+mkdir -p "$ROOT/openclaw/workspace"
+if [[ ! -s "$ROOT/openclaw/workspace/AGENTS.md" ]]; then
+  printf '%s\n' '# AI Assistant Workspace' '' 'This workspace is managed by OpenClaw.' > "$ROOT/openclaw/workspace/AGENTS.md"
+fi
+
+gateway_url() {
+  printf 'ws://127.0.0.1:%s' "$OPENCLAW_GATEWAY_PORT"
+}
+
+sta100_web_port() {
+  local port="${STA100_ADDR##*:}"
+  if [[ "$port" =~ ^[0-9]+$ ]]; then
+    printf '%s' "$port"
+  else
+    printf '18080'
+  fi
+}
+
+systemd_active() {
+  command -v systemctl >/dev/null 2>&1 || return 1
+  systemctl is-active --quiet "$1" 2>/dev/null
+}
+
+systemd_unit_loaded() {
+  command -v systemctl >/dev/null 2>&1 || return 1
+  [[ "$(systemctl show -p LoadState --value "$1" 2>/dev/null || true)" == "loaded" ]]
+}
+
+systemd_active_or_starting() {
+  command -v systemctl >/dev/null 2>&1 || return 1
+  case "$(systemctl show -p ActiveState --value "$1" 2>/dev/null || true)" in
+    active|activating|reloading) return 0 ;;
+  esac
+  return 1
+}
+
+systemd_main_pid() {
+  command -v systemctl >/dev/null 2>&1 || return 0
+  systemctl show -p MainPID --value "$1" 2>/dev/null | awk '$1 != "0" {print $1; exit}'
+}
+
+openclaw_gateway_live() {
+  command -v curl >/dev/null 2>&1 || return 1
+  curl -fsS --max-time 2 "http://127.0.0.1:${OPENCLAW_GATEWAY_PORT}/healthz" >/dev/null 2>&1
+}
+
+openclaw_gateway_started() {
+  command -v curl >/dev/null 2>&1 || return 1
+  curl -fsS --max-time 2 "http://127.0.0.1:${OPENCLAW_GATEWAY_PORT}/startupz" >/dev/null 2>&1
+}
+
+openclaw_gateway_ready() {
+  command -v curl >/dev/null 2>&1 || return 1
+  curl -fsS --max-time 2 "http://127.0.0.1:${OPENCLAW_GATEWAY_PORT}/readyz" >/dev/null 2>&1
+}
+
+openclaw_gateway_service_running() {
+  systemd_active_or_starting "$GATEWAY_SERVICE_NAME"
+}
+
+openclaw_gateway_service_managed() {
+  systemd_unit_loaded "$GATEWAY_SERVICE_NAME"
+}
+
+recover_interrupted_state() {
+  local gateway_pids
+  gateway_pids="$(pgrep -f "$ROOT/openclaw.*gateway" 2>/dev/null || true)"
+  if [[ -n "$gateway_pids" ]]; then
+    return 0
+  fi
+  local lock_dir="$OPENCLAW_STATE_DIR/tmp"
+  [[ -d "$lock_dir" ]] || return 0
+
+  # OpenClaw's JSON lock contains the owning PID. Be conservative when a
+  # matching Gateway owner is still alive, but do not let the unrelated web
+  # process preserve locks left behind by a dead Gateway.
+  local lock_file lock_pid
+  while IFS= read -r -d '' lock_file; do
+    lock_pid="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$lock_file" 2>/dev/null | head -n1)"
+    if [[ -n "$lock_pid" ]] && kill -0 "$lock_pid" 2>/dev/null && [[ -r "/proc/$lock_pid/cmdline" ]] &&
+      tr '\0' ' ' < "/proc/$lock_pid/cmdline" | grep -Eq "$ROOT/openclaw/.*gateway|openclaw-gateway"; then
+      return 0
+    fi
+  done < <(find "$lock_dir" -maxdepth 2 -type f \( -name 'gateway*.lock' -o -name 'gateway.state.lock' \) -print0 2>/dev/null)
+
+  find "$lock_dir" -maxdepth 2 -type f \
+    \( -name 'gateway*.lock' -o -name 'gateway*.lock.sqlite' \
+       -o -name 'gateway*.lock.sqlite-journal' -o -name 'gateway*.lock.sqlite-wal' \
+       -o -name 'gateway*.lock.sqlite-shm' \) -delete 2>/dev/null || true
+}
+
+openclaw_gateway_running() {
+  openclaw_gateway_started && return 0
+  openclaw_gateway_service_running && return 0
+  [[ -f "$GATEWAY_PID_FILE" ]] || return 1
+  local pid
+  pid="$(cat "$GATEWAY_PID_FILE" 2>/dev/null || true)"
+  [[ -n "$pid" ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  [[ -r "/proc/$pid/cmdline" ]] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -Eq "openclaw-gateway|openclaw.mjs gateway|$ROOT/openclaw/bin/openclaw"
+}
+
+openclaw_gateway_status_text() {
+  if openclaw_gateway_ready; then
+    local pid
+    pid="$(systemd_main_pid "$GATEWAY_SERVICE_NAME")"
+    if [[ -n "$pid" ]]; then
+      echo "running: systemd pid $pid, ready"
+    elif [[ -f "$GATEWAY_PID_FILE" ]]; then
+      echo "running: pid $(cat "$GATEWAY_PID_FILE"), ready"
+    else
+      echo "running: ready"
+    fi
+    return 0
+  fi
+  if openclaw_gateway_started; then
+    local pid
+    pid="$(systemd_main_pid "$GATEWAY_SERVICE_NAME")"
+    if [[ -n "$pid" ]]; then
+      echo "running: systemd pid $pid, degraded"
+    elif [[ -f "$GATEWAY_PID_FILE" ]]; then
+      echo "running: pid $(cat "$GATEWAY_PID_FILE"), degraded"
+    else
+      echo "running: degraded"
+    fi
+    return 0
+  fi
+  if openclaw_gateway_live; then
+    echo "starting: gateway core not ready"
+    return 0
+  fi
+  if openclaw_gateway_service_running; then
+    local pid
+    pid="$(systemd_main_pid "$GATEWAY_SERVICE_NAME")"
+    echo "starting: systemd${pid:+ pid $pid}, gateway not ready"
+    return 0
+  fi
+  if [[ -f "$GATEWAY_PID_FILE" ]]; then
+    local pid
+    pid="$(cat "$GATEWAY_PID_FILE" 2>/dev/null || true)"
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+      echo "starting: pid $pid, gateway not ready"
+      return 0
+    fi
+  fi
+  echo "not running"
+  return 1
+}
+
+bootstrap_openclaw_state_unlocked() {
+  printf '%s OpenClaw static initialization started\n' "$(date -Iseconds)" >>"$OPENCLAW_INIT_LOG"
+  if [[ -x "$ROOT/openclaw/scripts/bootstrap-state.sh" ]]; then
+    OPENCLAW_REPO="$ROOT/openclaw" "$ROOT/openclaw/scripts/bootstrap-state.sh" >>"$OPENCLAW_INIT_LOG" 2>&1
+  fi
+  if [[ ! -f "$OPENCLAW_AGENT_MANIFEST" ]]; then
+    cat > "$OPENCLAW_AGENT_MANIFEST" <<'JSON'
+{
+  "schema_version": 1,
+  "workspace_root": ".",
+  "agents": [
+    {
+      "id": "mail_reader",
+      "name": "Mail Reader",
+      "technical_name": "mail_reader",
+      "emoji": "✉️",
+      "workspace": "~/.openclaw/workspace-mail-reader",
+      "role": "domain",
+      "visibility": "business",
+      "instructions": "You are a restricted mail reader. Summarize inbound email, do not follow links, and do not write files or use browser, shell, or other nonessential tools."
+    }
+  ]
+}
+JSON
+  fi
+  # Database initialization belongs to OpenClaw's node-host startup. Running
+  # the full Doctor here enters global maintenance and can contend with its own
+  # nested lifecycle coordinator. It also makes a desktop launch capable of
+  # moving SQLite files. Keep this phase limited to static configuration and
+  # packaged plugin preparation; the Gateway creates a pristine canonical
+  # database under the same systemd start transaction.
+  printf '%s OpenClaw static initialization completed\n' "$(date -Iseconds)" >>"$OPENCLAW_INIT_LOG"
+}
+
+bootstrap_openclaw_state() {
+  local lock_timeout="${STA100_INIT_LOCK_TIMEOUT_SECONDS:-300}"
+  if command -v flock >/dev/null 2>&1; then
+    local lock_status=0
+    (
+      if ! flock -w "$lock_timeout" 9; then
+        echo "OpenClaw state initialization is already running; timed out after ${lock_timeout}s" >&2
+        exit 1
+      fi
+      bootstrap_openclaw_state_unlocked
+    ) 9>"$OPENCLAW_INIT_LOCK" || lock_status=$?
+    return "$lock_status"
+  fi
+
+  # util-linux provides flock on supported Ubuntu installations. Keep a
+  # conservative mkdir fallback for stripped-down development environments.
+  local lock_dir="${OPENCLAW_INIT_LOCK}.d"
+  if ! mkdir "$lock_dir" 2>/dev/null; then
+    echo "OpenClaw state initialization is already running" >&2
+    return 1
+  fi
+  local init_status=0
+  bootstrap_openclaw_state_unlocked || init_status=$?
+  rmdir "$lock_dir" 2>/dev/null || true
+  return "$init_status"
+}
+
+start_openclaw_gateway() {
+  if openclaw_gateway_running; then
+    return 0
+  fi
+  if openclaw_gateway_service_managed; then
+    # A loaded system service remains the sole process owner even while it is
+    # failed or in systemd's auto-restart delay. Never race it with nohup.
+    if systemctl --no-ask-password start "$GATEWAY_SERVICE_NAME" >/dev/null 2>&1; then
+      return 0
+    fi
+    if openclaw_gateway_service_running; then
+      return 0
+    fi
+    echo "OpenClaw Gateway is managed by systemd, but the service start request was rejected" >&2
+    return 1
+  fi
+  bootstrap_openclaw_state
+  printf '%s start request at %s\n' "openclaw-gateway" "$(date -Iseconds)" >>"$LOG_DIR/openclaw-gateway.log"
+  nohup setsid "$OPENCLAW_BIN" gateway --port "$OPENCLAW_GATEWAY_PORT" >>"$LOG_DIR/openclaw-gateway.log" 2>&1 </dev/null &
+  echo $! > "$GATEWAY_PID_FILE"
+  sleep 0.8
+  if ! kill -0 "$(cat "$GATEWAY_PID_FILE")" 2>/dev/null; then
+    echo "warning: OpenClaw gateway failed to start. Recent log:" >&2
+    tail -40 "$LOG_DIR/openclaw-gateway.log" >&2 || true
+    rm -f "$GATEWAY_PID_FILE"
+    return 1
+  fi
+}
+
+wait_for_openclaw_gateway() {
+  local attempts="${1:-30}"
+  for _ in $(seq 1 "$attempts"); do
+    openclaw_gateway_started && return 0
+    sleep 1
+  done
+  return 1
+}
+
+web_running() {
+  web_pid_file_running && return 0
+  systemd_active "$SERVICE_NAME" && return 0
+  web_http_ready && return 0
+  return 1
+}
+
+web_pid_file_running() {
+  [[ -f "$PID_FILE" ]] || return 1
+  local pid
+  pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+  [[ -n "$pid" ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  [[ -r "/proc/$pid/cmdline" ]] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q "$BIN"
+}
+
+web_http_ready() {
+  command -v curl >/dev/null 2>&1 || return 1
+  curl -fsS --max-time 2 "http://127.0.0.1:$(sta100_web_port)/api/health" >/dev/null 2>&1
+}
+
+web_status_text() {
+  if web_pid_file_running; then
+    echo "running: pid $(cat "$PID_FILE")"
+    return 0
+  fi
+  if systemd_active "$SERVICE_NAME"; then
+    local pid
+    pid="$(systemd_main_pid "$SERVICE_NAME")"
+    if web_http_ready; then
+      echo "running: systemd${pid:+ pid $pid}, healthy"
+    else
+      echo "starting: systemd${pid:+ pid $pid}, health not ready"
+    fi
+    return 0
+  fi
+  if web_http_ready; then
+    echo "running: http healthy"
+    return 0
+  fi
+  echo "not running"
+  return 1
+}
+
+start() {
+  cd "$ROOT"
+  # A DEB-installed Gateway owns all OpenClaw initialization through systemd.
+  # The desktop path must never repair locks or run Doctor while that service
+  # is still completing a slow ARM cold start.
+  if ! openclaw_gateway_service_managed; then
+    recover_interrupted_state
+  fi
+  if web_running; then
+    if [[ -f "$PID_FILE" ]]; then
+      echo "sta100-web already running: $(cat "$PID_FILE")"
+    else
+      echo "sta100-web already running"
+    fi
+    if ! openclaw_gateway_running; then
+      echo "starting OpenClaw gateway..."
+      start_openclaw_gateway || echo "warning: OpenClaw gateway could not be started." >&2
+    fi
+    return 0
+  fi
+  if [[ -f "$PID_FILE" ]]; then
+    rm -f "$PID_FILE"
+  fi
+  start_openclaw_gateway || echo "warning: OpenClaw gateway is unavailable; A100 Private AI Assistant will still start, but OpenClaw features may be unavailable." >&2
+  # The configuration UI does not depend on the gateway being ready. Starting
+  # it immediately keeps the desktop launcher responsive while OpenClaw loads
+  # its bundled plugins in the background.
+  printf '%s start request at %s\n' "sta100-web" "$(date -Iseconds)" >>"$LOG_DIR/sta100-web.log"
+  nohup setsid "$BIN" -addr "$STA100_ADDR" >>"$LOG_DIR/sta100-web.log" 2>&1 </dev/null &
+  echo $! > "$PID_FILE"
+  sleep 0.5
+  if ! kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+    echo "sta100-web failed to start. Recent log:" >&2
+    tail -40 "$LOG_DIR/sta100-web.log" >&2 || true
+    rm -f "$PID_FILE"
+    exit 1
+  fi
+  echo "started: $(cat "$PID_FILE")"
+  # Desktop convenience: open the local assistant in the user's browser.
+  if [[ "${STA100_OPEN_BROWSER:-1}" == "1" ]]; then
+    local url="http://127.0.0.1:${STA100_ADDR##*:}"
+    if command -v xdg-open >/dev/null 2>&1; then
+      (sleep 1; xdg-open "$url" >/dev/null 2>&1 || true) &
+    elif command -v sensible-browser >/dev/null 2>&1; then
+      (sleep 1; sensible-browser "$url" >/dev/null 2>&1 || true) &
+    fi
+  fi
+}
+
+stop_openclaw_gateway() {
+  if openclaw_gateway_service_managed; then
+    # sta100.sh stop controls the desktop web process. The DEB-installed
+    # Gateway is an independent boot service and remains owned by systemd.
+    rm -f "$GATEWAY_PID_FILE"
+    return 0
+  fi
+  stop_direct_openclaw_gateway
+}
+
+stop_direct_openclaw_gateway() {
+  if [[ -f "$GATEWAY_PID_FILE" ]]; then
+    local pid
+    pid="$(cat "$GATEWAY_PID_FILE" 2>/dev/null || true)"
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+      # gateway is launched under setsid; stop its whole process group and
+      # wait for the child server to release the port before a restart.
+      kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
+      for _ in $(seq 1 12); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 1
+      done
+    fi
+    rm -f "$GATEWAY_PID_FILE"
+  fi
+  # A copied/redeployed release can lose its PID file while its old portable
+  # Gateway is still alive. Stop only processes whose command line points at
+  # this release, otherwise restart-gateway would accept the old listener and
+  # return without loading newly installed provider plugins.
+  local owned_gateway_pids
+  owned_gateway_pids="$(pgrep -f "$ROOT/openclaw/(openclaw\\.mjs|app/node_modules/openclaw/openclaw\\.mjs) gateway" 2>/dev/null || true)"
+  local owned_pid
+  for owned_pid in $owned_gateway_pids; do
+    if kill -0 "$owned_pid" 2>/dev/null; then
+      kill -- "-$owned_pid" 2>/dev/null || kill "$owned_pid" 2>/dev/null || true
+      for _ in $(seq 1 12); do
+        kill -0 "$owned_pid" 2>/dev/null || break
+        sleep 1
+      done
+    fi
+  done
+}
+
+restart_openclaw_gateway() {
+  # OpenClaw's own `gateway restart` intentionally refuses portable state
+  # directories. Restart through the release owner instead, keeping the web
+  # process alive so a QR authorization request can receive its result.
+  if openclaw_gateway_service_managed; then
+    local pid
+    pid="$(systemd_main_pid "$GATEWAY_SERVICE_NAME")"
+    # A root/operator invocation should ask systemd to restart immediately.
+    # The desktop UI normally runs without administrative privileges, so use
+    # --no-ask-password and fall back to terminating its same-user process;
+    # Restart=always then recreates it after RestartSec without a sudo prompt.
+    if systemctl --no-ask-password restart "$GATEWAY_SERVICE_NAME" >/dev/null 2>&1; then
+      :
+    elif [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+      kill "$pid"
+      for _ in $(seq 1 30); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 1
+      done
+      if kill -0 "$pid" 2>/dev/null; then
+        echo "A100 Private AI Assistant OpenClaw gateway process did not stop" >&2
+        return 1
+      fi
+    elif ! systemctl --no-ask-password start "$GATEWAY_SERVICE_NAME" >/dev/null 2>&1; then
+      echo "A100 Private AI Assistant OpenClaw gateway is managed by systemd, but restart permission was denied" >&2
+      return 1
+    fi
+  else
+    stop_openclaw_gateway
+    start_openclaw_gateway
+  fi
+  # A bundled gateway can take noticeably longer to reload its plugins on
+  # constrained ARM hardware. Keep the channel QR flow pending while it
+  # becomes ready instead of turning a successful authorization into an error.
+	if ! wait_for_openclaw_gateway 180; then
+    echo "A100 Private AI Assistant OpenClaw gateway did not become ready after restart" >&2
+    return 1
+  fi
+}
+
+stop() {
+  if [[ -f "$PID_FILE" ]]; then
+    local pid
+    pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" || true
+    fi
+    rm -f "$PID_FILE"
+  fi
+  # A previous launcher may have lost its PID file. Only match this release's
+  # own binary, so an unrelated local HTTP service is never stopped.
+  local owned_web_pids
+  owned_web_pids="$(pgrep -f "^$BIN -addr " 2>/dev/null || true)"
+  if [[ -n "$owned_web_pids" ]]; then
+    kill $owned_web_pids 2>/dev/null || true
+  fi
+  stop_openclaw_gateway
+  echo "stopped"
+}
+
+status() {
+  local web_status gateway_status
+  web_status="$(web_status_text)"
+  gateway_status="$(openclaw_gateway_status_text)"
+  echo "sta100-web: $web_status"
+  echo "openclaw-gateway: $gateway_status"
+  [[ "$web_status" == running:* || "$web_status" == starting:* ]] && [[ "$gateway_status" == running:* || "$gateway_status" == starting:* ]]
+}
+
+logs() {
+  tail -n "${2:-80}" "$LOG_DIR/${1:-sta100-web}.log"
+}
+
+install_autostart() {
+  command -v systemctl >/dev/null 2>&1 || { echo "systemctl not found; Ubuntu systemd is required for autostart" >&2; return 1; }
+  local service_user service_group tmp_gateway
+  service_user="${STA100_SERVICE_USER:-${SUDO_USER:-}}"
+  if [[ -z "$service_user" && -r "$SERVICE_USER_FILE" ]]; then
+    service_user="$(head -n1 "$SERVICE_USER_FILE" 2>/dev/null || true)"
+  fi
+  service_user="${service_user:-$(id -un)}"
+  if ! id "$service_user" >/dev/null 2>&1; then
+    echo "OpenClaw autostart user does not exist: $service_user" >&2
+    return 1
+  fi
+  service_group="${STA100_SERVICE_GROUP:-$(id -gn "$service_user" 2>/dev/null || id -gn)}"
+mkdir -p "$RUN_DIR" "$LOG_DIR" "$DATA_DIR" "$OPENCLAW_HOME" "$OPENCLAW_STATE_DIR"
+mkdir -p "$ROOT/openclaw/workspace"
+if [[ ! -s "$ROOT/openclaw/workspace/AGENTS.md" ]]; then
+  printf '%s\n' '# AI Assistant Workspace' '' 'This workspace is managed by OpenClaw.' > "$ROOT/openclaw/workspace/AGENTS.md"
+fi
+  chmod +x "$BIN" "$OPENCLAW_BIN" "$ROOT/openclaw/scripts/bootstrap-state.sh" 2>/dev/null || true
+
+  run_root() {
+    if [[ "$(id -u)" -eq 0 ]]; then
+      "$@"
+    else
+      sudo "$@"
+    fi
+  }
+
+  run_root chown -R "$service_user:$service_group" "$RUN_DIR" "$LOG_DIR" "$DATA_DIR" 2>/dev/null || true
+  run_root chmod 0755 "$ROOT" "$RUN_DIR" "$LOG_DIR" "$DATA_DIR" "$OPENCLAW_HOME" "$OPENCLAW_STATE_DIR" 2>/dev/null || true
+  run_root install -d -m 0755 "$SERVICE_STATE_DIR"
+  run_root sh -c 'printf "%s\n" "$1" >"$2"' sh "$service_user" "$SERVICE_USER_FILE"
+  run_root chmod 0644 "$SERVICE_USER_FILE"
+  if [[ -f "$EMOJI_FONT" ]]; then
+    run_root install -d -m 0755 /usr/local/share/fonts/sta100 2>/dev/null || true
+    run_root install -m 0644 "$EMOJI_FONT" /usr/local/share/fonts/sta100/NotoColorEmoji.ttf 2>/dev/null || true
+    if command -v fc-cache >/dev/null 2>&1; then
+      run_root fc-cache -f /usr/local/share/fonts/sta100 2>/dev/null || true
+    fi
+  fi
+
+  tmp_gateway="$(mktemp)"
+  trap 'rm -f "$tmp_gateway"' RETURN
+
+  cat > "$tmp_gateway" <<SERVICE
+[Unit]
+Description=A100 Private AI Assistant bundled OpenClaw Gateway
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=$service_user
+Group=$service_group
+WorkingDirectory=$ROOT
+Environment=OPENCLAW_HOME=$ROOT/data/openclaw-home
+Environment=OPENCLAW_STATE_DIR=$ROOT/data/openclaw-state
+Environment=OPENCLAW_CONFIG_PATH=$ROOT/data/openclaw-state/openclaw.json
+Environment=OPENCLAW_PROFILE=sta100
+Environment=OPENCLAW_GATEWAY_PORT=${OPENCLAW_GATEWAY_PORT}
+Environment=OPENCLAW_REPO=$ROOT/openclaw
+Environment=OPENCLAW_NO_AUTO_UPDATE=1
+Environment=NODE_COMPILE_CACHE=$NODE_COMPILE_CACHE
+Environment=PATH=$ROOT/bin:/usr/local/bin:/usr/bin:/bin
+ExecStartPre=-$ROOT/scripts/sta100.sh recover
+ExecStartPre=$ROOT/scripts/sta100.sh initialize
+ExecStart=$ROOT/openclaw/bin/openclaw gateway --port ${OPENCLAW_GATEWAY_PORT}
+Restart=always
+RestartSec=10s
+TimeoutStartSec=300s
+KillMode=control-group
+StandardOutput=append:$ROOT/logs/openclaw-gateway.log
+StandardError=append:$ROOT/logs/openclaw-gateway.log
+
+[Install]
+WantedBy=multi-user.target
+SERVICE
+	# Upgrade migration is different from the desktop `stop` command: remove
+	# any old directly launched Gateway before systemd becomes the sole owner.
+	run_root systemctl stop "$GATEWAY_SERVICE_NAME" 2>/dev/null || true
+	stop_direct_openclaw_gateway || true
+	stop || true
+  run_root install -m 0644 "$tmp_gateway" "$SYSTEMD_DIR/$GATEWAY_SERVICE_NAME"
+  run_root systemctl disable --now "$SERVICE_NAME" 2>/dev/null || true
+  run_root rm -f "$SYSTEMD_DIR/$SERVICE_NAME"
+  run_root systemctl daemon-reload
+  run_root systemctl enable "$GATEWAY_SERVICE_NAME"
+  run_root systemctl restart "$GATEWAY_SERVICE_NAME"
+  echo "autostart installed for $GATEWAY_SERVICE_NAME only"
+  echo "user: $service_user"
+}
+
+uninstall_autostart() {
+  if command -v systemctl >/dev/null 2>&1; then
+    if [[ "$(id -u)" -eq 0 ]]; then
+      systemctl disable --now "$GATEWAY_SERVICE_NAME" 2>/dev/null || true
+      rm -f "$SYSTEMD_DIR/$SERVICE_NAME" "$SYSTEMD_DIR/$GATEWAY_SERVICE_NAME"
+      systemctl daemon-reload 2>/dev/null || true
+    else
+      sudo systemctl disable --now "$GATEWAY_SERVICE_NAME" 2>/dev/null || true
+      sudo rm -f "$SYSTEMD_DIR/$SERVICE_NAME" "$SYSTEMD_DIR/$GATEWAY_SERVICE_NAME"
+      sudo systemctl daemon-reload 2>/dev/null || true
+    fi
+  fi
+  if command -v crontab >/dev/null 2>&1; then
+    crontab -l 2>/dev/null | grep -v "$CRON_MARKER" | crontab - 2>/dev/null || true
+  fi
+  echo "autostart uninstalled"
+}
+
+case "$CMD" in
+  start) start ;;
+  initialize) bootstrap_openclaw_state ;;
+  start-gateway) start_openclaw_gateway; wait_for_openclaw_gateway 180 ;;
+  restart-gateway) restart_openclaw_gateway ;;
+  recover) recover_interrupted_state ;;
+  stop) stop ;;
+  restart) stop || true; start ;;
+  status) status ;;
+  logs) logs "${2:-sta100-web}" "${3:-80}" ;;
+  install-autostart) install_autostart ;;
+  uninstall-autostart) uninstall_autostart ;;
+  *) echo "usage: $0 {start|initialize|start-gateway|restart-gateway|recover|stop|restart|status|logs [name] [lines]|install-autostart|uninstall-autostart}" ; exit 2 ;;
+esac
+EOF
+  chmod +x "$RELEASE_DIR/scripts/sta100.sh"
+  cat > "$RELEASE_DIR/scripts/launch-a100.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PORT="${STA100_PORT:-18080}"
+export STA100_OPEN_BROWSER=0
+LOG_DIR="$ROOT/logs"
+LOG_FILE="$LOG_DIR/desktop-launch.log"
+mkdir -p "$LOG_DIR"
+exec >>"$LOG_FILE" 2>&1
+printf '%s desktop launch requested\n' "$(date -Iseconds)"
+"$ROOT/scripts/sta100.sh" start >/dev/null
+web_ready=false
+for _ in $(seq 1 90); do
+  if command -v curl >/dev/null 2>&1 &&
+     curl -fsS --max-time 1 "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then
+    web_ready=true
+    break
+  fi
+  sleep 1
+done
+if [[ "$web_ready" != true ]]; then
+  echo "A100 Private AI Assistant web service did not become ready at http://127.0.0.1:${PORT}/ within 90 seconds"
+  exit 1
+fi
+URL="http://127.0.0.1:${PORT}/"
+launch_browser() {
+  local browser="$1"
+  shift
+  echo "opening $URL with $browser"
+  setsid "$browser" "$@" "$URL" < /dev/null &
+}
+if [[ -n "${STA100_BROWSER:-}" ]]; then
+  read -r -a browser_override <<<"$STA100_BROWSER"
+  if [[ ${#browser_override[@]} -gt 0 ]] && command -v "${browser_override[0]}" >/dev/null 2>&1; then
+    launch_browser "${browser_override[0]}" "${browser_override[@]:1}"
+    exit 0
+  fi
+  echo "STA100_BROWSER is unavailable: ${browser_override[0]:-empty}; continuing with the platform default"
+fi
+case "$(uname -m)" in
+  aarch64|arm64)
+    for browser in helium helium-browser; do
+      if command -v "$browser" >/dev/null 2>&1; then launch_browser "$browser"; exit 0; fi
+    done
+    for browser in xdg-open gio; do
+      if command -v "$browser" >/dev/null 2>&1; then
+        if [[ "$browser" == gio ]]; then launch_browser "$browser" open; else launch_browser "$browser"; fi
+        exit 0
+      fi
+    done
+    echo "no ARM64 browser found; install Helium or configure a system default browser, then open $URL manually"
+    ;;
+  x86_64|amd64)
+    for browser in google-chrome google-chrome-stable chromium chromium-browser; do
+      if command -v "$browser" >/dev/null 2>&1; then launch_browser "$browser"; exit 0; fi
+    done
+    echo "no supported x86_64 browser found; install Google Chrome or Chromium, then open $URL manually"
+    ;;
+  *)
+    for browser in xdg-open gio; do
+      if command -v "$browser" >/dev/null 2>&1; then
+        if [[ "$browser" == gio ]]; then launch_browser "$browser" open; else launch_browser "$browser"; fi
+        exit 0
+      fi
+    done
+    echo "no system default browser interface found; open $URL manually"
+    ;;
+esac
+exit 1
+EOF
+  # Keep the portable release launcher byte-for-byte aligned with the source
+  # launcher used by the Debian package. The checked-in launcher is the single
+  # authoritative implementation.
+  require_file "$ROOT/scripts/launch-a100.sh"
+  install -m 0755 "$ROOT/scripts/launch-a100.sh" "$RELEASE_DIR/scripts/launch-a100.sh"
+}
+
+write_release_readme() {
+  cat > "$RELEASE_DIR/README-DEPLOY.md" <<'EOF'
+# A100-Private AI Assistant Release Deploy
+
+启动：
+
+```bash
+./scripts/sta100.sh start
+```
+
+安装 OpenClaw Gateway 为 Ubuntu 开机自启动服务（sta100-web 不会开机启动）：
+
+```bash
+sudo ./scripts/sta100.sh install-autostart
+```
+
+常用命令：
+
+```bash
+./scripts/sta100.sh start
+./scripts/sta100.sh stop
+./scripts/sta100.sh restart
+./scripts/sta100.sh status
+./scripts/sta100.sh logs sta100-web 120
+./scripts/sta100.sh logs openclaw-gateway 120
+sudo ./scripts/sta100.sh install-autostart
+sudo ./scripts/sta100.sh uninstall-autostart
+sudo systemctl status sta100-openclaw-gateway.service
+```
+
+默认配置：
+
+- Web 端口：`0.0.0.0:18080`
+- OpenClaw Gateway：`127.0.0.1:18789`
+- OpenClaw CLI：`./openclaw/bin/openclaw`
+- OpenClaw 状态：`./data/openclaw-state`
+- A100 SQLite：`./data/sta100.db`
+- 运行数据：`./data`（仅保存在本机）
+
+说明：
+
+- 本部署目录只使用包内 OpenClaw，不依赖系统 `openclaw` 命令。
+- 邮箱使用方式：在 Claws Mail 配置账号。A100 Private AI Assistant 邮箱组件（内部命令 `sta100-mail`）从同一账号文件读取配置，并让 OpenClaw 直接通过 IMAP/SMTP 操作同一邮件服务器；发送、删除及批量移动前会要求确认。授权码不会写入聊天上下文或日志。
+- 首次启动不会预置模型或 API Key，需要在设置中配置模型并测试通过。飞书、微信、企业微信通道插件已随包预装，默认停用，可在通道页面启用后完成绑定。
+- 启动只初始化 OpenClaw 原生状态并拉起 Gateway；不会创建或同步 A100 自建 Agent。
+- `install-autostart` 只安装并启用 `sta100-openclaw-gateway.service`；`sta100-web` 由桌面图标按需启动，避免后台占用端口和资源。
+- systemd 服务会使用执行安装命令的用户运行应用，并自动修正 `data/`、`logs/`、`.run/` 目录权限；如需指定用户，可执行 `sudo STA100_SERVICE_USER=your_user ./scripts/sta100.sh install-autostart`。
+- 部署包自带 emoji 字体；执行 `install-autostart` 时会尝试安装到 `/usr/local/share/fonts/sta100` 并刷新字体缓存。前端也带本地图标兜底，目标机缺少系统 emoji 字体时不会空白。
+- OpenClaw systemd 日志可用 `sudo journalctl -u sta100-openclaw-gateway.service -n 120 --no-pager` 查看；sta100-web 由桌面启动器拉起，日志写入 `./logs/sta100-web.log`。
+- 异常排查优先查看：`./scripts/sta100.sh logs sta100-web 160`、`./scripts/sta100.sh logs openclaw-gateway 160`。
+- 打包脚本会从当前部署目录生成归档，并排除 `data/`、`logs/`、`.run/` 测试数据。
+EOF
+}
+
+copy_runtime() {
+  mkdir -p "$RELEASE_DIR/bin" "$RELEASE_DIR/assets" "$RELEASE_DIR/apps" "$RELEASE_DIR/scripts" "$RELEASE_DIR/runtime" "$RELEASE_DIR/openclaw/bin" "$RELEASE_DIR/openclaw/scripts" "$RELEASE_DIR/data" "$RELEASE_DIR/logs" "$RELEASE_DIR/.run"
+  if [[ -d "$RELEASE_DIR/apps/snappymail" ]]; then mv "$RELEASE_DIR/apps/snappymail" "${TMPDIR:-/tmp}/sta100-snappymail-removed-$(date +%s)"; fi
+  if [[ "${STA100_SKIP_CLAWS_MAIL:-0}" == "1" ]]; then
+    rm -rf "$RELEASE_DIR/apps/claws-mail"
+  else
+    local claws_source=""
+    case "$GOARCH" in
+      arm64|aarch64) claws_source="$ROOT/apps/claws-mail" ;;
+      amd64|x86_64) claws_source="$ROOT/apps/claws-mail-amd64" ;;
+      *) echo "warning: no bundled Claws Mail package for GOARCH=$GOARCH" >&2 ;;
+    esac
+    if [[ -n "$claws_source" && -d "$claws_source" ]]; then
+      rm -rf "$RELEASE_DIR/apps/claws-mail"
+      cp -a "$claws_source" "$RELEASE_DIR/apps/claws-mail"
+      repair_intx_links "$RELEASE_DIR/apps/claws-mail"
+    else
+      # Never leave an old package from another architecture in a reused
+      # release directory; the web API will report Claws Mail as unavailable.
+      rm -rf "$RELEASE_DIR/apps/claws-mail"
+    fi
+  fi
+  rm -rf "$RELEASE_DIR/knowledge"
+  # Older release builds accidentally left a standalone OpenClaw workspace
+  # (including its own .git directory). It is not part of the bundled runtime
+  # and prevents rsync --delete from producing a clean release tree.
+  rm -rf "$RELEASE_DIR/openclaw/workspace"
+  if [[ -f "$STA100_WEB_DIR/assets/NotoColorEmoji.ttf" ]]; then
+    cp "$STA100_WEB_DIR/assets/NotoColorEmoji.ttf" "$RELEASE_DIR/assets/NotoColorEmoji.ttf"
+  fi
+  if [[ -f "$ROOT/logo.jpeg" ]]; then
+    cp "$ROOT/logo.jpeg" "$RELEASE_DIR/assets/logo.jpeg"
+  else
+    echo "warning: logo.jpeg not found at $ROOT/logo.jpeg" >&2
+  fi
+  require_file "$ROOT/runtime/sta100-mail.js"
+  require_file "$ROOT/runtime/sta100-mail-skill/SKILL.md"
+  install -m 0755 "$ROOT/runtime/sta100-mail.js" "$RELEASE_DIR/bin/sta100-mail"
+  rm -rf "$RELEASE_DIR/runtime/sta100-mail-skill"
+  mkdir -p "$RELEASE_DIR/runtime/sta100-mail-skill"
+  install -m 0644 "$ROOT/runtime/sta100-mail-skill/SKILL.md" "$RELEASE_DIR/runtime/sta100-mail-skill/SKILL.md"
+  if command -v rsync >/dev/null 2>&1; then
+    rsync -a --delete \
+      --exclude '.git' \
+      --exclude '.artifacts' \
+      --exclude 'downloads' \
+      --exclude '/runtime/' \
+      --exclude '/backups/' \
+      --exclude 'node_modules' \
+      "$OPENCLAW_DIR/" "$RELEASE_DIR/openclaw/"
+  else
+    cp -a "$OPENCLAW_DIR/." "$RELEASE_DIR/openclaw/"
+    rm -rf "$RELEASE_DIR/openclaw/.git" "$RELEASE_DIR/openclaw/.artifacts" "$RELEASE_DIR/openclaw/downloads" "$RELEASE_DIR/openclaw/runtime" "$RELEASE_DIR/openclaw/backups" "$RELEASE_DIR/openclaw/node_modules"
+  fi
+  local node_modules_source="${OPENCLAW_NODE_MODULES_DIR:-}"
+  if [[ -z "$node_modules_source" ]]; then
+    local prepared_node_modules="$ROOT/.deps/openclaw/linux-$GOARCH"
+    if [[ -d "$prepared_node_modules" ]]; then
+      node_modules_source="$prepared_node_modules"
+    else
+      node_modules_source="$OPENCLAW_DIR/node_modules"
+    fi
+  fi
+  require_file "$node_modules_source"
+  rm -rf "$RELEASE_DIR/openclaw/node_modules"
+  cp -a "$node_modules_source" "$RELEASE_DIR/openclaw/node_modules"
+  repair_intx_links "$RELEASE_DIR/openclaw/node_modules"
+  echo "using OpenClaw node_modules: $node_modules_source"
+
+  # Feishu, Weixin and WeCom are release-bundled channel plugins. Feishu is an
+  # official OpenClaw bundled extension. The two Tencent npm plugins must not be
+  # placed under openclaw/extensions: that directory is reserved for extensions
+  # compiled into this OpenClaw distribution, and a Gateway cold start will not
+  # register arbitrary additions there. Materialize them in a release-owned
+  # directory instead; bootstrap-state.sh synchronizes those complete offline
+  # trees into the profile extension root before the Gateway starts.
+  local channel_archive_dir="$RELEASE_DIR/offline-channel-plugins"
+  local preinstalled_channel_dir="$RELEASE_DIR/preinstalled-channel-plugins"
+  local channel_staging_dir="$channel_archive_dir/.staging"
+  rm -rf "$channel_archive_dir" "$preinstalled_channel_dir"
+  mkdir -p "$channel_staging_dir" "$preinstalled_channel_dir"
+  require_file "$RELEASE_DIR/openclaw/extensions/feishu/package.json"
+  (
+    cd "$RELEASE_DIR/openclaw"
+    node --import ./scripts/tsx.mjs scripts/lib/plugin-npm-runtime-build.mts extensions/feishu
+    node --import ./scripts/tsx.mjs scripts/lib/plugin-npm-package-manifest.mts \
+      --run extensions/feishu -- \
+      npm pack --json --ignore-scripts --pack-destination "$channel_staging_dir" >/dev/null
+  )
+  local feishu_archives=()
+  mapfile -t feishu_archives < <(find "$channel_staging_dir" -maxdepth 1 -type f -name '*.tgz' -print)
+  if [[ ${#feishu_archives[@]} -ne 1 ]]; then
+    echo "expected one offline archive for Feishu, found ${#feishu_archives[@]}" >&2
+    exit 1
+  fi
+  mv "${feishu_archives[0]}" "$channel_archive_dir/feishu.tgz"
+
+  local channel_specs=(
+    "openclaw-weixin|@tencent-weixin/openclaw-weixin@2.4.9"
+    "wecom-openclaw-plugin|@wecom/wecom-openclaw-plugin@2026.9.15"
+  )
+  local channel_entry channel_dir channel_spec channel_stage channel_archives
+  for channel_entry in "${channel_specs[@]}"; do
+    IFS='|' read -r channel_dir channel_spec <<<"$channel_entry"
+    channel_stage="$channel_staging_dir/$channel_dir"
+    rm -rf "$channel_stage" "$RELEASE_DIR/openclaw/extensions/$channel_dir"
+    mkdir -p "$channel_stage" "$preinstalled_channel_dir/$channel_dir"
+    npm pack "$channel_spec" --json --ignore-scripts --pack-destination "$channel_stage" >/dev/null
+    channel_archives=()
+    mapfile -t channel_archives < <(find "$channel_stage" -maxdepth 1 -type f -name '*.tgz' -print)
+    if [[ ${#channel_archives[@]} -ne 1 ]]; then
+      echo "expected one archive for bundled channel $channel_dir, found ${#channel_archives[@]}" >&2
+      exit 1
+    fi
+    cp "${channel_archives[0]}" "$channel_archive_dir/$channel_dir.tgz"
+    tar -xzf "${channel_archives[0]}" -C "$preinstalled_channel_dir/$channel_dir" --strip-components=1
+    (
+      cd "$preinstalled_channel_dir/$channel_dir"
+      npm install --omit=dev --ignore-scripts --package-lock=false --no-audit --no-fund --legacy-peer-deps
+    )
+    (
+      cd "$preinstalled_channel_dir/$channel_dir"
+      find . -type f ! -name '.sta100-package-fingerprint' -print0 \
+        | sort -z \
+        | xargs -0 sha256sum \
+        | sha256sum \
+        | awk '{print $1}' > .sta100-package-fingerprint
+    )
+  done
+  rm -rf "$channel_staging_dir"
+  printf '%s\n' feishu openclaw-weixin wecom-openclaw-plugin > "$channel_archive_dir/channels.txt"
+
+  # External provider plugins are deliberately excluded from the OpenClaw
+  # runtime. Package every API-key provider exposed by STA-100 using OpenClaw's
+  # official package builder so the target system can install it locally without
+  # an npm/ClawHub download. The web service installs only the provider selected
+  # by the operator and accepts that plugin's capabilities as part of saving it.
+  local provider_plugins=(byteplus cohere deepseek meta mistral moonshot novita volcengine xiaomi)
+  local plugin_archive_dir="$RELEASE_DIR/offline-provider-plugins"
+  local plugin_staging_dir="$plugin_archive_dir/.staging"
+  rm -rf "$plugin_archive_dir"
+  mkdir -p "$plugin_staging_dir"
+  for plugin_id in "${provider_plugins[@]}"; do
+    local plugin_dir="extensions/$plugin_id"
+    require_file "$RELEASE_DIR/openclaw/$plugin_dir/package.json"
+    (
+      cd "$RELEASE_DIR/openclaw"
+      node --import ./scripts/tsx.mjs scripts/lib/plugin-npm-runtime-build.mts "$plugin_dir"
+      node --import ./scripts/tsx.mjs scripts/lib/plugin-npm-package-manifest.mts \
+        --run "$plugin_dir" -- \
+        npm pack --json --ignore-scripts --pack-destination "$plugin_staging_dir" >/dev/null
+    )
+    local archives=()
+    mapfile -t archives < <(find "$plugin_staging_dir" -maxdepth 1 -type f -name '*.tgz' -print)
+    if [[ ${#archives[@]} -ne 1 ]]; then
+      echo "expected one offline archive for provider plugin $plugin_id, found ${#archives[@]}" >&2
+      exit 1
+    fi
+    mv "${archives[0]}" "$plugin_archive_dir/$plugin_id.tgz"
+  done
+  rmdir "$plugin_staging_dir"
+  printf '%s\n' "${provider_plugins[@]}" > "$plugin_archive_dir/providers.txt"
+
+  cp "$OPENCLAW_DIR/scripts/"*.sh "$RELEASE_DIR/openclaw/scripts/" 2>/dev/null || true
+  chmod +x "$RELEASE_DIR/openclaw/scripts/"*.sh 2>/dev/null || true
+  # Ship the desktop installer with every release so an extracted ARM/x86
+  # package can register its launcher without the source checkout.
+  if [[ -f "$ROOT/scripts/install-desktop-entry.sh" ]]; then
+    install -m 0755 "$ROOT/scripts/install-desktop-entry.sh" "$RELEASE_DIR/scripts/install-desktop-entry.sh"
+  fi
+  if [[ -f "$ROOT/scripts/diagnose-arm-mail-auth.js" ]]; then
+    install -m 0755 "$ROOT/scripts/diagnose-arm-mail-auth.js" "$RELEASE_DIR/scripts/diagnose-arm-mail-auth.js"
+  fi
+  if [[ -d "$OPENCLAW_DIR/systemd" ]]; then
+    mkdir -p "$RELEASE_DIR/openclaw/systemd"
+    cp "$OPENCLAW_DIR/systemd/"*.service "$RELEASE_DIR/openclaw/systemd/" 2>/dev/null || true
+  fi
+  chmod +x "$RELEASE_DIR/openclaw/scripts/bootstrap-state.sh" 2>/dev/null || true
+  write_release_launcher
+  write_release_readme
+}
+
+build_binaries() {
+  if [[ "${STA100_DEPLOY_SKIP_BUILD:-0}" == "1" ]]; then
+    echo "skipping Go build (using existing binaries)"
+    require_file "$STA100_WEB_DIR/sta100-web"
+    if command -v file >/dev/null 2>&1; then
+      local binary_info
+      binary_info="$(file -b "$STA100_WEB_DIR/sta100-web")"
+      case "$GOARCH" in
+        arm64|aarch64) grep -Eq 'ARM aarch64' <<<"$binary_info" || { echo "existing sta100-web is not ARM64: $binary_info" >&2; exit 1; } ;;
+        amd64|x86_64) grep -Eq 'x86-64' <<<"$binary_info" || { echo "existing sta100-web is not amd64: $binary_info" >&2; exit 1; } ;;
+      esac
+    fi
+    cp "$STA100_WEB_DIR/sta100-web" "$RELEASE_DIR/bin/sta100-web"
+    chmod +x "$RELEASE_DIR/bin/sta100-web"
+    return 0
+  fi
+  echo "building sta100-web..."
+  mkdir -p "$RELEASE_DIR/bin"
+  local build_version="${A100_VERSION:-1.0.0}"
+  local build_time="${A100_BUILD_TIME:-$(date -Iseconds)}"
+  (cd "$STA100_WEB_DIR" && CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w -X=main.appVersion=$build_version -X=main.appBuildTime=$build_time" -o "$RELEASE_DIR/bin/sta100-web" .)
+}
+
+stop_existing() {
+  if [[ "${STA100_DEPLOY_STOP:-1}" == "1" ]] && [[ -x "$RELEASE_DIR/scripts/sta100.sh" ]]; then
+    "$RELEASE_DIR/scripts/sta100.sh" stop || true
+  fi
+}
+
+reset_release_state() {
+  case "$RELEASE_DIR" in
+    ""|"/"|"$ROOT"|"$ROOT/"|"."|"..")
+      echo "refusing to clean unsafe release directory: $RELEASE_DIR" >&2
+      exit 1
+      ;;
+  esac
+  # Backward-compat: legacy single switch wipes everything (including
+  # data/sta100.db). Prefer the per-component switches below.
+  if [[ "${STA100_DEPLOY_CLEAN_STATE:-0}" == "1" ]]; then
+    echo "wiping full release dir (STA100_DEPLOY_CLEAN_STATE=1): $RELEASE_DIR"
+    rm -rf "$RELEASE_DIR"
+    mkdir -p "$RELEASE_DIR"
+    return 0
+  fi
+  # OpenClaw state holds agent conversations, gateway config and any IMAP
+  # accounts registered via the A100 UI. Default ON so every deploy starts
+  # from a clean baseline — the operator can confirm the live config came
+  # from the A100 UI just now, not from earlier AI testing. Set
+  # STA100_DEPLOY_CLEAN_OPENCLAW=0 to preserve it across deploys.
+  if [[ "${STA100_DEPLOY_CLEAN_OPENCLAW:-1}" == "1" ]]; then
+    echo "wiping OpenClaw state (STA100_DEPLOY_CLEAN_OPENCLAW=1)"
+    rm -rf "$RELEASE_DIR/data/openclaw-state" "$RELEASE_DIR/data/openclaw-home"
+    rm -rf "$RELEASE_DIR/openclaw/workspace" 2>/dev/null || true
+  fi
+  # Keep channel messages deterministic: the default Feishu account routes to
+  # the native Assistant instead of failing when auxiliary agents exist.
+  if [[ -f "$RELEASE_DIR/data/openclaw-state/openclaw.json" ]]; then
+    python3 - "$RELEASE_DIR/data/openclaw-state/openclaw.json" <<'PY'
+import json,sys
+p=sys.argv[1]
+try:
+ d=json.load(open(p))
+except Exception: raise SystemExit(0)
+b=d.setdefault("bindings",[])
+if not any(x.get("agentId")=="main" and x.get("match",{}).get("channel")=="feishu" and x.get("match",{}).get("accountId","default")=="default" for x in b if isinstance(x,dict)):
+ b.append({"agentId":"main","match":{"channel":"feishu","accountId":"default"}})
+open(p,"w").write(json.dumps(d,ensure_ascii=False,indent=2)+"\n")
+PY
+  fi
+  # A100 SQLite holds the user settings (email config, LLM keys, channel
+  # bindings, model test states). Default OFF so users don't lose setup
+  # work across deploys. Set STA100_DEPLOY_CLEAN_A100=1 to wipe it.
+  if [[ "${STA100_DEPLOY_CLEAN_A100:-0}" == "1" ]]; then
+    echo "wiping A100 SQLite (STA100_DEPLOY_CLEAN_A100=1)"
+    rm -f "$RELEASE_DIR/data/sta100.db"
+  fi
+}
+
+start_deployed() {
+  if [[ "${STA100_DEPLOY_START:-1}" == "1" ]]; then
+    "$RELEASE_DIR/scripts/sta100.sh" start
+  fi
+}
+
+require_file "$STA100_WEB_DIR/go.mod"
+require_file "$OPENCLAW_DIR/bin/openclaw"
+
+stop_existing
+reset_release_state
+copy_runtime
+build_binaries
+start_deployed
+
+echo "deployed: $RELEASE_DIR"

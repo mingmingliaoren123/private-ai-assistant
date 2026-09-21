@@ -1,0 +1,208 @@
+package orchestrator
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestWeixinAccountIDsNeedingReloadDoesNotInterruptExistingAccountForNewLogin(t *testing.T) {
+	got := weixinAccountIDsNeedingReload([]string{"existing", "new"}, []string{"existing"}, "new")
+	if len(got) != 0 {
+		t.Fatalf("reload accounts = %#v, want none for a new account", got)
+	}
+}
+
+func TestWeixinAccountIDsNeedingReloadTargetsExistingCompletedAccount(t *testing.T) {
+	got := weixinAccountIDsNeedingReload(
+		[]string{"existing", "other"},
+		[]string{"existing", "other"},
+		"other",
+	)
+	if len(got) != 1 || got[0] != "other" {
+		t.Fatalf("reload accounts = %#v, want [other]", got)
+	}
+}
+
+func TestWeixinAccountIDsNeedingReloadFallsBackForAlreadyBoundReply(t *testing.T) {
+	got := weixinAccountIDsNeedingReload(
+		[]string{"existing", "existing", ""},
+		[]string{"existing", "removed"},
+		"",
+	)
+	if len(got) != 1 || got[0] != "existing" {
+		t.Fatalf("reload accounts = %#v, want [existing]", got)
+	}
+}
+
+func TestWeixinAccountBindingsConfiguredRequiresWildcardAndEveryExactAccount(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "openclaw.json")
+	service := New(Config{ConfigPath: configPath, StateDir: dir})
+	writeConfig := func(bindings []any) {
+		t.Helper()
+		payload, err := json.Marshal(map[string]any{"bindings": bindings})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(configPath, payload, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	binding := func(accountID string) map[string]any {
+		return map[string]any{"agentId": "main", "match": map[string]any{
+			"channel": "openclaw-weixin", "accountId": accountID,
+		}}
+	}
+
+	writeConfig([]any{binding("*"), binding("wx-one")})
+	if service.weixinAccountBindingsConfigured([]string{"wx-one", "wx-two"}) {
+		t.Fatal("missing exact account binding was accepted")
+	}
+	writeConfig([]any{binding("wx-one"), binding("wx-two")})
+	if service.weixinAccountBindingsConfigured([]string{"wx-one", "wx-two"}) {
+		t.Fatal("missing wildcard binding was accepted")
+	}
+	writeConfig([]any{binding("*"), binding("wx-one"), binding("wx-two")})
+	if !service.weixinAccountBindingsConfigured([]string{"wx-one", "wx-two"}) {
+		t.Fatal("complete Weixin routing bindings were rejected")
+	}
+}
+
+func TestEnsureChannelBindingInConfigKeepsWeixinWildcardIdempotent(t *testing.T) {
+	root := map[string]any{}
+	ensureChannelBindingInConfig(root, "openclaw-weixin", "*", "main")
+	ensureChannelBindingInConfig(root, "openclaw-weixin", "*", "main")
+	bindings, _ := root["bindings"].([]any)
+	if len(bindings) != 1 {
+		t.Fatalf("bindings = %#v, want one wildcard binding", bindings)
+	}
+}
+
+func TestStartWeixinQRPreparesWildcardBeforePluginLogin(t *testing.T) {
+	service := newWeixinBridgeTestService(t, `
+export const weixinPlugin = { gateway: {
+  loginWithQrStart: async () => ({message:"network unavailable", sessionKey:"session-1"}),
+  loginWithQrWait: async () => ({connected:false}),
+}};
+`)
+	_, err := service.StartWeixinQR(t.Context(), "default")
+	if err == nil || !strings.Contains(err.Error(), "network unavailable") {
+		t.Fatalf("error = %v, want plugin failure", err)
+	}
+	raw, err := os.ReadFile(service.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(raw, &root); err != nil {
+		t.Fatal(err)
+	}
+	bindings, _ := root["bindings"].([]any)
+	if len(bindings) != 1 {
+		t.Fatalf("bindings = %#v, want prepared Weixin wildcard", bindings)
+	}
+	binding, _ := bindings[0].(map[string]any)
+	match, _ := binding["match"].(map[string]any)
+	if binding["agentId"] != "main" || match["channel"] != "openclaw-weixin" || match["accountId"] != "*" {
+		t.Fatalf("prepared binding = %#v", binding)
+	}
+}
+
+func TestWeixinQRBridgeUsesStructuredPluginAPI(t *testing.T) {
+	service := newWeixinBridgeTestService(t, `
+export const weixinPlugin = { gateway: {
+  loginWithQrStart: async () => ({qrDataUrl:"https://wx.example/first", message:"ready", sessionKey:"session-1"}),
+  loginWithQrWait: async () => {
+    process.stdout.write("https://wx.example/refreshed\n");
+    return {connected:true, accountId:"wx-account", message:"connected"};
+  },
+}};
+`)
+	bridge, initial, err := service.startWeixinQRBridge(context.Background(), "test-session", "default", 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.close()
+	if initial.Type != "qr" || initial.QRURL != "https://wx.example/first" {
+		t.Fatalf("initial reply = %#v", initial)
+	}
+	refreshed, err := bridge.next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refreshed.Type != "qr" || refreshed.QRURL != "https://wx.example/refreshed" {
+		t.Fatalf("refresh reply = %#v", refreshed)
+	}
+	completed, err := bridge.next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if completed.Type != "complete" || !completed.Connected || completed.AccountID != "wx-account" {
+		t.Fatalf("completion reply = %#v", completed)
+	}
+}
+
+func TestWeixinQRBridgeReturnsPluginError(t *testing.T) {
+	service := newWeixinBridgeTestService(t, `
+export const weixinPlugin = { gateway: {
+  loginWithQrStart: async () => ({message:"network unavailable", sessionKey:"session-1"}),
+  loginWithQrWait: async () => ({connected:false}),
+}};
+`)
+	_, _, err := service.startWeixinQRBridge(context.Background(), "test-session", "default", 3*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "network unavailable") {
+		t.Fatalf("error = %v, want plugin failure", err)
+	}
+}
+
+func TestWeixinQRBridgeInitialTimeoutStopsProcess(t *testing.T) {
+	service := newWeixinBridgeTestService(t, `
+export const weixinPlugin = { gateway: {
+  loginWithQrStart: async () => new Promise(() => {}),
+  loginWithQrWait: async () => ({connected:false}),
+}};
+`)
+	started := time.Now()
+	_, _, err := service.startWeixinQRBridge(context.Background(), "test-session", "default", 100*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "生成微信二维码超时") {
+		t.Fatalf("error = %v, want timeout", err)
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("timeout took %s", elapsed)
+	}
+}
+
+func newWeixinBridgeTestService(t *testing.T, channelModule string) *Service {
+	t.Helper()
+	releaseRoot := t.TempDir()
+	openClawRoot := filepath.Join(releaseRoot, "openclaw")
+	bin := filepath.Join(openClawRoot, "bin", "openclaw")
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := filepath.Join(releaseRoot, "data", "openclaw-state")
+	pluginRoot := filepath.Join(stateDir, "extensions", "openclaw-weixin")
+	modulePath := filepath.Join(pluginRoot, "dist", "src", "channel.js")
+	if err := os.MkdirAll(filepath.Dir(modulePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginRoot, "package.json"), []byte(`{"type":"module"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(modulePath, []byte(channelModule), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(stateDir, "openclaw.json")
+	if err := os.WriteFile(configPath, []byte(`{"gateway":{"port":1}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return New(Config{BinaryPath: bin, ConfigPath: configPath, StateDir: stateDir})
+}

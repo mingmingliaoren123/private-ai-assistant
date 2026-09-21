@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#f7f7f9">
+  <title>A100-Private AI Assistant</title>
+  <link rel="icon" href="assets/logo.jpeg" type="image/jpeg">
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+  <div id="toastRegion" class="toast-region" aria-live="polite"></div>
+
+  <button type="button" class="theme-toggle" id="themeToggle" hidden aria-label="Toggle color theme" title="切换色彩模式">
+    <span class="theme-toggle-icon" id="themeToggleIcon" aria-hidden="true"></span>
+    <span id="themeToggleLabel">Dark</span>
+  </button>
+
+  <main class="auth-screen" id="authScreen" aria-labelledby="authTitle"></main>
+
+  <div class="app-shell" id="appShell" hidden>
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <span class="brand-logo-frame"><img class="brand-logo" src="assets/logo.jpeg" alt="A100 Private AI Assistant"></span>
+        <strong class="brand-title">A100 Private AI Assistant</strong>
+        <button class="icon-button sidebar-close" id="sidebarClose" data-action="close-sidebar" aria-label="Close navigation" title="Close navigation">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+
+      <nav class="main-nav" aria-label="Main navigation">
+        <button class="nav-item active" data-page="model"><span class="nav-emoji">⚙️</span><span>LLM</span></button>
+        <button class="nav-item" data-page="channels"><span class="nav-emoji">💬</span><span>Channel</span></button>
+        <button class="nav-item" data-page="apps"><span class="nav-emoji">🧩</span><span>Application</span></button>
+        <button class="nav-item" data-page="system"><span class="nav-emoji">🖥️</span><span>System</span></button>
+        <button class="nav-item" data-page="upgrade"><span class="nav-emoji">⬆️</span><span>Upgrade</span></button>
+        <!-- Business modules are intentionally omitted from this appliance build. -->
+        <span hidden data-page="overview"></span>
+        <span hidden data-page="agents"></span>
+      </nav>
+
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <button class="icon-button menu-button" id="menuButton" data-action="open-sidebar" aria-label="Open navigation" title="Open navigation"><i data-lucide="menu"></i></button>
+        <div class="page-heading">
+          <span class="eyebrow sr-only" id="pageEyebrow">A100 / Workspace</span>
+          <h1 class="sr-only" id="pageTitle">📊 Overview</h1>
+        </div>
+        <div class="topbar-actions">
+          <span id="openClawTopbarEntry"></span>
+          <label class="language-select" aria-label="Language"><select data-lang-select><option value="en">English</option><option value="zh">中文</option></select></label>
+        </div>
+      </header>
+
+      <main id="pageRoot" tabindex="-1"></main>
+
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="modalBackdrop" hidden>
+    <section class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <header class="modal-header">
+        <div><span class="eyebrow" id="modalEyebrow">A100 Private AI Assistant</span><h2 id="modalTitle">Details</h2></div>
+        <button class="icon-button" data-action="close-modal" aria-label="Close" title="Close"><i data-lucide="x"></i></button>
+      </header>
+      <div class="modal-body" id="modalBody"></div>
+      <footer class="modal-footer" id="modalFooter"></footer>
+    </section>
+  </div>
+
+  <div class="drawer-backdrop" id="drawerBackdrop" hidden>
+    <aside class="drawer" id="drawer" aria-labelledby="drawerTitle">
+      <header class="drawer-header">
+        <div><span class="eyebrow" id="drawerEyebrow">Details</span><h2 id="drawerTitle">Record details</h2></div>
+        <button class="icon-button" data-action="close-drawer" aria-label="Close" title="Close"><i data-lucide="x"></i></button>
+      </header>
+      <div class="drawer-body" id="drawerBody"></div>
+    </aside>
+  </div>
+
+  <div class="command-backdrop" id="commandBackdrop" hidden>
+    <section class="command-panel" role="dialog" aria-modal="true" aria-label="Global search">
+      <label><i data-lucide="search"></i><input id="commandInput" placeholder="Search customers, orders, products or files"><kbd>ESC</kbd></label>
+      <div id="commandResults"></div>
+    </section>
+  </div>
+
+  <script src="assets/lucide.min.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

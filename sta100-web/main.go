@@ -1,0 +1,1015 @@
+package main
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"openclaw-orchestrator/orchestrator"
+)
+
+const (
+	channelInstallTimeout   = 5 * time.Minute
+	channelUninstallTimeout = 5 * time.Minute
+	channelQRTimeout        = 5 * time.Minute
+	channelLoginTimeout     = 2 * time.Minute
+	channelStatusTimeout    = 12 * time.Second
+	modelOperationTimeout   = 5 * time.Minute
+	modelActivationTimeout  = 3 * time.Minute
+)
+
+var (
+	appVersion   = "1.0.0"
+	appBuildTime = "development"
+)
+
+//go:embed index.html assets/*
+var ui embed.FS
+
+type healthResponse struct {
+	Status    string `json:"status"`
+	Service   string `json:"service"`
+	Prototype bool   `json:"prototype"`
+	Time      string `json:"time"`
+}
+
+// openClawService is the STA-100 HTTP adapter. OpenClaw discovery, CLI calls,
+// model validation and manifest synchronization live in the reusable package.
+type openClawService struct {
+	service *orchestrator.Service
+}
+
+func main() {
+	addr := flag.String("addr", ":8080", "HTTP listen address")
+	flag.Parse()
+
+	openClaw := newOpenClawService()
+	if err := openClaw.service.RepairConfiguredProviderModels(); err != nil {
+		log.Printf("OpenClaw model configuration repair warning: %v", err)
+	}
+	store, err := newBusinessStore()
+	if err != nil {
+		log.Fatalf("initialize A100 Private AI Assistant business database: %v", err)
+	}
+	defer store.Close()
+	business := newBusinessAPI(store, openClaw)
+	if err := business.migrateMailCredentialVault(); err != nil {
+		log.Printf("mail credential vault migration warning: %v", err)
+	}
+	if err := business.writeOpenClawMailContext(business.emailSettings(context.Background())); err != nil {
+		log.Printf("Claws Mail bridge context bootstrap warning: %v", err)
+	}
+	files := http.FileServer(http.FS(ui))
+	staticFiles := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The UI is embedded and changes are deployed by restarting this local
+		// service, so stale browser assets must not survive a refresh.
+		w.Header().Set("Cache-Control", "no-store, max-age=0")
+		files.ServeHTTP(w, r)
+	})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/health", healthHandler)
+	protectedAPI := http.NewServeMux()
+	protectedAPI.HandleFunc("/api/v1/openclaw/status", openClaw.statusHandler)
+	protectedAPI.HandleFunc("/api/v1/openclaw/operation-state", openClaw.operationStateHandler)
+	protectedAPI.HandleFunc("/api/v1/openclaw/restart", openClaw.restartHandler)
+	protectedAPI.HandleFunc("/api/v1/openclaw/dashboard", openClaw.dashboardHandler)
+	protectedAPI.HandleFunc("/api/v1/openclaw/providers", openClaw.providersHandler)
+	protectedAPI.HandleFunc("/api/v1/openclaw/models", openClaw.modelsHandler)
+	protectedAPI.HandleFunc("/api/v1/openclaw/models/default", openClaw.defaultModelHandler)
+	protectedAPI.HandleFunc("/api/v1/openclaw/models/auth", openClaw.modelAuthHandler)
+	protectedAPI.HandleFunc("/api/v1/openclaw/plugins", openClaw.pluginsHandler)
+	protectedAPI.HandleFunc("/api/v1/openclaw/plugins/", openClaw.pluginHandler)
+	protectedAPI.HandleFunc("/api/v1/openclaw/channels", openClaw.channelsHandler)
+	protectedAPI.HandleFunc("/api/v1/openclaw/channels/", openClaw.channelHandler)
+	protectedAPI.Handle("/api/v1/", business)
+	// Local appliance mode: API is available without a browser login session.
+	mux.Handle("/api/v1/", protectedAPI)
+	mux.Handle("/", staticFiles)
+
+	log.Printf("A100 Private AI Assistant web service listening on %s", *addr)
+	log.Printf("OpenClaw CLI: %s", valueOrUnavailable(openClaw.service.BinaryPath()))
+	log.Printf("A100 Private AI Assistant database: %s", store.path)
+	log.Fatal(http.ListenAndServe(*addr, requestLog(securityHeaders(mux))))
+}
+
+func (s *openClawService) restartHandler(w http.ResponseWriter, r *http.Request) {
+	if !allowMutation(w, r, http.MethodPost) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	if _, err := s.service.RunGatewayRestart(ctx); err != nil {
+		writeOpenClawError(w, err)
+		return
+	}
+	if err := s.service.WaitForGatewayReady(ctx); err != nil {
+		writeOpenClawError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"restarted": true})
+}
+
+func (s *openClawService) operationStateHandler(w http.ResponseWriter, r *http.Request) {
+	if !allowMethod(w, r, http.MethodGet) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, s.service.OperationState(ctx))
+}
+
+func newOpenClawService() *openClawService {
+	return &openClawService{service: orchestrator.Discover("")}
+}
+
+func healthHandler(w http.ResponseWriter, r *http.Request) {
+	if !allowMethod(w, r, http.MethodGet) {
+		return
+	}
+	writeJSON(w, http.StatusOK, healthResponse{
+		Status:    "ok",
+		Service:   "sta100-web",
+		Prototype: false,
+		Time:      time.Now().Format(time.RFC3339),
+	})
+}
+
+func (s *openClawService) statusHandler(w http.ResponseWriter, r *http.Request) {
+	if !allowMethod(w, r, http.MethodGet) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	status, err := s.service.Status(ctx)
+	if err != nil {
+		writeOpenClawError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *openClawService) dashboardHandler(w http.ResponseWriter, r *http.Request) {
+	if !allowMethod(w, r, http.MethodGet) {
+		return
+	}
+	readiness := s.service.GatewayReadiness(r.Context(), false)
+	if !readiness.Ready {
+		if readiness.State == "failed" {
+			writeOpenClawError(w, orchestrator.ErrGatewayFailed)
+		} else {
+			writeOpenClawError(w, orchestrator.ErrGatewayStarting)
+		}
+		return
+	}
+	// The upstream runtime has a product-level OpenAI fallback. STA-100 must not
+	// expose that fallback as an application model. When no STA-100 model exists,
+	// Open the native model-management page instead of a new chat: users can
+	// still enter OpenClaw without receiving a misleading failure, while no
+	// conversation is started with an implicit fallback model.
+	modelConfigurationRequired := strings.TrimSpace(s.service.ModelSnapshot().DefaultModel) == ""
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	dashboard, err := s.service.Dashboard(ctx)
+	if err != nil {
+		writeOpenClawError(w, err)
+		return
+	}
+	// Always enter the native default Assistant when an application model is
+	// available. Without one, direct to native model management rather than
+	// creating a chat session.
+	baseURL := firstNonEmptyString(dashboard.BrowserURL, dashboard.URL, dashboard.HTTPURL)
+	if dashboard.BrowserURL = dashboardEntryURL(baseURL, modelConfigurationRequired); dashboard.BrowserURL != "" {
+		dashboard.URL = dashboard.BrowserURL
+	}
+	dashboard.ModelConfigurationRequired = modelConfigurationRequired
+	writeJSON(w, http.StatusOK, dashboard)
+}
+
+func dashboardEntryURL(baseURL string, modelConfigurationRequired bool) string {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		return ""
+	}
+	if modelConfigurationRequired {
+		return baseURL + "/settings/model-providers"
+	}
+	return baseURL + "/new?agent=main"
+}
+
+func (s *openClawService) providersHandler(w http.ResponseWriter, r *http.Request) {
+	if !allowMethod(w, r, http.MethodGet) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	models, err := s.service.Models(ctx)
+	if err != nil {
+		writeOpenClawError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"catalogVersion": models.CatalogVersion,
+		"providers":      models.Providers,
+	})
+}
+
+func (s *openClawService) modelsHandler(w http.ResponseWriter, r *http.Request) {
+	if !allowMethod(w, r, http.MethodGet) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	models, err := s.service.Models(ctx)
+	if err != nil {
+		writeOpenClawError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, models)
+}
+
+func (s *openClawService) defaultModelHandler(w http.ResponseWriter, r *http.Request) {
+	if !allowMutation(w, r, http.MethodPut) {
+		return
+	}
+	var request struct {
+		Model string `json:"model"`
+	}
+	if err := decodeJSONBody(w, r, &request); err != nil {
+		return
+	}
+	models := s.service.ModelSnapshot()
+	selectedModels := make([]string, 0, len(models.ConfiguredModels)+1)
+	for _, model := range models.ConfiguredModels {
+		selectedModels = append(selectedModels, model.Key)
+	}
+	selectedModels = normalizedSelectedModels(request.Model, selectedModels)
+	ctx, cancel := context.WithTimeout(r.Context(), modelOperationTimeout)
+	defer cancel()
+	if err := s.service.ApplyModelConfigMutation(ctx, orchestrator.ModelConfigMutation{
+		DefaultModel:   strings.TrimSpace(request.Model),
+		SelectedModels: selectedModels,
+	}); err != nil {
+		writeOpenClawError(w, err)
+		return
+	}
+	syncStatus := s.service.BeginConfiguredModelSync("")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"updated": true, "defaultModel": strings.TrimSpace(request.Model),
+		"gatewaySyncState": syncStatus.State, "gatewaySyncError": syncStatus.Error,
+	})
+}
+
+func (s *openClawService) modelAuthHandler(w http.ResponseWriter, r *http.Request) {
+	if !allowMutation(w, r, http.MethodPost) {
+		return
+	}
+	var request struct {
+		Provider string `json:"provider"`
+		APIKey   string `json:"apiKey"`
+	}
+	if err := decodeJSONBody(w, r, &request); err != nil {
+		return
+	}
+	provider := strings.ToLower(strings.TrimSpace(request.Provider))
+	ctx, cancel := context.WithTimeout(r.Context(), modelOperationTimeout)
+	defer cancel()
+	pluginChanged, err := s.service.EnsureProviderPluginState(ctx, provider)
+	if err != nil {
+		writeOpenClawError(w, err)
+		return
+	}
+	if pluginChanged {
+		if err := s.service.RestartGatewayForConfig(ctx); err != nil {
+			writeOpenClawError(w, err)
+			return
+		}
+		if err := s.service.WaitForGatewayRPC(ctx); err != nil {
+			writeOpenClawError(w, err)
+			return
+		}
+	}
+	models := s.service.ModelSnapshot()
+	selectedModels := make([]string, 0, len(models.ConfiguredModels)+1)
+	for _, model := range models.ConfiguredModels {
+		selectedModels = append(selectedModels, model.Key)
+	}
+	selectedModels = normalizedSelectedModels(models.DefaultModel, selectedModels)
+	if err := s.service.ApplyModelConfigMutation(ctx, orchestrator.ModelConfigMutation{
+		Provider:       provider,
+		APIKey:         strings.TrimSpace(request.APIKey),
+		APIKeyProvided: true,
+		DefaultModel:   models.DefaultModel,
+		SelectedModels: selectedModels,
+	}); err != nil {
+		writeOpenClawError(w, err)
+		return
+	}
+	syncStatus := s.service.BeginConfiguredModelSync("")
+	profile := provider + ":default"
+	writeJSON(w, http.StatusOK, map[string]any{
+		"updated":          true,
+		"provider":         provider,
+		"profile":          profile,
+		"gatewayRestarted": pluginChanged,
+		"gatewaySyncState": syncStatus.State,
+		"gatewaySyncError": syncStatus.Error,
+	})
+}
+
+func (s *openClawService) pluginsHandler(w http.ResponseWriter, r *http.Request) {
+	if !allowMethod(w, r, http.MethodGet) {
+		return
+	}
+	plugins, err := s.service.Plugins(r.Context())
+	if err != nil {
+		writeOpenClawError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"catalogVersion": orchestrator.PluginCatalogVersion, "count": len(plugins), "plugins": plugins})
+}
+
+func (s *openClawService) skillsHandler(w http.ResponseWriter, r *http.Request) {
+	if !allowMethod(w, r, http.MethodGet) {
+		return
+	}
+	skills, err := s.service.Skills(r.Context())
+	if err != nil {
+		writeOpenClawError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"version": "openclaw-2026.8.2", "skills": skills})
+}
+
+func (s *openClawService) skillInstallHandler(w http.ResponseWriter, r *http.Request) {
+	if !allowMutation(w, r, http.MethodPost) {
+		return
+	}
+	var req struct {
+		Spec string `json:"spec"`
+	}
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		return
+	}
+	result, err := s.service.InstallSkill(r.Context(), req.Spec)
+	if err != nil {
+		writeOpenClawError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *openClawService) memoryHandler(w http.ResponseWriter, r *http.Request) {
+	if !allowMethod(w, r, http.MethodGet) {
+		return
+	}
+	status, err := s.service.MemoryStatus(r.Context())
+	if err != nil {
+		writeOpenClawError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *openClawService) memoryInstallHandler(w http.ResponseWriter, r *http.Request) {
+	if !allowMutation(w, r, http.MethodPost) {
+		return
+	}
+	var req struct {
+		Spec string `json:"spec"`
+	}
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	result, err := s.service.InstallMemoryPlugin(ctx, req.Spec)
+	if err != nil {
+		writeOpenClawError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *openClawService) pluginHandler(w http.ResponseWriter, r *http.Request) {
+	if !allowMutation(w, r, http.MethodPost) {
+		return
+	}
+	pluginID := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/openclaw/plugins/"), "/")
+	var request struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := decodeJSONBody(w, r, &request); err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	if err := s.service.SetPluginEnabled(ctx, pluginID, request.Enabled); err != nil {
+		writeOpenClawError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"updated": true, "id": pluginID, "enabled": request.Enabled})
+}
+
+func (s *openClawService) channelsHandler(w http.ResponseWriter, r *http.Request) {
+	if !allowMethod(w, r, http.MethodGet) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second)
+	defer cancel()
+	channels, err := s.service.Channels(ctx)
+	if err != nil {
+		writeOpenClawError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"catalogVersion": orchestrator.ChannelCatalogVersion, "count": len(channels), "channels": channels})
+}
+
+func (s *openClawService) channelHandler(w http.ResponseWriter, r *http.Request) {
+	parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/openclaw/channels/"), "/"), "/")
+	if len(parts) == 2 && parts[1] == "enabled" {
+		if !allowMutation(w, r, http.MethodPost) {
+			return
+		}
+		var request struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err := decodeJSONBody(w, r, &request); err != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+		defer cancel()
+		if err := s.service.WithChannelOperation(ctx, "set-enabled", parts[0], func() error {
+			return s.service.SetChannelEnabled(ctx, parts[0], request.Enabled)
+		}); err != nil {
+			writeOpenClawError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"updated": true, "channel": parts[0], "enabled": request.Enabled})
+		return
+	}
+	if len(parts) == 2 && parts[1] == "message" {
+		if !allowMutation(w, r, http.MethodPost) {
+			return
+		}
+		var request orchestrator.ChannelMessageInput
+		if err := decodeJSONBody(w, r, &request); err != nil {
+			return
+		}
+		request.Channel = parts[0]
+		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+		defer cancel()
+		result, err := s.service.SendChannelMessage(ctx, request)
+		if err != nil {
+			writeOpenClawError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	if len(parts) == 2 && parts[1] == "install" {
+		if !allowMutation(w, r, http.MethodPost) {
+			return
+		}
+		var request struct {
+			PackageSpec string `json:"packageSpec"`
+		}
+		if err := decodeJSONBody(w, r, &request); err != nil {
+			return
+		}
+		// npm-backed OpenClaw channel installation can take a little while, but
+		// leaving the browser waiting for five minutes makes a stalled CLI look
+		// like a successful click with no response.
+		ctx, cancel := context.WithTimeout(r.Context(), channelInstallTimeout)
+		defer cancel()
+		var result map[string]any
+		err := s.service.WithChannelOperation(ctx, "install", parts[0], func() error {
+			var operationErr error
+			result, operationErr = s.service.InstallChannel(ctx, parts[0], request.PackageSpec)
+			return operationErr
+		})
+		if err != nil {
+			writeOpenClawError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	if len(parts) == 2 && parts[1] == "uninstall" {
+		if !allowMutation(w, r, http.MethodPost) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), channelUninstallTimeout)
+		defer cancel()
+		var result map[string]any
+		err := s.service.WithChannelOperation(ctx, "uninstall", parts[0], func() error {
+			var operationErr error
+			result, operationErr = s.service.UninstallChannel(ctx, parts[0])
+			return operationErr
+		})
+		if err != nil {
+			writeOpenClawError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	if len(parts) == 3 && parts[1] == "accounts" {
+		if !allowMutation(w, r, http.MethodDelete) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+		defer cancel()
+		var result map[string]any
+		err := s.service.WithChannelOperation(ctx, "delete-account", parts[0], func() error {
+			var operationErr error
+			result, operationErr = s.service.DeleteChannelAccount(ctx, parts[0], parts[2])
+			return operationErr
+		})
+		if err != nil {
+			writeOpenClawError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	if len(parts) == 3 && parts[1] == "qr" && parts[2] == "start" {
+		if !allowMutation(w, r, http.MethodPost) {
+			return
+		}
+		var request struct {
+			Account string `json:"account"`
+			Domain  string `json:"domain"`
+		}
+		if err := decodeJSONBody(w, r, &request); err != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), channelQRTimeout)
+		defer cancel()
+		var result map[string]any
+		err := s.service.WithChannelOperation(ctx, "qr-start", parts[0], func() error {
+			var operationErr error
+			result, operationErr = s.service.StartFeishuQR(ctx, parts[0], request.Account, request.Domain)
+			return operationErr
+		})
+		if err != nil {
+			writeOpenClawError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	if len(parts) == 4 && parts[1] == "qr" && parts[3] == "status" {
+		if !allowMethod(w, r, http.MethodGet) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), channelQRTimeout)
+		defer cancel()
+		result, err := s.service.PollFeishuQR(ctx, parts[0], parts[2])
+		if err != nil {
+			writeOpenClawError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	if len(parts) == 4 && parts[1] == "login" && parts[3] == "status" {
+		if !allowMethod(w, r, http.MethodGet) {
+			return
+		}
+		var result map[string]any
+		var err error
+		switch parts[0] {
+		case "openclaw-weixin":
+			result, err = s.service.PollWeixinQR(parts[2])
+		case "whatsapp":
+			result, err = s.service.PollWhatsAppQR(parts[2])
+		default:
+			writeAPIError(w, http.StatusBadRequest, "INVALID_CHANNEL", "仅支持微信或 WhatsApp 登录会话")
+			return
+		}
+		if err != nil {
+			writeOpenClawError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	if len(parts) == 2 && parts[1] == "status" {
+		if !allowMethod(w, r, http.MethodGet) {
+			return
+		}
+		// `openclaw channels status` performs a live probe and can take more
+		// than 30 seconds for a healthy Feishu connection. Keep this timeout
+		// separate from quick gateway/status requests so a slow probe is not
+		// misreported as a channel failure.
+		ctx, cancel := context.WithTimeout(r.Context(), channelStatusTimeout)
+		defer cancel()
+		status, err := s.service.ChannelStatus(ctx, parts[0])
+		if err != nil {
+			writeOpenClawError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, normalizeChannelStatusResponse(parts[0], status))
+		return
+	}
+	if len(parts) == 2 && parts[1] == "login" {
+		if !allowMutation(w, r, http.MethodPost) {
+			return
+		}
+		var request struct {
+			Account string `json:"account"`
+		}
+		if err := decodeJSONBody(w, r, &request); err != nil {
+			return
+		}
+		if parts[0] == "openclaw-weixin" {
+			var result map[string]any
+			err := s.service.WithChannelOperation(r.Context(), "qr-start", parts[0], func() error {
+				var operationErr error
+				result, operationErr = s.service.StartWeixinQR(r.Context(), request.Account)
+				return operationErr
+			})
+			if err != nil {
+				writeOpenClawError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, result)
+			return
+		}
+		if parts[0] == "whatsapp" {
+			var result map[string]any
+			err := s.service.WithChannelOperation(r.Context(), "qr-start", parts[0], func() error {
+				var operationErr error
+				result, operationErr = s.service.StartWhatsAppQR(r.Context(), request.Account)
+				return operationErr
+			})
+			if err != nil {
+				writeOpenClawError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, result)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), channelLoginTimeout)
+		defer cancel()
+		var result map[string]any
+		err := s.service.WithChannelOperation(ctx, "login", parts[0], func() error {
+			var operationErr error
+			result, operationErr = s.service.LoginChannel(ctx, parts[0], request.Account)
+			return operationErr
+		})
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+				writeAPIError(w, http.StatusGatewayTimeout, "CHANNEL_LOGIN_TIMEOUT", "OpenClaw 通道登录等待超时；该通道可能需要扫码或网页登录确认，但当前 OpenClaw 未在限定时间内返回可展示的授权信息。")
+				return
+			}
+			writeOpenClawError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	if len(parts) != 1 || parts[0] == "" {
+		writeAPIError(w, http.StatusNotFound, "CHANNEL_ENDPOINT_NOT_FOUND", "通道接口不存在")
+		return
+	}
+	if !allowMutation(w, r, http.MethodPost) {
+		return
+	}
+	var request orchestrator.ChannelAccountRequest
+	if err := decodeJSONBody(w, r, &request); err != nil {
+		return
+	}
+	request.Channel = parts[0]
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	var result map[string]any
+	err := s.service.WithChannelOperation(ctx, "save-account", request.Channel, func() error {
+		var operationErr error
+		result, operationErr = s.service.AddChannelAccount(ctx, request)
+		return operationErr
+	})
+	if err != nil {
+		writeOpenClawError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func normalizeChannelStatusResponse(channel string, raw map[string]any) map[string]any {
+	channel = strings.TrimSpace(strings.ToLower(channel))
+	item := map[string]any{}
+	if channels, ok := raw["channels"].(map[string]any); ok {
+		if value, ok := channels[channel].(map[string]any); ok {
+			item = value
+		}
+	}
+	configured, _ := item["configured"].(bool)
+	running, _ := item["running"].(bool)
+	connected, _ := item["connected"].(bool)
+	lastError, _ := item["lastError"].(string)
+	queryState, _ := raw["queryState"].(string)
+	queryMessage, _ := raw["queryMessage"].(string)
+	accounts := make([]map[string]any, 0)
+	accountConnected := false
+	accountError := ""
+	lastInboundAt := ""
+	lastOutboundAt := ""
+	if channelAccounts, ok := raw["channelAccounts"].(map[string]any); ok {
+		if values, ok := channelAccounts[channel].([]any); ok {
+			for _, value := range values {
+				account, ok := value.(map[string]any)
+				if !ok {
+					continue
+				}
+				accountLabel := "未配置"
+				accountIsConnected, _ := account["connected"].(bool)
+				accountIsRunning, _ := account["running"].(bool)
+				accountConfigured, _ := account["configured"].(bool)
+				accountLastError, _ := account["lastError"].(string)
+				accountLastInboundAt := channelStatusValueString(account["lastInboundAt"])
+				accountLastOutboundAt := channelStatusValueString(account["lastOutboundAt"])
+				normalizedAccountError := normalizeChannelLastError(accountLastError)
+				accountState := strings.ToLower(firstNonEmptyString(
+					channelStatusValueString(account["lifecycle"]),
+					channelStatusValueString(account["statusState"]),
+					channelStatusValueString(account["status"]),
+					channelStatusValueString(account["state"]),
+				))
+				accountHasActivity := accountLastInboundAt != "" || accountLastOutboundAt != ""
+				accountIsConnected = normalizedAccountError == "" && (accountIsConnected || accountIsRunning || accountHasActivity ||
+					accountState == "ready" || accountState == "running" || accountState == "connected")
+				switch {
+				case normalizedAccountError != "":
+					accountLabel = "异常"
+				case accountIsConnected:
+					accountLabel = "已连接"
+					accountConnected = true
+				case accountConfigured:
+					accountLabel = "已配置"
+				}
+				if normalizedAccountError != "" {
+					if accountError == "" {
+						accountError = normalizedAccountError
+					}
+				}
+				if lastInboundAt == "" {
+					lastInboundAt = strings.TrimSpace(accountLastInboundAt)
+				}
+				if lastOutboundAt == "" {
+					lastOutboundAt = strings.TrimSpace(accountLastOutboundAt)
+				}
+				accountID := strings.TrimSpace(fmt.Sprint(account["accountId"]))
+				if accountID == "<nil>" || accountID == "" {
+					for _, key := range []string{"id", "account", "name", "username"} {
+						candidate := strings.TrimSpace(fmt.Sprint(account[key]))
+						if candidate != "" && candidate != "<nil>" {
+							accountID = candidate
+							break
+						}
+					}
+				}
+				accounts = append(accounts, map[string]any{
+					"accountId": accountID, "label": accountLabel,
+					"configured": accountConfigured, "connected": accountIsConnected, "running": accountIsRunning,
+					"lastError": normalizedAccountError, "lastInboundAt": accountLastInboundAt,
+					"lastOutboundAt": accountLastOutboundAt,
+				})
+			}
+		}
+	}
+	lastError = normalizeChannelLastError(lastError)
+	if strings.TrimSpace(lastError) == "" {
+		lastError = accountError
+	}
+	label := "未配置"
+	message := "OpenClaw 中尚未配置该通道账号。"
+	switch {
+	case queryState == "not_installed":
+		label = "未安装"
+		message = firstNonEmptyString(queryMessage, "OpenClaw 通道尚未安装，先安装后再查看连接状态。")
+	case queryState == "timeout":
+		label = "状态查询失败"
+		message = firstNonEmptyString(queryMessage, "OpenClaw 状态查询超时，暂时无法确认通道真实状态。")
+	case queryState != "" && queryState != "ok":
+		label = "状态查询失败"
+		message = firstNonEmptyString(queryMessage, "OpenClaw 状态查询失败，暂时无法确认通道真实状态。")
+	case strings.TrimSpace(lastError) != "":
+		label = "通道异常"
+		message = "通道运行异常，请检查账号配置和 OpenClaw 网关日志。"
+	case connected || accountConnected:
+		label = "已连接"
+		message = "通道账号已配置，并已确认与服务建立连接。"
+		if channel == "feishu" && lastInboundAt == "" {
+			message = "飞书已连接，尚未收到手机端消息。请在飞书开发者后台启用长连接事件订阅、订阅 im.message.receive_v1 并发布应用，然后向机器人私聊发送测试消息。"
+		}
+	case running:
+		label = "运行中"
+		message = "通道正在运行，但 OpenClaw 尚未返回已连接状态。"
+	case configured:
+		label = "已配置"
+		message = "通道账号已写入 OpenClaw，但当前尚未确认连接。"
+	}
+	return map[string]any{
+		"channel":        channel,
+		"label":          label,
+		"message":        message,
+		"queryState":     queryStateOrOK(queryState),
+		"configured":     configured,
+		"running":        running,
+		"connected":      connected || accountConnected,
+		"lastError":      strings.TrimSpace(lastError),
+		"lastInboundAt":  lastInboundAt,
+		"lastOutboundAt": lastOutboundAt,
+		"accounts":       accounts,
+		"checkedAt":      time.Now().Format(time.RFC3339),
+	}
+}
+
+func channelStatusValueString(value any) string {
+	switch typed := value.(type) {
+	case float64:
+		return strconv.FormatFloat(typed, 'f', -1, 64)
+	case float32:
+		return strconv.FormatFloat(float64(typed), 'f', -1, 32)
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, json.Number:
+		return strings.TrimSpace(fmt.Sprint(value))
+	case string:
+		return strings.TrimSpace(typed)
+	default:
+		return ""
+	}
+}
+
+func normalizeChannelLastError(value string) string {
+	text := strings.TrimSpace(value)
+	if text == "" {
+		return ""
+	}
+	lower := strings.ToLower(text)
+	switch lower {
+	case "not configured", "not configure", "not connected":
+		return ""
+	}
+	if strings.Contains(lower, "not configured") || strings.Contains(lower, "not configure") {
+		return ""
+	}
+	return text
+}
+
+func firstNonEmptyString(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+func queryStateOrOK(value string) string {
+	if strings.TrimSpace(value) == "" {
+		return "ok"
+	}
+	return strings.TrimSpace(value)
+}
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, destination any) error {
+	if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
+		writeAPIError(w, http.StatusUnsupportedMediaType, "JSON_REQUIRED", "请求必须使用 application/json")
+		return errors.New("json content type required")
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(destination); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_JSON", "请求数据格式无效："+err.Error())
+		return err
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_JSON", "请求只能包含一个 JSON 对象")
+		return errors.New("multiple json objects")
+	}
+	return nil
+}
+
+func allowMethod(w http.ResponseWriter, r *http.Request, method string) bool {
+	if r.Method == method {
+		return true
+	}
+	w.Header().Set("Allow", method)
+	writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "请求方法不受支持")
+	return false
+}
+
+func allowMutation(w http.ResponseWriter, r *http.Request, method string) bool {
+	if !allowMethod(w, r, method) {
+		return false
+	}
+	if r.Header.Get("X-STA100-Request") != "1" {
+		writeAPIError(w, http.StatusForbidden, "REQUEST_HEADER_REQUIRED", "缺少 A100 Private AI Assistant 写操作请求头")
+		return false
+	}
+	return true
+}
+
+func writeOpenClawError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, orchestrator.ErrGatewayStarting):
+		w.Header().Set("Retry-After", "3")
+		writeAPIError(w, http.StatusServiceUnavailable, "OPENCLAW_STARTING", "OpenClaw 正在启动，请等待启动完成后再操作")
+	case errors.Is(err, orchestrator.ErrGatewayFailed):
+		w.Header().Set("Retry-After", "3")
+		writeAPIError(w, http.StatusServiceUnavailable, "OPENCLAW_FAILED", "OpenClaw 启动失败，请在系统页面查看状态或重启")
+	case errors.Is(err, orchestrator.ErrChannelOperationBusy):
+		operation := map[string]any{}
+		var busy *orchestrator.ChannelOperationBusyError
+		if errors.As(err, &busy) {
+			operation = map[string]any{
+				"id": busy.Operation.ID, "kind": busy.Operation.Kind, "channel": busy.Operation.Channel,
+				"phase": busy.Operation.Phase, "startedAt": busy.Operation.StartedAt,
+			}
+		}
+		writeAPIErrorDetails(w, http.StatusConflict, "CHANNEL_OPERATION_BUSY", "已有通道操作正在处理，请等待完成后重试", operation)
+	case errors.Is(err, context.DeadlineExceeded):
+		writeAPIError(w, http.StatusGatewayTimeout, "OPENCLAW_TIMEOUT", "OpenClaw 操作超时")
+	case errors.Is(err, orchestrator.ErrUnavailable):
+		writeAPIError(w, http.StatusServiceUnavailable, "OPENCLAW_UNAVAILABLE", "未找到 OpenClaw CLI")
+	case errors.Is(err, orchestrator.ErrInvalidModel):
+		writeAPIError(w, http.StatusBadRequest, "INVALID_MODEL", "模型 ID 格式无效")
+	case errors.Is(err, orchestrator.ErrModelUnavailable):
+		writeAPIError(w, http.StatusBadRequest, "MODEL_UNAVAILABLE", "所选模型不在 OpenClaw 可用模型列表中")
+	case errors.Is(err, orchestrator.ErrInvalidProvider):
+		writeAPIError(w, http.StatusBadRequest, "INVALID_PROVIDER", "模型提供商 ID 格式无效")
+	case errors.Is(err, orchestrator.ErrInvalidAPIKey):
+		writeAPIError(w, http.StatusBadRequest, "INVALID_API_KEY", "API Key 格式无效")
+	case errors.Is(err, orchestrator.ErrManifestMissing):
+		writeAPIError(w, http.StatusServiceUnavailable, "SYNC_MANIFEST_UNAVAILABLE", "未找到 Agent 编排清单")
+	case errors.Is(err, orchestrator.ErrInvalidAgent):
+		writeAPIError(w, http.StatusBadRequest, "INVALID_AGENT", "Agent ID 格式无效")
+	case errors.Is(err, orchestrator.ErrAgentUnavailable):
+		writeAPIError(w, http.StatusNotFound, "AGENT_UNAVAILABLE", "所选 Agent 未在 OpenClaw 中注册")
+	case errors.Is(err, orchestrator.ErrInvalidMessage):
+		writeAPIError(w, http.StatusBadRequest, "INVALID_MESSAGE", "消息不能为空且不能超过 32 KiB")
+	case errors.Is(err, orchestrator.ErrInvalidSession):
+		writeAPIError(w, http.StatusBadRequest, "INVALID_SESSION", "会话标识格式无效")
+	case errors.Is(err, orchestrator.ErrInvalidSource):
+		writeAPIError(w, http.StatusBadRequest, "INVALID_SOURCE_POLICY", "本次来源或联网白名单格式无效")
+	case errors.Is(err, orchestrator.ErrInvalidChannel):
+		writeAPIError(w, http.StatusBadRequest, "INVALID_CHANNEL_INSTALL", "仅允许安装当前 OpenClaw 8.2 通道目录提供的官方安装包")
+	case errors.Is(err, orchestrator.ErrInvalidResponse):
+		writeAPIError(w, http.StatusBadGateway, "OPENCLAW_INVALID_RESPONSE", "OpenClaw 返回了无法解析的信息")
+	default:
+		writeAPIError(w, http.StatusBadGateway, "OPENCLAW_COMMAND_FAILED", "OpenClaw 调用失败，请检查 Gateway、模型配置或账户额度")
+	}
+}
+
+func writeAPIErrorDetails(w http.ResponseWriter, status int, code, message string, details map[string]any) {
+	errorValue := map[string]any{"code": code, "message": message}
+	for key, value := range details {
+		errorValue[key] = value
+	}
+	writeJSON(w, status, map[string]any{"error": errorValue})
+}
+
+func writeAPIError(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, map[string]any{"error": map[string]string{"code": code, "message": message}})
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		w.Header().Set("Referrer-Policy", "same-origin")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func requestLog(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started := time.Now()
+		next.ServeHTTP(w, r)
+		log.Printf("%s %s %s", r.Method, r.URL.Path, time.Since(started).Round(time.Millisecond))
+	})
+}
+
+func valueOrUnavailable(value string) string {
+	if value == "" {
+		return "unavailable"
+	}
+	return value
+}

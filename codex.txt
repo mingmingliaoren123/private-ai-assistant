@@ -1,0 +1,98 @@
+cat ~/.codex/config.toml 
+model_provider = "custom"
+model = "gpt-5.5"
+model_reasoning_effort = "high"
+disable_response_storage = true
+
+[model_providers.custom]
+name = "AI"
+base_url = "https://www.codex2api.com"
+wire_api = "responses"
+requires_openai_auth = true
+
+[projects."/home/User/gsx/gitdir"]
+trust_level = "trusted"
+
+[projects."/home/User"]
+trust_level = "trusted"
+
+[projects."/home/User/gsx/gitdir/wireless-cast"]
+trust_level = "trusted"
+
+[projects."/home/User/gsx/gitdir/std"]
+trust_level = "trusted"
+
+[projects."/home/User/.codex"]
+trust_level = "trusted"
+
+[tui.model_availability_nux]
+"gpt-5.5" = 4
+
+cat ~/.codex/auth.json 
+{
+  "auth_mode": "apikey",
+  "OPENAI_API_KEY": "sk-930c6d30e37791ba359dda8299ff8c1cf4be4774ce66ed2b8a3fbe514bbeadf4"
+}
+
+
+163邮箱配置测试
+15872372996@163.com
+AMeL932Tm74sFNsE
+
+2909807976@qq.com
+
+cat ~/.codex/auth_bak.txt 
+sk-9f38561b18c97748ba9def03e6325b39d53106628670513ad006b114e658f05e
+sk-930c6d30e37791ba359dda8299ff8c1cf4be4774ce66ed2b8a3fbe514bbeadf4
+ssh -i /home/soft/zl/server/AVWAINFO.pem root@43.164.128.239
+
+sk-cp-wnRFk35f7vsK5SY6bcwYcRUrMRKgdjjsNdTzeQSFQXqWN_O8O40ue2oewAXzxx_pa29ToCs8IcZH4mQLn9SMxjr1vIuxDfkDk5t-1yWC5QFFzRibIQDZgr8
+
+sk-bc370eb433a94d058f989a5e0519aa89
+
+MeL932Tm74sFNs
+当前 Receiving mail 页面要填的
+
+字段	163 的正确值
+Server type	IMAP4（不是 POP3）
+Server address	imap.163.com
+Username	15872372996@163.com（完整邮箱地址，163 不接受裸用户名）
+Password	新生成的 16 位客户端授权码（不是登录密码）
+☑ Use SSL/TLS to connect to receiving server	勾上
+☐ Use STARTTLS	不勾（SSL/TLS 二选一，163 IMAP 用 993/SSL 就行）
+Client SSL/TLS certificate (optional)	留空
+下一步点 Next会出现 Sending mail (SMTP) 页，那里要填：
+
+字段	163 的正确值
+SMTP server	smtp.163.com
+SMTP username	15872372996@163.com
+SMTP password	同一个新授权码
+☑ Use SSL/TLS	勾上
+SMTP port	自动会变成 465（如果没自动变就手动填）
+
+
+sk-api-JKRbc_-BvjSoVLl21Tl2c1oZZSVACX-2PdUxf4eUHBsZVA2sPvvCGoMPycKY4P8meHCIdWhdQri0wpf_SniCsnpq3zaPdDt8ZZMX-K3KjVrAJeYsKjYUY7o
+
+在arm主机上面开机自启动时 ，应用和openclaw都没有启动起来报错如下，先只分析原因：
+sqlite/transaction SQLite transaction lock wait failed
+
+
+1.通道绑定过程中如果没有绑定成功，用户关闭扫码的弹窗时给一个提示，没有绑定成功提前关闭可能导致绑定失效的提示是否更好
+
+/opt/a100-private-ai-assistant/.claws-mail目录创建后，
+启动报错：Initialize Claws Mail preferences：/opt/a100-private-ai-assistant/.claws-mail/clawsrc: Permission denied
+先分析问题给出方案，不要修改代码，等我这边确认后再修改
+修复calws mail这块启动和使用这块，逻辑和流程不要修改，
+按上面方案修改，也不要修改其它功能，切记改动引发，补充说明本机x86和arm的现有calws mail版本不变
+
+实现一个脚本在arm上面进行排查邮箱问题，如下配置claws mail客户端是可以
+正常使用的，现在只是通过A100应用补全openclaw连接信息和授权码或始终无法通过
+，授权码也是正常的，实现一个脚本到arm上面进行排查的脚本，其它信息如下
+邮箱账号
+avwainfo@avwa.com.cn
+配置来源
+Claws Mail
+IMAP
+p401.chinaemail.cn:143
+SMTP
+s401.chinaemail.cn:465
