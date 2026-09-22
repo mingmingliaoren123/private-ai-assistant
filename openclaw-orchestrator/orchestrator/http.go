@@ -132,7 +132,7 @@ func NewHTTPHandler(service *Service, options HTTPOptions) http.Handler {
 			if !decodeBody(w, r, &request) {
 				return
 			}
-			ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+			ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 			defer cancel()
 			err := service.WithChannelOperation(ctx, "set-enabled", parts[0], func() error {
 				return service.SetChannelEnabled(ctx, parts[0], request.Enabled)

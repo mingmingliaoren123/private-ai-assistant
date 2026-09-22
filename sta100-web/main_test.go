@@ -17,14 +17,19 @@ func TestDisplayArchitecture(t *testing.T) {
 	}
 }
 
-func TestDashboardEntryURLWithoutApplicationModelOpensModelSettings(t *testing.T) {
-	if got, want := dashboardEntryURL("http://127.0.0.1:18789/", true), "http://127.0.0.1:18789/settings/model-providers"; got != want {
+func TestDashboardEntryURLUsesOpenClaw68ChatRoute(t *testing.T) {
+	if got, want := dashboardEntryURL("http://127.0.0.1:18789/"), "http://127.0.0.1:18789/chat?agent=main"; got != want {
 		t.Fatalf("dashboard entry = %q, want %q", got, want)
 	}
 }
 
-func TestDashboardEntryURLWithApplicationModelOpensNewMainChat(t *testing.T) {
-	if got, want := dashboardEntryURL("http://127.0.0.1:18789", false), "http://127.0.0.1:18789/new?agent=main"; got != want {
-		t.Fatalf("dashboard entry = %q, want %q", got, want)
+func TestModelTestStateMessageNormalizesLegacyUnsavedSuccess(t *testing.T) {
+	state := modelTestState{
+		OK:           true,
+		GenerationOK: true,
+		Message:      legacyModelProbeUnsavedMessage,
+	}
+	if got := modelTestStateMessage(state); got != modelRealProbeSuccessMessage {
+		t.Fatalf("model test message = %q, want %q", got, modelRealProbeSuccessMessage)
 	}
 }

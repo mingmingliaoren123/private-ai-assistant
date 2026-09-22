@@ -2,4 +2,12 @@
 /codex/
 /data/
 /release/
-/runtime/
+/runtime/*
+!/runtime/sta100-mail.js
+!/runtime/sta100-mail-skill/
+!/runtime/sta100-mail-skill/SKILL.md
+!/runtime/sta100-mail-deps/
+!/runtime/sta100-mail-deps/package.json
+!/runtime/sta100-mail-deps/package-lock.json
+/.deps/
+/.tools/

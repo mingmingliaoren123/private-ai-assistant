@@ -3,7 +3,7 @@
 A100 is a local OpenClaw configuration and status panel. It does not create or
 operate its own agents, business database, knowledge index, or agent routing.
 
-Retained modules call the bundled OpenClaw 2026.8.2 runtime:
+Retained modules call the bundled OpenClaw 2026.6.8 runtime:
 
 - Model settings and real provider verification
 - Channel binding

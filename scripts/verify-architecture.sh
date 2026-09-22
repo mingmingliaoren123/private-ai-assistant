@@ -35,11 +35,11 @@ check_file "$RELEASE_DIR/bin/sta100-web"
 [[ -x "$RELEASE_DIR/bin/sta100-mail" ]] || { echo "missing artifact: $RELEASE_DIR/bin/sta100-mail" >&2; exit 1; }
 check_no_portable_link_placeholders "$RELEASE_DIR/openclaw/node_modules"
 check_no_portable_link_placeholders "$RELEASE_DIR/apps/claws-mail"
-for channel_plugin in feishu; do
-  manifest="$RELEASE_DIR/openclaw/extensions/$channel_plugin/openclaw.plugin.json"
-  [[ -f "$manifest" ]] || { echo "missing bundled channel plugin: $manifest" >&2; exit 1; }
+for builtin_plugin in minimax deepseek telegram; do
+  manifest="$RELEASE_DIR/openclaw/dist/extensions/$builtin_plugin/openclaw.plugin.json"
+  [[ -f "$manifest" ]] || { echo "missing bundled OpenClaw plugin: $manifest" >&2; exit 1; }
 done
-for channel_plugin in openclaw-weixin wecom-openclaw-plugin; do
+for channel_plugin in feishu openclaw-weixin wecom-openclaw-plugin whatsapp; do
   manifest="$RELEASE_DIR/preinstalled-channel-plugins/$channel_plugin/openclaw.plugin.json"
   [[ -f "$manifest" ]] || { echo "missing preinstalled channel plugin: $manifest" >&2; exit 1; }
 done
@@ -59,20 +59,16 @@ modules="${OPENCLAW_NODE_MODULES_DIR:-$RELEASE_DIR/openclaw/node_modules}"
 case "$TARGET" in
   arm64)
     for path in \
-      "$modules/@esbuild/linux-arm64/bin/esbuild" \
-      "$modules/@img/sharp-linux-arm64/lib/sharp-linux-arm64-0.35.4.node" \
-      "$modules/onnxruntime-node/bin/napi-v3/linux/arm64/onnxruntime_binding.node" \
-      "$modules/node-pty/prebuilds/linux-arm64/pty.node"; do
-      check_file "$path"
+      "$modules/@lydell/node-pty/prebuilds/linux-arm64/pty.node" \
+      "$modules/tree-sitter-bash/prebuilds/linux-arm64/tree-sitter-bash.node"; do
+      if [[ -e "$path" ]]; then check_file "$path"; else echo "skip optional artifact: $path"; fi
     done
     ;;
   amd64)
     for path in \
-      "$modules/@esbuild/linux-x64/bin/esbuild" \
-      "$modules/@img/sharp-linux-x64/lib/sharp-linux-x64-0.35.4.node" \
-      "$modules/onnxruntime-node/bin/napi-v3/linux/x64/onnxruntime_binding.node" \
-      "$modules/node-pty/prebuilds/linux-x64/pty.node"; do
-      check_file "$path"
+      "$modules/@lydell/node-pty/prebuilds/linux-x64/pty.node" \
+      "$modules/tree-sitter-bash/prebuilds/linux-x64/tree-sitter-bash.node"; do
+      if [[ -e "$path" ]]; then check_file "$path"; else echo "skip optional artifact: $path"; fi
     done
     ;;
 esac

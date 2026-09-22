@@ -13,9 +13,7 @@ require_file() {
 
 if [[ "$REBUILD_RELEASE" == "1" ]]; then
   ARM_NODE_MODULES="${OPENCLAW_NODE_MODULES_DIR:-$ROOT/.deps/openclaw/linux-arm64}"
-  if [[ ! -d "$ARM_NODE_MODULES" && -d "$ROOT/openclaw/node_modules" ]]; then
-    ARM_NODE_MODULES="$ROOT/openclaw/node_modules"
-  fi
+  [[ -d "$ARM_NODE_MODULES" ]] || "$ROOT/scripts/prepare-openclaw-deps.sh" arm64
   STA100_DEPLOY_START=0 STA100_OPEN_BROWSER=0 GOOS=linux GOARCH=arm64 \
     OPENCLAW_NODE_MODULES_DIR="$ARM_NODE_MODULES" \
     RELEASE_DIR="$RELEASE_DIR" "$ROOT/scripts/deploy-local-release.sh"
@@ -48,6 +46,8 @@ tar -C "$RELEASE_PARENT" \
   "$RELEASE_NAME/assets" \
   "$RELEASE_NAME/apps" \
   "$RELEASE_NAME/runtime" \
+  "$RELEASE_NAME/offline-channel-plugins" \
+  "$RELEASE_NAME/preinstalled-channel-plugins" \
   "$RELEASE_NAME/openclaw" \
   "$RELEASE_NAME/scripts" \
   "$RELEASE_NAME/README-DEPLOY.md"

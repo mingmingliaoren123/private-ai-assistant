@@ -74,10 +74,28 @@ func (s *Service) StartWeixinQR(ctx context.Context, account string) (map[string
 	if !agentIDPattern.MatchString(account) {
 		return nil, errors.New("invalid Weixin account id")
 	}
-	// The official plugin can discover and start the concrete QR account before
-	// loginWithQrWait returns it to A100. Install a channel-wide owner first so
-	// that early monitor never captures an unowned config on slower ARM hosts.
+	// Keep the reload marker stable for the complete mutation attempt. If 6.8
+	// closes the old WebSocket with 1012 after persisting this patch, the
+	// persistence check must reproduce the same desired document; generating a
+	// fresh timestamp inside the closure made a committed first attempt look
+	// uncommitted and forced users to click QR retry.
+	channelConfigUpdatedAt := time.Now().UTC().Format(time.RFC3339Nano)
+	// OpenClaw 6.8 activates an external channel only when both its plugin entry
+	// and channel configuration are enabled. Persist those signals before QR
+	// login, together with a channel-wide owner for the concrete identity the
+	// plugin creates asynchronously.
 	if _, err := s.applyChannelConfigMutation(ctx, "A100 Private AI Assistant WeChat routing preparation", func(root map[string]any) error {
+		plugins := ensureObject(root, "plugins")
+		entries := ensureObject(plugins, "entries")
+		ensureObject(entries, "openclaw-weixin")["enabled"] = true
+		channels := ensureObject(root, "channels")
+		weixin := ensureObject(channels, "openclaw-weixin")
+		weixin["enabled"] = true
+		// OpenClaw 6.8 does not count an enabled-only channel object as a
+		// configured channel when building the Gateway startup plugin set.
+		// This schema-supported reload marker makes the external Weixin plugin
+		// part of that set before the QR bridge creates its first account.
+		weixin["channelConfigUpdatedAt"] = channelConfigUpdatedAt
 		ensureChannelBindingInConfig(root, "openclaw-weixin", "*", "main")
 		return nil
 	}); err != nil {
@@ -124,7 +142,7 @@ func (s *Service) runWeixinLogin(id string, bridge *weixinQRBridge, existingAcco
 			s.finishLogin(id, "error", "微信登录失败："+firstNonEmpty(strings.TrimSpace(reply.Message), "登录流程异常，请重试。"))
 			return
 		case "complete":
-			if !reply.OK || (!reply.Connected && !weixinAlreadyConnected(reply.Message)) {
+			if !reply.OK {
 				s.finishLogin(id, "error", "微信登录失败："+firstNonEmpty(strings.TrimSpace(reply.Message), "登录未完成，请重新扫码。"))
 				return
 			}
@@ -448,7 +466,11 @@ func (s *Service) activateWeixinAccounts(ctx context.Context, accountIDs, reload
 		return err
 	}
 	if !s.weixinAccountBindingsConfigured(accountIDs) {
-		return errors.New("微信账号已连接，但 OpenClaw Agent 路由尚未就绪")
+		// The connector can become live a moment before OpenClaw persists and
+		// reloads the concrete account bindings. Treat this as a pending
+		// convergence state so the UI says "connecting" instead of reporting a
+		// failed login even though the WeChat session is already online.
+		return fmt.Errorf("%w: 微信账号已连接，正在同步 OpenClaw Agent 路由", errChannelAccountPending)
 	}
 	return nil
 }

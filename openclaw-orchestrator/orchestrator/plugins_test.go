@@ -537,20 +537,21 @@ func TestFilterManagedChannelInventoryTreatsPreinstalledTencentPluginsAsBundled(
 	inventory := service.filterManagedChannelInventory([]pluginInventoryEntry{
 		{ID: "openclaw-weixin", Origin: "global"},
 		{ID: "wecom-openclaw-plugin", Origin: "global"},
+		{ID: "whatsapp", Origin: "global"},
 		{ID: "third-party", Origin: "global"},
 	})
-	if inventory[0].Origin != "bundled" || inventory[1].Origin != "bundled" {
-		t.Fatalf("preinstalled plugin origins = %q, %q; want bundled", inventory[0].Origin, inventory[1].Origin)
+	if inventory[0].Origin != "bundled" || inventory[1].Origin != "bundled" || inventory[2].Origin != "bundled" {
+		t.Fatalf("preinstalled plugin origins = %q, %q, %q; want bundled", inventory[0].Origin, inventory[1].Origin, inventory[2].Origin)
 	}
-	if inventory[2].Origin != "global" {
-		t.Fatalf("unmanaged plugin origin = %q, want global", inventory[2].Origin)
+	if inventory[3].Origin != "global" {
+		t.Fatalf("unmanaged plugin origin = %q, want global", inventory[3].Origin)
 	}
 }
 
 func TestPackagedChannelInventoryFindsBundledPluginWithoutCLI(t *testing.T) {
 	releaseRoot := t.TempDir()
 	binPath := filepath.Join(releaseRoot, "openclaw", "bin", "openclaw")
-	telegramDir := filepath.Join(releaseRoot, "openclaw", "extensions", "telegram")
+	telegramDir := filepath.Join(releaseRoot, "openclaw", "dist", "extensions", "telegram")
 	if err := os.MkdirAll(filepath.Dir(binPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -565,6 +566,47 @@ func TestPackagedChannelInventoryFindsBundledPluginWithoutCLI(t *testing.T) {
 	}
 	if plugin.Origin != "bundled" {
 		t.Fatalf("Telegram origin = %q, want bundled", plugin.Origin)
+	}
+}
+
+func TestChannelPluginInventoryFastUsesReleaseInventoryForOpenClawSixEight(t *testing.T) {
+	releaseRoot := t.TempDir()
+	binPath := filepath.Join(releaseRoot, "openclaw", "bin", "openclaw")
+	feishuDir := filepath.Join(releaseRoot, "openclaw", "dist", "extensions", "feishu")
+	if err := os.MkdirAll(filepath.Dir(binPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(feishuDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	service := New(Config{BinaryPath: binPath})
+	inventory, err := service.channelPluginInventoryFast(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plugin, ok := findChannelPlugin(inventory, "feishu", "feishu")
+	if !ok || plugin.Origin != "bundled" {
+		t.Fatalf("fast OpenClaw 6.8 inventory = %#v, want bundled Feishu", inventory)
+	}
+}
+
+func TestNewDerivesOpenClawSixEightPluginDirectory(t *testing.T) {
+	releaseRoot := t.TempDir()
+	binPath := filepath.Join(releaseRoot, "openclaw", "bin", "openclaw")
+	service := New(Config{BinaryPath: binPath})
+	want := filepath.Join(releaseRoot, "openclaw", "dist", "extensions")
+	if service.pluginDir != want {
+		t.Fatalf("pluginDir = %q, want %q", service.pluginDir, want)
+	}
+}
+
+func TestMergeChannelInventoryKeepsDisabledBundledPlugin(t *testing.T) {
+	gateway := []pluginInventoryEntry{{ID: "feishu", ChannelIDs: []string{"feishu"}, Enabled: true}}
+	packaged := []pluginInventoryEntry{{ID: "telegram", ChannelIDs: []string{"telegram"}, Origin: "bundled", Status: "installed"}}
+	merged := mergeChannelInventory(gateway, packaged)
+	telegram, ok := findChannelPlugin(merged, "telegram", "telegram")
+	if !ok || telegram.Origin != "bundled" {
+		t.Fatalf("merged inventory = %#v, want bundled Telegram", merged)
 	}
 }
 
@@ -740,6 +782,69 @@ func TestChannelAccountsProvisionedAcceptsSlowGatewayStateAfterGracePeriod(t *te
 	}
 }
 
+func TestChannelAccountsProvisionedAcceptsStaleChannelRunningBit(t *testing.T) {
+	expected := map[string]bool{"default": true}
+	status := map[string]any{
+		"channels": map[string]any{
+			"feishu": map[string]any{"configured": true, "running": false},
+		},
+		"channelAccounts": map[string]any{
+			"feishu": []any{map[string]any{
+				"accountId": "default", "configured": true,
+			}},
+		},
+	}
+	if !channelAccountsProvisioned(status, "feishu", expected) {
+		t.Fatal("configured account should survive a stale channel-level running=false snapshot")
+	}
+	status["channelAccounts"].(map[string]any)["feishu"].([]any)[0].(map[string]any)["lastError"] = "authentication failed"
+	if channelAccountsProvisioned(status, "feishu", expected) {
+		t.Fatal("explicit account failure must never be accepted as provisioned")
+	}
+}
+
+func TestMergeConfiguredChannelStatePromotesLiveAccount(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "openclaw.json")
+	if err := os.WriteFile(configPath, []byte(`{"channels":{"feishu":{"accounts":{"default":{"appId":"app-id"}}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := New(Config{ConfigPath: configPath, StateDir: dir})
+	result := map[string]any{
+		"channels": map[string]any{
+			"feishu": map[string]any{"configured": true, "running": false},
+		},
+		"channelAccounts": map[string]any{
+			"feishu": []any{map[string]any{
+				"accountId": "default", "configured": true, "running": true,
+			}},
+		},
+	}
+	service.mergeConfiguredChannelState(result, "feishu")
+	channel := result["channels"].(map[string]any)["feishu"].(map[string]any)
+	if running, _ := channel["running"].(bool); !running {
+		t.Fatal("live account should promote the channel running state")
+	}
+}
+
+func TestChannelGatewayRestartingOnlyMatchesServiceRestart(t *testing.T) {
+	for _, message := range []string{
+		"OpenClaw Gateway response failed: websocket: close 1012: service restart",
+		"websocket: close 1012: restart",
+		"OpenClaw Gateway WebSocket connection failed: dial tcp 127.0.0.1:18789: connect: connection refused",
+		"dial tcp [::1]:18789: connect: connection refused",
+	} {
+		if !channelGatewayRestarting(errors.New(message)) {
+			t.Fatalf("restart error %q was not classified as transient", message)
+		}
+	}
+	for _, message := range []string{"EOF", "connection timeout", "authentication failed", "dial tcp 10.0.0.2:18789: connect: connection refused"} {
+		if channelGatewayRestarting(errors.New(message)) {
+			t.Fatalf("ordinary error %q was classified as a restart", message)
+		}
+	}
+}
+
 func TestChannelAccountsReadyAcceptsNumericActivityAndRejectsExplicitFailure(t *testing.T) {
 	expected := map[string]bool{"default": true}
 	account := map[string]any{
@@ -846,6 +951,56 @@ func TestChannelsPreferPersistedEnabledStateOverStaleGatewayInventory(t *testing
 	t.Fatal("Feishu channel is missing from catalog")
 }
 
+func TestTelegramDefaultsEnabledAndPreservesExplicitDisable(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "openclaw.json")
+	if err := os.WriteFile(configPath, []byte(`{"plugins":{"entries":{}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := New(Config{ConfigPath: configPath, StateDir: dir})
+	if !service.pluginEnabledState()["telegram"] {
+		t.Fatal("Telegram should be enabled by default on a fresh installation")
+	}
+
+	if err := os.WriteFile(configPath, []byte(`{"plugins":{"entries":{"telegram":{"enabled":false}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if service.pluginEnabledState()["telegram"] {
+		t.Fatal("an explicit Telegram disable must survive restart")
+	}
+
+	if err := os.WriteFile(configPath, []byte(`{"plugins":{"entries":{}},"channels":{"telegram":{"enabled":false}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if service.pluginEnabledState()["telegram"] {
+		t.Fatal("a legacy channel-level Telegram disable must survive upgrade")
+	}
+}
+
+func TestFeishuNeverExposesUninstallWhenInventorySaysInstallable(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "openclaw.json")
+	if err := os.WriteFile(configPath, []byte(`{"plugins":{"entries":{"feishu":{"enabled":true}}},"channels":{"feishu":{"enabled":true}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := New(Config{ConfigPath: configPath, StateDir: dir})
+	service.pluginCache = []pluginInventoryEntry{{ID: "feishu", Origin: "installable", Status: "loaded", Enabled: true, ChannelIDs: []string{"feishu"}}}
+	service.pluginAt = time.Now()
+	channels, err := service.Channels(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, channel := range channels {
+		if channel.ID == "feishu" {
+			if channel.CanUninstall || channel.Origin != "bundled" {
+				t.Fatalf("Feishu lifecycle = canUninstall=%v origin=%q", channel.CanUninstall, channel.Origin)
+			}
+			return
+		}
+	}
+	t.Fatal("Feishu channel is missing from catalog")
+}
+
 func TestReconcilePreservesBundledWeixinChannelState(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "openclaw.json")
@@ -914,10 +1069,10 @@ func TestConfiguredModelSelectionClearsStaleMainOverride(t *testing.T) {
 	config := `{
   "agents": {
     "defaults": {"model": {"primary": "openai/gpt-5.6-sol"}},
-    "entries": {
-      "main": {"model": {"primary": "openai/gpt-5.6-sol"}},
-      "mail_reader": {"model": {"primary": "deepseek/deepseek-chat"}}
-    }
+    "list": [
+      {"id": "main", "model": {"primary": "openai/gpt-5.6-sol"}},
+      {"id": "mail_reader", "model": {"primary": "deepseek/deepseek-chat"}}
+    ]
   }
 }`
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
@@ -955,7 +1110,7 @@ func TestConfiguredModelSelectionRegistersEveryCatalogProvider(t *testing.T) {
 	if err := service.applyModelSelectionConfig(selected[0], selected); err != nil {
 		t.Fatal(err)
 	}
-	assertConfiguredModelPolicy(t, configPath, selected)
+	assertConfiguredModelSelections(t, configPath, selected)
 
 	providers := configuredProvidersForTest(t, configPath)
 	for _, modelID := range selected {
@@ -1015,7 +1170,7 @@ func TestConfiguredModelSelectionRegistersAllAPIKeyProviders(t *testing.T) {
 	if err := service.applyModelSelectionConfig(selected[0], selected); err != nil {
 		t.Fatal(err)
 	}
-	assertConfiguredModelPolicy(t, configPath, selected)
+	assertConfiguredModelSelections(t, configPath, selected)
 	providers := configuredProvidersForTest(t, configPath)
 	for provider := range seen {
 		providerObject, ok := providers[provider].(map[string]any)
@@ -1056,8 +1211,7 @@ func TestRepairConfiguredProviderModelsUpgradesExistingDeepSeekSelection(t *test
 	config := `{
   "agents": {"defaults": {
     "model": {"primary":"deepseek/deepseek-v4-pro"},
-    "models": {"deepseek/deepseek-v4-pro":{},"minimax/MiniMax-M3":{}},
-    "modelPolicy": {"allow":["minimax/MiniMax-M3"]}
+    "models": {"deepseek/deepseek-v4-pro":{},"minimax/MiniMax-M3":{}}
   }},
   "meta": {"migrations":{"modelPolicyAllowlist":true}},
   "models": {"providers": {}}
@@ -1072,7 +1226,7 @@ func TestRepairConfiguredProviderModelsUpgradesExistingDeepSeekSelection(t *test
 	providers := configuredProvidersForTest(t, configPath)
 	configuredProviderModelForTest(t, providers, "deepseek", "deepseek-v4-pro")
 	configuredProviderModelForTest(t, providers, "minimax", "MiniMax-M3")
-	assertConfiguredModelPolicy(t, configPath, []string{"deepseek/deepseek-v4-pro", "minimax/MiniMax-M3"})
+	assertConfiguredModelSelections(t, configPath, []string{"deepseek/deepseek-v4-pro", "minimax/MiniMax-M3"})
 }
 
 func TestConfiguredModelSelectionSynchronizesMigratedAllowlist(t *testing.T) {
@@ -1081,8 +1235,7 @@ func TestConfiguredModelSelectionSynchronizesMigratedAllowlist(t *testing.T) {
 	config := `{
   "agents": {"defaults": {
     "model": {"primary":"minimax/MiniMax-M3"},
-    "models": {"minimax/MiniMax-M3":{}},
-    "modelPolicy": {"allow":["minimax/MiniMax-M3"]}
+    "models": {"minimax/MiniMax-M3":{}}
   }},
   "meta": {"migrations":{"modelPolicyAllowlist":true}},
   "models": {"providers": {}}
@@ -1096,7 +1249,7 @@ func TestConfiguredModelSelectionSynchronizesMigratedAllowlist(t *testing.T) {
 	if err := service.applyModelSelectionConfig(selected[0], selected); err != nil {
 		t.Fatal(err)
 	}
-	assertConfiguredModelPolicy(t, configPath, selected)
+	assertConfiguredModelSelections(t, configPath, selected)
 	providers := configuredProvidersForTest(t, configPath)
 	configuredProviderModelForTest(t, providers, "minimax", "MiniMax-M3")
 	configuredProviderModelForTest(t, providers, "deepseek", "deepseek-v4-pro")
@@ -1136,7 +1289,7 @@ func findConfiguredProviderModelForTest(providers map[string]any, provider, mode
 	return nil
 }
 
-func assertConfiguredModelPolicy(t *testing.T, configPath string, expected []string) {
+func assertConfiguredModelSelections(t *testing.T, configPath string, expected []string) {
 	t.Helper()
 	raw, err := os.ReadFile(configPath)
 	if err != nil {
@@ -1148,22 +1301,24 @@ func assertConfiguredModelPolicy(t *testing.T, configPath string, expected []str
 	}
 	agents := config["agents"].(map[string]any)
 	defaults := agents["defaults"].(map[string]any)
-	policy := defaults["modelPolicy"].(map[string]any)
-	rawAllow := policy["allow"].([]any)
-	allow := make([]string, 0, len(rawAllow))
-	for _, value := range rawAllow {
-		allow = append(allow, value.(string))
+	configured := defaults["models"].(map[string]any)
+	allow := make([]string, 0, len(configured))
+	for modelID := range configured {
+		allow = append(allow, modelID)
 	}
 	want := append([]string(nil), expected...)
 	sort.Strings(allow)
 	sort.Strings(want)
 	if !reflect.DeepEqual(allow, want) {
-		t.Fatalf("modelPolicy.allow = %v, want %v", allow, want)
+		t.Fatalf("agents.defaults.models = %v, want %v", allow, want)
 	}
-	meta := config["meta"].(map[string]any)
-	migrations := meta["migrations"].(map[string]any)
-	if migrations["modelPolicyAllowlist"] != true {
-		t.Fatalf("modelPolicyAllowlist migration marker = %#v, want true", migrations["modelPolicyAllowlist"])
+	if _, exists := defaults["modelPolicy"]; exists {
+		t.Fatal("OpenClaw 2026.6.8-incompatible modelPolicy was retained")
+	}
+	if meta, ok := config["meta"].(map[string]any); ok {
+		if _, exists := meta["migrations"]; exists {
+			t.Fatal("OpenClaw 2026.6.8-incompatible migration metadata was retained")
+		}
 	}
 }
 
@@ -1203,8 +1358,17 @@ func assertMainAgentModelState(t *testing.T, configPath, wantDefault string, mai
 	if got, _ := model["primary"].(string); got != wantDefault {
 		t.Fatalf("default model = %q, want %q", got, wantDefault)
 	}
-	entries := agents["entries"].(map[string]any)
-	main := entries["main"].(map[string]any)
+	var main map[string]any
+	for _, raw := range agents["list"].([]any) {
+		agent := raw.(map[string]any)
+		if agent["id"] == "main" {
+			main = agent
+			break
+		}
+	}
+	if main == nil {
+		t.Fatal("main agent is missing from agents.list")
+	}
 	_, hasModel := main["model"]
 	if hasModel != mainHasModel {
 		t.Fatalf("main model override exists = %v, want %v", hasModel, mainHasModel)

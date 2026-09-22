@@ -1,8 +1,8 @@
 package orchestrator
 
-const PluginCatalogVersion = "openclaw-2026.8.2"
+const PluginCatalogVersion = "openclaw-2026.6.8"
 
-// fixedPluginCatalog is the bundled plugin catalog shipped by OpenClaw 2026.8.2.
+// fixedPluginCatalog is the bundled plugin catalog shipped by OpenClaw 2026.6.8.
 // Runtime only overlays enabled/disabled state from the local OpenClaw config.
 var fixedPluginCatalog = []Plugin{
 	{ID: "active-memory", Name: "Active Memory", Description: "Runs a bounded blocking memory sub-agent before eligible conversational replies and injects relevant memory into prompt context.", Enabled: false, Status: "disabled", Source: "fixed_catalog", Configurable: true},
@@ -14,9 +14,7 @@ var fixedPluginCatalog = []Plugin{
 	{ID: "browser", Name: "browser", Enabled: true, Status: "enabled", Source: "fixed_catalog", Capabilities: []string{"browser"}, Configurable: true},
 	{ID: "byteplus", Name: "byteplus", Enabled: true, Status: "enabled", Source: "fixed_catalog", Providers: []string{"byteplus", "byteplus-plan"}, Configurable: true},
 	{ID: "canvas", Name: "Canvas", Description: "Experimental Canvas control and A2UI rendering surfaces for paired nodes.", Enabled: true, Status: "enabled", Source: "fixed_catalog", Capabilities: []string{"canvas"}, Configurable: true},
-	{ID: "clawrouter", Name: "clawrouter", Enabled: true, Status: "enabled", Source: "fixed_catalog", Providers: []string{"clawrouter"}, Configurable: true},
 	{ID: "codex-supervisor", Name: "Codex Supervisor", Description: "Supervise Codex app-server sessions from OpenClaw.", Enabled: false, Status: "disabled", Source: "fixed_catalog", Capabilities: []string{"codex_endpoint_probe", "codex_session_interrupt", "codex_session_read", "codex_session_send", "codex_sessions_list"}, Configurable: true},
-	{ID: "cohere", Name: "Cohere", Description: "OpenClaw Cohere provider plugin.", Enabled: true, Status: "enabled", Source: "fixed_catalog", Providers: []string{"cohere"}, Configurable: true},
 	{ID: "comfy", Name: "comfy", Enabled: true, Status: "enabled", Source: "fixed_catalog", Providers: []string{"comfy"}, Capabilities: []string{"comfy"}, Configurable: true},
 	{ID: "copilot-proxy", Name: "copilot-proxy", Enabled: true, Status: "enabled", Source: "fixed_catalog", Providers: []string{"copilot-proxy"}, Configurable: true},
 	{ID: "deepgram", Name: "deepgram", Enabled: true, Status: "enabled", Source: "fixed_catalog", Capabilities: []string{"deepgram"}, Configurable: true},
@@ -37,7 +35,6 @@ var fixedPluginCatalog = []Plugin{
 	{ID: "logbook", Name: "Logbook", Description: "Automatic work journal: captures periodic screen snapshots from a paired node and turns them into a reviewable timeline of your day.", Enabled: false, Status: "disabled", Source: "fixed_catalog", Configurable: true},
 	{ID: "memory-core", Name: "memory-core", Enabled: false, Status: "disabled", Source: "fixed_catalog", Capabilities: []string{"memory_get", "memory_search"}, Configurable: true},
 	{ID: "memory-wiki", Name: "Memory Wiki", Description: "Persistent wiki compiler and Obsidian-friendly knowledge vault for OpenClaw.", Enabled: false, Status: "disabled", Source: "fixed_catalog", Capabilities: []string{"wiki_apply", "wiki_get", "wiki_lint", "wiki_search", "wiki_status"}, Configurable: true},
-	{ID: "meta", Name: "meta", Enabled: true, Status: "enabled", Source: "fixed_catalog", Providers: []string{"meta"}, Configurable: true},
 	{ID: "microsoft", Name: "microsoft", Enabled: true, Status: "enabled", Source: "fixed_catalog", Capabilities: []string{"microsoft"}, Configurable: true},
 	{ID: "microsoft-foundry", Name: "microsoft-foundry", Enabled: true, Status: "enabled", Source: "fixed_catalog", Providers: []string{"microsoft-foundry"}, Capabilities: []string{"microsoft-foundry"}, Configurable: true},
 	{ID: "migrate-claude", Name: "Claude Migration", Description: "Imports Claude Code and Claude Desktop instructions, MCP servers, skills, and safe configuration into OpenClaw.", Enabled: false, Status: "disabled", Source: "fixed_catalog", Configurable: true},
@@ -60,7 +57,7 @@ var fixedPluginCatalog = []Plugin{
 	{ID: "sglang", Name: "sglang", Enabled: true, Status: "enabled", Source: "fixed_catalog", Providers: []string{"sglang"}, Configurable: true},
 	{ID: "synthetic", Name: "synthetic", Enabled: true, Status: "enabled", Source: "fixed_catalog", Providers: []string{"synthetic"}, Configurable: true},
 	{ID: "talk-voice", Name: "Talk Voice", Description: "Manage Talk voice selection (list/set).", Enabled: true, Status: "enabled", Source: "fixed_catalog", Configurable: true},
-	{ID: "telegram", Name: "telegram", Enabled: false, Status: "disabled", Source: "fixed_catalog", Channels: []string{"telegram"}, Configurable: true},
+	{ID: "telegram", Name: "telegram", Enabled: true, Status: "enabled", Source: "fixed_catalog", Channels: []string{"telegram"}, Configurable: true},
 	{ID: "thread-ownership", Name: "Thread Ownership", Description: "Prevents multiple agents from responding in the same Slack thread. Uses HTTP calls to the slack-forwarder ownership API.", Enabled: false, Status: "disabled", Source: "fixed_catalog", Configurable: true},
 	{ID: "together", Name: "together", Enabled: true, Status: "enabled", Source: "fixed_catalog", Providers: []string{"together"}, Configurable: true},
 	{ID: "tts-local-cli", Name: "tts-local-cli", Enabled: true, Status: "enabled", Source: "fixed_catalog", Capabilities: []string{"cli", "tts-local-cli"}, Configurable: true},

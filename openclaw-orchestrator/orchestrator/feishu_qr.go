@@ -27,7 +27,7 @@ const (
 	channelBindingFollowupTimeout     = 30 * time.Minute
 )
 
-const channelAccountConnectingMessage = "授权和配置已完成，通道账号正在连接。设备性能或网络较慢时可能需要更长时间，连接就绪后会自动提示。"
+const channelAccountConnectingMessage = "授权已完成，通道账号已连接或正在连接；A100 正在同步 OpenClaw Agent 路由，完成后会自动显示绑定成功。"
 
 type feishuQRSession struct {
 	ID         string
@@ -555,9 +555,8 @@ func channelAccountIsReady(account map[string]any) bool {
 func channelAccountsProvisioned(status map[string]any, channel string, expected map[string]bool) bool {
 	channels, _ := status["channels"].(map[string]any)
 	channelState, _ := channels[channel].(map[string]any)
-	running, _ := channelState["running"].(bool)
 	configured, _ := channelState["configured"].(bool)
-	if !running || !configured {
+	if !configured {
 		return false
 	}
 	accounts, _ := status["channelAccounts"].(map[string]any)
@@ -606,6 +605,11 @@ func channelAccountsProvisioned(status map[string]any, channel string, expected 
 		if state == "starting" || state == "connecting" || state == "initializing" || state == "loading" {
 			return false
 		}
+		// OpenClaw 6.8 can leave the channel-level running bit stale during
+		// plugin startup. An otherwise configured account with no explicit
+		// lifecycle/error is still valid evidence after two stable snapshots;
+		// the caller has already required Gateway RPC readiness and a grace
+		// period before reaching this fallback.
 		matched++
 	}
 	return matched >= len(expected)

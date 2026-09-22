@@ -1,6 +1,6 @@
 package orchestrator
 
-const ChannelCatalogVersion = "openclaw-2026.8.2"
+const ChannelCatalogVersion = "openclaw-2026.6.8"
 
 // fixedChannelCatalog is the intentionally small STA-100 channel surface.
 // Keeping this policy at the catalog owner ensures the UI and all channel API

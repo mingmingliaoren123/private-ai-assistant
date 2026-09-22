@@ -5,9 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEPS="$ROOT/.deps/openclaw/linux-arm64"
 RELEASE_DIR="${RELEASE_DIR:-$ROOT/release/sta100-release-arm64}"
 
-if [[ ! -d "$DEPS" && -d "$ROOT/openclaw/node_modules" ]]; then
-  DEPS="$ROOT/openclaw/node_modules"
-elif [[ ! -d "$DEPS" ]]; then
+if [[ ! -d "$DEPS" ]]; then
   "$ROOT/scripts/prepare-openclaw-deps.sh" arm64
 fi
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \

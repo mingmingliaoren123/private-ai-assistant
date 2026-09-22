@@ -7,7 +7,6 @@ GOOS="${GOOS:-linux}"
 GOARCH="${GOARCH:-arm64}"
 
 STA100_WEB_DIR="$ROOT/sta100-web"
-OPENCLAW_DIR="$ROOT/openclaw"
 ORCH_DIR="$ROOT/openclaw-orchestrator"
 # Platform-specific OpenClaw dependencies are kept outside the shared source
 # tree. Set this to a prepared node_modules directory for the target platform.
@@ -15,14 +14,71 @@ ORCH_DIR="$ROOT/openclaw-orchestrator"
 # falling back to the source checkout keeps ARM/offline deployments compatible.
 OPENCLAW_NODE_MODULES_DIR="${OPENCLAW_NODE_MODULES_DIR:-}"
 
+CHANNEL_PLUGIN_SPECS=(
+  "feishu|@openclaw/feishu@2026.6.8"
+  "openclaw-weixin|@tencent-weixin/openclaw-weixin@2.4.3"
+  "wecom-openclaw-plugin|@wecom/wecom-openclaw-plugin@2026.5.7"
+  "whatsapp|@openclaw/whatsapp@2026.6.8"
+)
+
 if [[ -x "$ROOT/.tools/go/bin/go" ]]; then
   export PATH="$ROOT/.tools/go/bin:$PATH"
+elif [[ -x "$ROOT/.tools/go-1.25.1/bin/go" ]]; then
+  export PATH="$ROOT/.tools/go-1.25.1/bin:$PATH"
 elif [[ -x "$ROOT/.tools/go-1.25.0/bin/go" ]]; then
   export PATH="$ROOT/.tools/go-1.25.0/bin:$PATH"
 fi
 
 require_file() {
   [[ -e "$1" ]] || { echo "missing required path: $1" >&2; exit 1; }
+}
+
+# Immutable release dependencies can share inodes with the project cache. This
+# keeps a clean deployment logically independent while avoiding hundreds of MB
+# of repeated local copies. Fall back to a normal copy across filesystems.
+copy_tree_fast() {
+  local source="$1"
+  local target="$2"
+  rm -rf "$target"
+  mkdir -p "$(dirname "$target")"
+  if cp -al "$source" "$target" 2>/dev/null; then
+    return 0
+  fi
+  rm -rf "$target"
+  cp -a "$source" "$target"
+}
+
+channel_plugin_cache_key() {
+  local spec="$1"
+  printf '%s\n' "sta100-channel-cache-v1|linux|$GOARCH|$spec" | sha256sum | awk '{print $1}'
+}
+
+# Preserve only immutable package files before a default deployment removes the
+# release tree. Runtime state lives under data/ and is never copied here.
+prime_channel_plugin_cache() {
+  local cache_root="$ROOT/.deps/openclaw/channel-plugins/linux-$GOARCH"
+  local entry channel_dir channel_spec expected_version actual_version key key_file
+  local source archive cache_dir cache_archive
+  mkdir -p "$cache_root"
+  for entry in "${CHANNEL_PLUGIN_SPECS[@]}"; do
+    IFS='|' read -r channel_dir channel_spec <<<"$entry"
+    key="$(channel_plugin_cache_key "$channel_spec")"
+    key_file="$cache_root/$channel_dir.cache-key"
+    cache_dir="$cache_root/$channel_dir"
+    cache_archive="$cache_root/$channel_dir.tgz"
+    if [[ -f "$key_file" && "$(<"$key_file")" == "$key" && -d "$cache_dir/node_modules" && -f "$cache_archive" ]]; then
+      continue
+    fi
+    source="$RELEASE_DIR/preinstalled-channel-plugins/$channel_dir"
+    archive="$RELEASE_DIR/offline-channel-plugins/$channel_dir.tgz"
+    [[ -f "$source/package.json" && -d "$source/node_modules" && -f "$archive" ]] || continue
+    expected_version="${channel_spec##*@}"
+    actual_version="$(node -e 'const fs=require("fs"); console.log(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).version||"")' "$source/package.json")"
+    [[ "$actual_version" == "$expected_version" ]] || continue
+    copy_tree_fast "$source" "$cache_dir"
+    cp -a "$archive" "$cache_archive"
+    printf '%s\n' "$key" > "$key_file"
+  done
 }
 
 repair_intx_links() {
@@ -801,6 +857,7 @@ sudo systemctl status sta100-openclaw-gateway.service
 说明：
 
 - 本部署目录只使用包内 OpenClaw，不依赖系统 `openclaw` 命令。
+- 每次执行部署脚本默认都是全新部署，会清空发布目录中的旧模型、通道、邮箱、会话、缓存和日志配置；仅显式设置 `STA100_DEPLOY_CLEAN_STATE=0` 时才执行原地更新。
 - 邮箱使用方式：在 Claws Mail 配置账号。A100 Private AI Assistant 邮箱组件（内部命令 `sta100-mail`）从同一账号文件读取配置，并让 OpenClaw 直接通过 IMAP/SMTP 操作同一邮件服务器；发送、删除及批量移动前会要求确认。授权码不会写入聊天上下文或日志。
 - 首次启动不会预置模型或 API Key，需要在设置中配置模型并测试通过。飞书、微信、企业微信通道插件已随包预装，默认停用，可在通道页面启用后完成绑定。
 - 启动只初始化 OpenClaw 原生状态并拉起 Gateway；不会创建或同步 A100 自建 Agent。
@@ -850,75 +907,69 @@ copy_runtime() {
   fi
   require_file "$ROOT/runtime/sta100-mail.js"
   require_file "$ROOT/runtime/sta100-mail-skill/SKILL.md"
+  local mail_deps_source="$ROOT/.deps/sta100-mail/node_modules"
+  if [[ ! -d "$mail_deps_source" ]]; then
+    "$ROOT/scripts/prepare-sta100-mail-deps.sh"
+  fi
+  [[ -d "$mail_deps_source" ]] || { echo "missing STA100 mail bridge dependencies: $mail_deps_source" >&2; exit 1; }
   install -m 0755 "$ROOT/runtime/sta100-mail.js" "$RELEASE_DIR/bin/sta100-mail"
+  mkdir -p "$RELEASE_DIR/runtime/sta100-mail-deps"
+  install -m 0644 "$ROOT/runtime/sta100-mail-deps/package.json" "$RELEASE_DIR/runtime/sta100-mail-deps/package.json"
+  install -m 0644 "$ROOT/runtime/sta100-mail-deps/package-lock.json" "$RELEASE_DIR/runtime/sta100-mail-deps/package-lock.json"
+  copy_tree_fast "$mail_deps_source" "$RELEASE_DIR/runtime/sta100-mail-deps/node_modules"
   rm -rf "$RELEASE_DIR/runtime/sta100-mail-skill"
   mkdir -p "$RELEASE_DIR/runtime/sta100-mail-skill"
   install -m 0644 "$ROOT/runtime/sta100-mail-skill/SKILL.md" "$RELEASE_DIR/runtime/sta100-mail-skill/SKILL.md"
-  if command -v rsync >/dev/null 2>&1; then
-    rsync -a --delete \
-      --exclude '.git' \
-      --exclude '.artifacts' \
-      --exclude 'downloads' \
-      --exclude '/runtime/' \
-      --exclude '/backups/' \
-      --exclude 'node_modules' \
-      "$OPENCLAW_DIR/" "$RELEASE_DIR/openclaw/"
-  else
-    cp -a "$OPENCLAW_DIR/." "$RELEASE_DIR/openclaw/"
-    rm -rf "$RELEASE_DIR/openclaw/.git" "$RELEASE_DIR/openclaw/.artifacts" "$RELEASE_DIR/openclaw/downloads" "$RELEASE_DIR/openclaw/runtime" "$RELEASE_DIR/openclaw/backups" "$RELEASE_DIR/openclaw/node_modules"
+  local package_source="$ROOT/.deps/openclaw/package-linux-$GOARCH"
+  if [[ ! -d "$package_source" ]]; then
+    "$ROOT/scripts/prepare-openclaw-deps.sh" "$GOARCH"
   fi
+  require_file "$package_source/openclaw.mjs"
+  copy_tree_fast "$package_source" "$RELEASE_DIR/openclaw"
+  mkdir -p "$RELEASE_DIR/openclaw/bin" "$RELEASE_DIR/openclaw/scripts"
+  install -m 0755 "$ROOT/scripts/openclaw-runtime/openclaw" "$RELEASE_DIR/openclaw/bin/openclaw"
+  install -m 0755 "$ROOT/scripts/openclaw-runtime/bootstrap-state.sh" "$RELEASE_DIR/openclaw/scripts/bootstrap-state.sh"
   local node_modules_source="${OPENCLAW_NODE_MODULES_DIR:-}"
   if [[ -z "$node_modules_source" ]]; then
     local prepared_node_modules="$ROOT/.deps/openclaw/linux-$GOARCH"
     if [[ -d "$prepared_node_modules" ]]; then
       node_modules_source="$prepared_node_modules"
     else
-      node_modules_source="$OPENCLAW_DIR/node_modules"
+      "$ROOT/scripts/prepare-openclaw-deps.sh" "$GOARCH"
+      node_modules_source="$prepared_node_modules"
     fi
   fi
   require_file "$node_modules_source"
-  rm -rf "$RELEASE_DIR/openclaw/node_modules"
-  cp -a "$node_modules_source" "$RELEASE_DIR/openclaw/node_modules"
+  copy_tree_fast "$node_modules_source" "$RELEASE_DIR/openclaw/node_modules"
   repair_intx_links "$RELEASE_DIR/openclaw/node_modules"
   echo "using OpenClaw node_modules: $node_modules_source"
 
-  # Feishu, Weixin and WeCom are release-bundled channel plugins. Feishu is an
-  # official OpenClaw bundled extension. The two Tencent npm plugins must not be
-  # placed under openclaw/extensions: that directory is reserved for extensions
-  # compiled into this OpenClaw distribution, and a Gateway cold start will not
-  # register arbitrary additions there. Materialize them in a release-owned
-  # directory instead; bootstrap-state.sh synchronizes those complete offline
-  # trees into the profile extension root before the Gateway starts.
+  # Only the requested external channels are materialized in the release.
+  # MiniMax, DeepSeek, and Telegram are compiled into OpenClaw 2026.6.8 under
+  # dist/extensions. All other plugins remain available for on-demand install.
   local channel_archive_dir="$RELEASE_DIR/offline-channel-plugins"
   local preinstalled_channel_dir="$RELEASE_DIR/preinstalled-channel-plugins"
   local channel_staging_dir="$channel_archive_dir/.staging"
   rm -rf "$channel_archive_dir" "$preinstalled_channel_dir"
   mkdir -p "$channel_staging_dir" "$preinstalled_channel_dir"
-  require_file "$RELEASE_DIR/openclaw/extensions/feishu/package.json"
-  (
-    cd "$RELEASE_DIR/openclaw"
-    node --import ./scripts/tsx.mjs scripts/lib/plugin-npm-runtime-build.mts extensions/feishu
-    node --import ./scripts/tsx.mjs scripts/lib/plugin-npm-package-manifest.mts \
-      --run extensions/feishu -- \
-      npm pack --json --ignore-scripts --pack-destination "$channel_staging_dir" >/dev/null
-  )
-  local feishu_archives=()
-  mapfile -t feishu_archives < <(find "$channel_staging_dir" -maxdepth 1 -type f -name '*.tgz' -print)
-  if [[ ${#feishu_archives[@]} -ne 1 ]]; then
-    echo "expected one offline archive for Feishu, found ${#feishu_archives[@]}" >&2
-    exit 1
-  fi
-  mv "${feishu_archives[0]}" "$channel_archive_dir/feishu.tgz"
-
-  local channel_specs=(
-    "openclaw-weixin|@tencent-weixin/openclaw-weixin@2.4.9"
-    "wecom-openclaw-plugin|@wecom/wecom-openclaw-plugin@2026.9.15"
-  )
-  local channel_entry channel_dir channel_spec channel_stage channel_archives
-  for channel_entry in "${channel_specs[@]}"; do
+  local channel_cache_root="$ROOT/.deps/openclaw/channel-plugins/linux-$GOARCH"
+  local channel_entry channel_dir channel_spec channel_stage channel_archives channel_cache_key channel_cache_key_file
+  local channel_cache_dir channel_cache_archive
+  mkdir -p "$channel_cache_root"
+  for channel_entry in "${CHANNEL_PLUGIN_SPECS[@]}"; do
     IFS='|' read -r channel_dir channel_spec <<<"$channel_entry"
+    channel_cache_key="$(channel_plugin_cache_key "$channel_spec")"
+    channel_cache_key_file="$channel_cache_root/$channel_dir.cache-key"
+    channel_cache_dir="$channel_cache_root/$channel_dir"
+    channel_cache_archive="$channel_cache_root/$channel_dir.tgz"
+    if [[ -f "$channel_cache_key_file" && "$(<"$channel_cache_key_file")" == "$channel_cache_key" && -d "$channel_cache_dir/node_modules" && -f "$channel_cache_archive" ]]; then
+      copy_tree_fast "$channel_cache_dir" "$preinstalled_channel_dir/$channel_dir"
+      cp -a "$channel_cache_archive" "$channel_archive_dir/$channel_dir.tgz"
+      echo "using cached channel plugin: $channel_dir"
+      continue
+    fi
     channel_stage="$channel_staging_dir/$channel_dir"
-    rm -rf "$channel_stage" "$RELEASE_DIR/openclaw/extensions/$channel_dir"
+    rm -rf "$channel_stage"
     mkdir -p "$channel_stage" "$preinstalled_channel_dir/$channel_dir"
     npm pack "$channel_spec" --json --ignore-scripts --pack-destination "$channel_stage" >/dev/null
     channel_archives=()
@@ -931,53 +982,28 @@ copy_runtime() {
     tar -xzf "${channel_archives[0]}" -C "$preinstalled_channel_dir/$channel_dir" --strip-components=1
     (
       cd "$preinstalled_channel_dir/$channel_dir"
-      npm install --omit=dev --ignore-scripts --package-lock=false --no-audit --no-fund --legacy-peer-deps
+      node -e 'const fs=require("fs"); const p="package.json"; const j=JSON.parse(fs.readFileSync(p,"utf8")); if (j.openclaw && Array.isArray(j.openclaw.runtimeExtensions) && j.openclaw.runtimeExtensions.length) j.openclaw.extensions=j.openclaw.runtimeExtensions; if (j.openclaw && j.openclaw.runtimeSetupEntry) j.openclaw.setupEntry=j.openclaw.runtimeSetupEntry; fs.writeFileSync(p, JSON.stringify(j,null,2)+"\n")'
+      npm install --omit=dev --ignore-scripts --package-lock=false --no-audit --no-fund --legacy-peer-deps --os=linux --cpu="$(case "$GOARCH" in amd64) echo x64;; *) echo arm64;; esac)"
     )
     (
       cd "$preinstalled_channel_dir/$channel_dir"
       find . -type f ! -name '.sta100-package-fingerprint' -print0 \
         | sort -z \
         | xargs -0 sha256sum \
-        | sha256sum \
-        | awk '{print $1}' > .sta100-package-fingerprint
+      | sha256sum \
+      | awk '{print $1}' > .sta100-package-fingerprint
     )
+    copy_tree_fast "$preinstalled_channel_dir/$channel_dir" "$channel_cache_dir"
+    cp -a "$channel_archive_dir/$channel_dir.tgz" "$channel_cache_archive"
+    printf '%s\n' "$channel_cache_key" > "$channel_cache_key_file"
   done
   rm -rf "$channel_staging_dir"
-  printf '%s\n' feishu openclaw-weixin wecom-openclaw-plugin > "$channel_archive_dir/channels.txt"
-
-  # External provider plugins are deliberately excluded from the OpenClaw
-  # runtime. Package every API-key provider exposed by STA-100 using OpenClaw's
-  # official package builder so the target system can install it locally without
-  # an npm/ClawHub download. The web service installs only the provider selected
-  # by the operator and accepts that plugin's capabilities as part of saving it.
-  local provider_plugins=(byteplus cohere deepseek meta mistral moonshot novita volcengine xiaomi)
-  local plugin_archive_dir="$RELEASE_DIR/offline-provider-plugins"
-  local plugin_staging_dir="$plugin_archive_dir/.staging"
-  rm -rf "$plugin_archive_dir"
-  mkdir -p "$plugin_staging_dir"
-  for plugin_id in "${provider_plugins[@]}"; do
-    local plugin_dir="extensions/$plugin_id"
-    require_file "$RELEASE_DIR/openclaw/$plugin_dir/package.json"
-    (
-      cd "$RELEASE_DIR/openclaw"
-      node --import ./scripts/tsx.mjs scripts/lib/plugin-npm-runtime-build.mts "$plugin_dir"
-      node --import ./scripts/tsx.mjs scripts/lib/plugin-npm-package-manifest.mts \
-        --run "$plugin_dir" -- \
-        npm pack --json --ignore-scripts --pack-destination "$plugin_staging_dir" >/dev/null
-    )
-    local archives=()
-    mapfile -t archives < <(find "$plugin_staging_dir" -maxdepth 1 -type f -name '*.tgz' -print)
-    if [[ ${#archives[@]} -ne 1 ]]; then
-      echo "expected one offline archive for provider plugin $plugin_id, found ${#archives[@]}" >&2
-      exit 1
-    fi
-    mv "${archives[0]}" "$plugin_archive_dir/$plugin_id.tgz"
-  done
-  rmdir "$plugin_staging_dir"
-  printf '%s\n' "${provider_plugins[@]}" > "$plugin_archive_dir/providers.txt"
-
-  cp "$OPENCLAW_DIR/scripts/"*.sh "$RELEASE_DIR/openclaw/scripts/" 2>/dev/null || true
-  chmod +x "$RELEASE_DIR/openclaw/scripts/"*.sh 2>/dev/null || true
+  printf '%s\n' feishu openclaw-weixin wecom-openclaw-plugin whatsapp > "$channel_archive_dir/channels.txt"
+  rm -rf "$RELEASE_DIR/offline-provider-plugins"
+  require_file "$RELEASE_DIR/openclaw/dist/extensions/minimax/openclaw.plugin.json"
+  require_file "$RELEASE_DIR/openclaw/dist/extensions/deepseek/openclaw.plugin.json"
+  require_file "$RELEASE_DIR/openclaw/dist/extensions/telegram/openclaw.plugin.json"
+  require_file "$RELEASE_DIR/openclaw/dist/control-ui/index.html"
   # Ship the desktop installer with every release so an extracted ARM/x86
   # package can register its launcher without the source checkout.
   if [[ -f "$ROOT/scripts/install-desktop-entry.sh" ]]; then
@@ -985,10 +1011,6 @@ copy_runtime() {
   fi
   if [[ -f "$ROOT/scripts/diagnose-arm-mail-auth.js" ]]; then
     install -m 0755 "$ROOT/scripts/diagnose-arm-mail-auth.js" "$RELEASE_DIR/scripts/diagnose-arm-mail-auth.js"
-  fi
-  if [[ -d "$OPENCLAW_DIR/systemd" ]]; then
-    mkdir -p "$RELEASE_DIR/openclaw/systemd"
-    cp "$OPENCLAW_DIR/systemd/"*.service "$RELEASE_DIR/openclaw/systemd/" 2>/dev/null || true
   fi
   chmod +x "$RELEASE_DIR/openclaw/scripts/bootstrap-state.sh" 2>/dev/null || true
   write_release_launcher
@@ -1031,20 +1053,19 @@ reset_release_state() {
       exit 1
       ;;
   esac
-  # Backward-compat: legacy single switch wipes everything (including
-  # data/sta100.db). Prefer the per-component switches below.
-  if [[ "${STA100_DEPLOY_CLEAN_STATE:-0}" == "1" ]]; then
-    echo "wiping full release dir (STA100_DEPLOY_CLEAN_STATE=1): $RELEASE_DIR"
+  # A deployment is a fresh installation by default. This prevents models,
+  # channels, mailbox credentials, conversations and caches from a previous
+  # local run leaking into a newly built release. Set
+  # STA100_DEPLOY_CLEAN_STATE=0 only for an explicit in-place update.
+  if [[ "${STA100_DEPLOY_CLEAN_STATE:-1}" == "1" ]]; then
+    echo "wiping full release dir (fresh deployment): $RELEASE_DIR"
     rm -rf "$RELEASE_DIR"
     mkdir -p "$RELEASE_DIR"
     return 0
   fi
-  # OpenClaw state holds agent conversations, gateway config and any IMAP
-  # accounts registered via the A100 UI. Default ON so every deploy starts
-  # from a clean baseline — the operator can confirm the live config came
-  # from the A100 UI just now, not from earlier AI testing. Set
-  # STA100_DEPLOY_CLEAN_OPENCLAW=0 to preserve it across deploys.
-  if [[ "${STA100_DEPLOY_CLEAN_OPENCLAW:-1}" == "1" ]]; then
+  # This branch is reached only for an explicit in-place update. Preserve
+  # OpenClaw by default, while allowing a caller to reset just this component.
+  if [[ "${STA100_DEPLOY_CLEAN_OPENCLAW:-0}" == "1" ]]; then
     echo "wiping OpenClaw state (STA100_DEPLOY_CLEAN_OPENCLAW=1)"
     rm -rf "$RELEASE_DIR/data/openclaw-state" "$RELEASE_DIR/data/openclaw-home"
     rm -rf "$RELEASE_DIR/openclaw/workspace" 2>/dev/null || true
@@ -1064,9 +1085,9 @@ if not any(x.get("agentId")=="main" and x.get("match",{}).get("channel")=="feish
 open(p,"w").write(json.dumps(d,ensure_ascii=False,indent=2)+"\n")
 PY
   fi
-  # A100 SQLite holds the user settings (email config, LLM keys, channel
-  # bindings, model test states). Default OFF so users don't lose setup
-  # work across deploys. Set STA100_DEPLOY_CLEAN_A100=1 to wipe it.
+  # This branch is reached only for an explicit in-place update. A100 SQLite
+  # holds email configuration, LLM keys, channel bindings and model test
+  # states, so preserve it unless the caller separately requests a wipe.
   if [[ "${STA100_DEPLOY_CLEAN_A100:-0}" == "1" ]]; then
     echo "wiping A100 SQLite (STA100_DEPLOY_CLEAN_A100=1)"
     rm -f "$RELEASE_DIR/data/sta100.db"
@@ -1075,13 +1096,18 @@ PY
 
 start_deployed() {
   if [[ "${STA100_DEPLOY_START:-1}" == "1" ]]; then
-    "$RELEASE_DIR/scripts/sta100.sh" start
+    STA100_OPEN_BROWSER="${STA100_DEPLOY_OPEN_BROWSER:-0}" \
+      "$RELEASE_DIR/scripts/sta100.sh" start
   fi
 }
 
 require_file "$STA100_WEB_DIR/go.mod"
-require_file "$OPENCLAW_DIR/bin/openclaw"
+require_file "$ROOT/scripts/openclaw-runtime/openclaw"
 
+# Seed immutable channel packages before a fresh deployment removes the
+# previous release tree. Only fixed package artifacts are retained; runtime
+# state under data/ is never part of this cache.
+prime_channel_plugin_cache
 stop_existing
 reset_release_state
 copy_runtime

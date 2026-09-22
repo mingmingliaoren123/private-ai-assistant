@@ -64,7 +64,10 @@ type modelTestState struct {
 	Stage        string `json:"stage,omitempty"`
 }
 
-const modelRealProbeSuccessMessage = "API Key 已写入 OpenClaw，并完成真实模型调用验证"
+const (
+	modelRealProbeSuccessMessage   = "真实模型调用验证通过"
+	legacyModelProbeUnsavedMessage = "真实模型调用验证通过；尚未保存模型配置"
+)
 
 func (a *businessAPI) modelTestStates(ctx context.Context) map[string]modelTestState {
 	states := map[string]modelTestState{}
@@ -147,6 +150,12 @@ func modelTestStatePassed(state modelTestState) bool {
 func modelTestStateMessage(state modelTestState) string {
 	if state.OK && !modelTestStatePassed(state) {
 		return "历史测试只完成配置检查，未完成真实模型调用验证，请重新测试连通性"
+	}
+	// Older builds mixed persistence state into the connectivity result. A
+	// model may have been saved immediately after that probe, leaving an
+	// incorrect permanent "not saved" label in the model list.
+	if state.OK && strings.TrimSpace(state.Message) == legacyModelProbeUnsavedMessage {
+		return modelRealProbeSuccessMessage
 	}
 	return state.Message
 }

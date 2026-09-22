@@ -103,6 +103,11 @@ func (s *Service) applyChannelConfigMutation(
 				if channelConfigPatchCommittedForRestart(lower) && s.channelConfigMutationPersisted(mutate) {
 					return true, nil
 				}
+				if channelGatewayRestarting(err) && s.channelConfigMutationPersisted(mutate) {
+					// The patch was accepted and the old socket closed for restart.
+					// Activation below waits for the replacement Gateway instance.
+					return true, nil
+				}
 				if !strings.Contains(lower, "re-run config.get") && !strings.Contains(lower, "config changed") {
 					return false, err
 				}
@@ -299,6 +304,16 @@ func (s *Service) activateChannelAccounts(ctx context.Context, channel string, a
 		if err == nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			continue
 		}
+		// config.patch may have committed successfully and scheduled a Gateway
+		// restart. The old WebSocket is then closed with 1012 while the new
+		// process is still coming up. Treat that window as pending and verify
+		// the account after the control plane is reachable again.
+		if channelGatewayRestarting(err) {
+			if waitErr := s.WaitForGatewayRPC(ctx); waitErr != nil {
+				return fmt.Errorf("%w: Gateway 正在重启，等待恢复失败: %v", errChannelAccountPending, waitErr)
+			}
+			return s.waitForChannelAccountsReady(ctx, channel, accountIDs)
+		}
 		if !channelPluginMissingFromGateway(err) {
 			return fmt.Errorf("启动通道账号 %s/%s 失败: %w", channel, accountID, err)
 		}
@@ -326,4 +341,21 @@ func channelPluginMissingFromGateway(err error) bool {
 	return strings.Contains(lower, "invalid channels.start channel") ||
 		strings.Contains(lower, "unknown channel") ||
 		strings.Contains(lower, "plugin is not loaded")
+}
+
+// channelGatewayRestarting identifies the expected local control-plane
+// disconnect caused by a config patch or service restart. OpenClaw 6.8 can
+// close the old listener before returning its 1012 frame, so the next RPC may
+// observe a loopback connection refusal instead. Generic remote connection
+// failures, EOFs, and timeouts remain real errors.
+func channelGatewayRestarting(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(err.Error()))
+	localRefusal := (strings.Contains(lower, "127.0.0.1") || strings.Contains(lower, "[::1]") || strings.Contains(lower, "localhost")) &&
+		(strings.Contains(lower, "connection refused") || strings.Contains(lower, "connect: connection refused"))
+	return localRefusal || strings.Contains(lower, "websocket: close 1012") ||
+		strings.Contains(lower, "close 1012") && strings.Contains(lower, "restart") ||
+		strings.Contains(lower, "service restart")
 }

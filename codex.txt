@@ -34,6 +34,24 @@ cat ~/.codex/auth.json
   "OPENAI_API_KEY": "sk-930c6d30e37791ba359dda8299ff8c1cf4be4774ce66ed2b8a3fbe514bbeadf4"
 }
 
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://api.minimaxi.com/anthropic",
+    "ANTHROPIC_AUTH_TOKEN": "sk-cp-wnRFk35f7vsK5SY6bcwYcRUrMRKgdjjsNdTzeQSFQXqWN_O8O40ue2oewAXzxx_pa29ToCs8IcZH4mQLn9SMxjr1vIuxDfkDk5t-1yWC5QFFzRibIQDZgr8",
+    "API_TIMEOUT_MS": "3000000",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "ANTHROPIC_MODEL": "MiniMax-M2.7",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "MiniMax-M2.7",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "MiniMax-M2.7",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "MiniMax-M2.7"
+  },
+  "permissions": {
+    "allow": ["Bash(sudo *)"]
+  },
+  "model": "MiniMax-M2.7"
+}
+
+
 
 163邮箱配置测试
 15872372996@163.com

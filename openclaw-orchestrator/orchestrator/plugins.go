@@ -40,6 +40,10 @@ func (s *Service) Channels(ctx context.Context) ([]Channel, error) {
 			return nil, err
 		}
 	}
+	// OpenClaw's Gateway inventory may omit disabled bundled extensions. Merge
+	// physical release evidence so a bundled-but-disabled channel remains
+	// installed in the A100 UI (notably Telegram on a clean 2026.6.8 state).
+	inventory = mergeChannelInventory(inventory, s.packagedChannelInventory())
 	inventory = s.filterManagedChannelInventory(inventory)
 	// Keep this inventory endpoint read-only. Writing bindings while rendering
 	// the channel page bypasses the Gateway's baseHash transaction and can make
@@ -74,7 +78,14 @@ func (s *Service) Channels(ctx context.Context) ([]Channel, error) {
 					items[index].Enabled = existing.Enabled || existing.Status == "loaded"
 				}
 				items[index].Origin = existing.Origin
-				items[index].CanUninstall = existing.Origin != "bundled"
+				// Channels without an install spec are release-owned/bundled even
+				// when an older inventory reports them as installable. In
+				// particular Feishu/Lark must retain its existing enable/disable
+				// control and must never expose an uninstall action.
+				if installSpec == "" {
+					items[index].Origin = "bundled"
+				}
+				items[index].CanUninstall = installSpec != "" && existing.Origin != "bundled"
 			} else {
 				items[index].Installed = false
 				items[index].Enabled = false
@@ -135,11 +146,28 @@ func (s *Service) filterManagedChannelInventory(inventory []pluginInventoryEntry
 	// them and must not remove the release-owned files from the channel page.
 	for index := range managed {
 		switch managed[index].ID {
-		case "openclaw-weixin", "wecom-openclaw-plugin":
+		case "openclaw-weixin", "wecom-openclaw-plugin", "whatsapp":
 			managed[index].Origin = "bundled"
 		}
 	}
 	return managed
+}
+
+func mergeChannelInventory(primary, packaged []pluginInventoryEntry) []pluginInventoryEntry {
+	merged := append([]pluginInventoryEntry(nil), primary...)
+	for _, candidate := range packaged {
+		if _, found := findChannelPlugin(merged, firstChannelID(candidate), candidate.ID); !found {
+			merged = append(merged, candidate)
+		}
+	}
+	return merged
+}
+
+func firstChannelID(plugin pluginInventoryEntry) string {
+	if len(plugin.ChannelIDs) > 0 {
+		return plugin.ChannelIDs[0]
+	}
+	return plugin.ID
 }
 
 func (s *Service) feishuExplicitlyInstalled() bool {
@@ -365,36 +393,36 @@ type pluginInventoryEntry struct {
 func channelIntegrationMetadata(channel string) (pluginID, installSpec, bindingMode string) {
 	metadata := map[string][3]string{
 		"a2a":                  {"a2a", "", "config"},
-		"buzz":                 {"buzz", "@openclaw/buzz@2026.8.2", "config"},
+		"buzz":                 {"buzz", "@openclaw/buzz@2026.6.8", "config"},
 		"wecom":                {"wecom-openclaw-plugin", "", "config"},
 		"yuanbao":              {"openclaw-plugin-yuanbao", "openclaw-plugin-yuanbao@2.18.2", "config"},
 		"openclaw-weixin":      {"openclaw-weixin", "", "login"},
 		"openclaw-zaloclawbot": {"openclaw-zaloclawbot", "@zalo-platforms/openclaw-zaloclawbot@0.1.4", "login"},
-		"clickclack":           {"clickclack", "@openclaw/clickclack@2026.8.2", "config"},
-		"discord":              {"discord", "@openclaw/discord@2026.8.2", "config"},
+		"clickclack":           {"clickclack", "@openclaw/clickclack@2026.6.8", "config"},
+		"discord":              {"discord", "@openclaw/discord@2026.6.8", "config"},
 		"feishu":               {"feishu", "", "qr"},
-		"googlechat":           {"googlechat", "@openclaw/googlechat@2026.8.2", "config"},
-		"imessage":             {"imessage", "@openclaw/imessage@2026.8.2", "config"},
-		"irc":                  {"irc", "@openclaw/irc@2026.8.2", "config"},
-		"line":                 {"line", "@openclaw/line@2026.8.2", "config"},
-		"matrix":               {"matrix", "@openclaw/matrix@2026.8.2", "config"},
-		"mattermost":           {"mattermost", "@openclaw/mattermost@2026.8.2", "config"},
-		"msteams":              {"msteams", "@openclaw/msteams@2026.8.2", "config"},
-		"nextcloud-talk":       {"nextcloud-talk", "@openclaw/nextcloud-talk@2026.8.2", "config"},
-		"nostr":                {"nostr", "@openclaw/nostr@2026.8.2", "config"},
+		"googlechat":           {"googlechat", "@openclaw/googlechat@2026.6.8", "config"},
+		"imessage":             {"imessage", "@openclaw/imessage@2026.6.8", "config"},
+		"irc":                  {"irc", "@openclaw/irc@2026.6.8", "config"},
+		"line":                 {"line", "@openclaw/line@2026.6.8", "config"},
+		"matrix":               {"matrix", "@openclaw/matrix@2026.6.8", "config"},
+		"mattermost":           {"mattermost", "@openclaw/mattermost@2026.6.8", "config"},
+		"msteams":              {"msteams", "@openclaw/msteams@2026.6.8", "config"},
+		"nextcloud-talk":       {"nextcloud-talk", "@openclaw/nextcloud-talk@2026.6.8", "config"},
+		"nostr":                {"nostr", "@openclaw/nostr@2026.6.8", "config"},
 		"qqbot":                {"openclaw-qqbot", "@tencent-connect/openclaw-qqbot@2.0.1", "config"},
-		"raft":                 {"raft", "@openclaw/raft@2026.8.2", "config"},
+		"raft":                 {"raft", "@openclaw/raft@2026.6.8", "config"},
 		"reef":                 {"reef", "", "config"},
-		"signal":               {"signal", "@openclaw/signal@2026.8.2", "config"},
-		"slack":                {"slack", "@openclaw/slack@2026.8.2", "config"},
-		"sms":                  {"sms", "@openclaw/sms@2026.8.2", "config"},
-		"synology-chat":        {"synology-chat", "@openclaw/synology-chat@2026.8.2", "config"},
+		"signal":               {"signal", "@openclaw/signal@2026.6.8", "config"},
+		"slack":                {"slack", "@openclaw/slack@2026.6.8", "config"},
+		"sms":                  {"sms", "@openclaw/sms@2026.6.8", "config"},
+		"synology-chat":        {"synology-chat", "@openclaw/synology-chat@2026.6.8", "config"},
 		"telegram":             {"telegram", "", "token"},
-		"tlon":                 {"tlon", "@openclaw/tlon@2026.8.2", "config"},
-		"twitch":               {"twitch", "@openclaw/twitch@2026.8.2", "config"},
-		"whatsapp":             {"whatsapp", "@openclaw/whatsapp@2026.8.2", "login"},
-		"zalo":                 {"zalo", "@openclaw/zalo@2026.8.2", "config"},
-		"zalouser":             {"zalouser", "@openclaw/zalouser@2026.8.2", "config"},
+		"tlon":                 {"tlon", "@openclaw/tlon@2026.6.8", "config"},
+		"twitch":               {"twitch", "@openclaw/twitch@2026.6.8", "config"},
+		"whatsapp":             {"whatsapp", "@openclaw/whatsapp@2026.6.8", "login"},
+		"zalo":                 {"zalo", "@openclaw/zalo@2026.6.8", "config"},
+		"zalouser":             {"zalouser", "@openclaw/zalouser@2026.6.8", "config"},
 	}
 	channel = strings.TrimSpace(strings.ToLower(channel))
 	if value, ok := metadata[channel]; ok {
@@ -429,41 +457,22 @@ func (s *Service) pluginInventory(ctx context.Context) ([]pluginInventoryEntry, 
 	return response.Plugins, nil
 }
 
-// channelPluginInventoryFast keeps the frequently-polled channel page on the
-// Gateway control plane. It never starts the Node.js CLI: on a constrained
-// device a CLI scan can contend with the Gateway and delay the very channel
-// connection whose status is being queried.
+// channelPluginInventoryFast keeps the frequently-polled channel page off the
+// Node.js CLI. OpenClaw 2026.6.8 does not expose plugins.list over Gateway RPC,
+// so probing that newer method only produces INVALID_REQUEST noise and extra
+// WebSocket work on constrained devices. The portable release tree plus the
+// profile extension tree are authoritative for this fixed channel surface;
+// lifecycle mutations still use pluginInventory for a CLI-backed verification.
 func (s *Service) channelPluginInventoryFast(ctx context.Context) ([]pluginInventoryEntry, error) {
-	requestCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	raw, gatewayErr := s.gatewayCall(requestCtx, "plugins.list", map[string]any{})
-	if gatewayErr == nil {
-		var response struct {
-			Plugins []pluginInventoryEntry `json:"plugins"`
-		}
-		if err := json.Unmarshal(raw, &response); err == nil {
-			for index := range response.Plugins {
-				if response.Plugins[index].Status == "" {
-					response.Plugins[index].Status = response.Plugins[index].State
-				}
-			}
-			s.pluginMu.Lock()
-			s.pluginCache = append([]pluginInventoryEntry(nil), response.Plugins...)
-			s.pluginAt = time.Now()
-			s.pluginMu.Unlock()
-			return response.Plugins, nil
-		} else {
-			gatewayErr = fmt.Errorf("%w: Gateway plugins.list: %v", ErrInvalidResponse, err)
-		}
-	}
-
+	_ = ctx
 	s.pluginMu.Lock()
 	cached := append([]pluginInventoryEntry(nil), s.pluginCache...)
+	cachedAt := s.pluginAt
 	s.pluginMu.Unlock()
-	if len(cached) > 0 {
-		return cached, gatewayErr
+	if len(cached) > 0 && time.Since(cachedAt) < 5*time.Second {
+		return cached, nil
 	}
-	return s.packagedChannelInventory(), gatewayErr
+	return s.packagedChannelInventory(), nil
 }
 
 // packagedChannelInventory is a conservative first-boot fallback. It only
@@ -481,8 +490,13 @@ func (s *Service) packagedChannelInventory() []pluginInventoryEntry {
 			candidates = append(candidates, filepath.Join(s.pluginDir, pluginID), filepath.Join(s.pluginDir, channel.ID))
 		}
 		if strings.TrimSpace(s.bin) != "" {
-			extensionsRoot := filepath.Join(filepath.Dir(s.bin), "..", "extensions")
-			candidates = append(candidates, filepath.Join(extensionsRoot, pluginID), filepath.Join(extensionsRoot, channel.ID))
+			openclawRoot := filepath.Clean(filepath.Join(filepath.Dir(s.bin), ".."))
+			for _, extensionsRoot := range []string{
+				filepath.Join(openclawRoot, "dist", "extensions"),
+				filepath.Join(openclawRoot, "extensions"),
+			} {
+				candidates = append(candidates, filepath.Join(extensionsRoot, pluginID), filepath.Join(extensionsRoot, channel.ID))
+			}
 		}
 		if strings.TrimSpace(s.stateDirPath) != "" {
 			candidates = append(candidates, filepath.Join(s.stateDirPath, "extensions", pluginID))
@@ -490,7 +504,8 @@ func (s *Service) packagedChannelInventory() []pluginInventoryEntry {
 		for _, candidate := range candidates {
 			if info, err := os.Stat(filepath.Clean(candidate)); err == nil && info.IsDir() {
 				present = true
-				if strings.Contains(filepath.Clean(candidate), string(filepath.Separator)+"openclaw"+string(filepath.Separator)+"extensions"+string(filepath.Separator)) {
+				if strings.Contains(filepath.Clean(candidate), string(filepath.Separator)+"openclaw"+string(filepath.Separator)+"dist"+string(filepath.Separator)+"extensions"+string(filepath.Separator)) ||
+					strings.Contains(filepath.Clean(candidate), string(filepath.Separator)+"openclaw"+string(filepath.Separator)+"extensions"+string(filepath.Separator)) {
 					origin = "bundled"
 				}
 				break
@@ -536,7 +551,7 @@ func findChannelPlugin(inventory []pluginInventoryEntry, channel string, pluginI
 func (s *Service) InstallChannel(ctx context.Context, channel, packageSpec string) (map[string]any, error) {
 	channel = strings.TrimSpace(strings.ToLower(channel))
 	if !supportedChannel(channel) {
-		return nil, fmt.Errorf("%w: %s is not supported by the bundled OpenClaw 2026.8.2 channel catalog", ErrInvalidChannel, channel)
+		return nil, fmt.Errorf("%w: %s is not supported by the bundled OpenClaw 2026.6.8 channel catalog", ErrInvalidChannel, channel)
 	}
 	pluginID, defaultSpec, _ := channelIntegrationMetadata(channel)
 	if pluginID == "" {
@@ -544,7 +559,7 @@ func (s *Service) InstallChannel(ctx context.Context, channel, packageSpec strin
 	}
 	spec := strings.TrimSpace(packageSpec)
 	if spec != "" && spec != defaultSpec {
-		return nil, fmt.Errorf("%w: installation package is fixed by the bundled OpenClaw 2026.8.2 catalog", ErrInvalidChannel)
+		return nil, fmt.Errorf("%w: installation package is fixed by the bundled OpenClaw 2026.6.8 catalog", ErrInvalidChannel)
 	}
 	inventory, err := s.pluginInventory(ctx)
 	if err != nil {
@@ -565,7 +580,7 @@ func (s *Service) InstallChannel(ctx context.Context, channel, packageSpec strin
 	}
 	spec = defaultSpec
 	if spec == "" {
-		return nil, fmt.Errorf("%w: OpenClaw 2026.8.2 did not expose its bundled %s channel for installation or enablement", ErrInvalidChannel, channel)
+		return nil, fmt.Errorf("%w: OpenClaw 2026.6.8 did not expose its bundled %s channel for installation or enablement", ErrInvalidChannel, channel)
 	}
 	installSpec := spec
 	if channel == "feishu" {
@@ -844,6 +859,7 @@ func (s *Service) ChannelStatus(ctx context.Context, channel string) (map[string
 	}
 	pluginID, _, _ := channelIntegrationMetadata(channel)
 	inventory, _ := s.channelPluginInventoryFast(ctx)
+	inventory = mergeChannelInventory(inventory, s.packagedChannelInventory())
 	inventory = s.filterManagedChannelInventory(inventory)
 	installed := false
 	enabled := false
@@ -999,6 +1015,20 @@ func (s *Service) mergeConfiguredChannelState(result map[string]any, channel str
 		}
 	}
 	accounts[channel] = entries
+	// Some OpenClaw 6.8 channel implementations omit or lag the channel-level
+	// running bit while their account runtime is already live. Account-level
+	// readiness is authoritative for the UI summary and avoids showing a
+	// successfully connected QR channel as merely "bound".
+	for _, raw := range entries {
+		account, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if running, _ := account["running"].(bool); running {
+			entry["running"] = true
+			break
+		}
+	}
 }
 
 // channelAccountEntries keeps the concrete account IDs visible to the web UI.
@@ -1365,7 +1395,10 @@ func writeSecretTempFile(pattern, value string) (string, func(), error) {
 }
 
 func (s *Service) pluginEnabledState() map[string]bool {
-	result := map[string]bool{}
+	// Telegram is bundled with OpenClaw 2026.6.8 and is enabled on a fresh
+	// A100 installation. An explicit persisted false value still wins, so a
+	// user who disables the channel does not see it re-enabled on restart.
+	result := map[string]bool{"telegram": true}
 	if s.configPath == "" {
 		return result
 	}
@@ -1379,6 +1412,9 @@ func (s *Service) pluginEnabledState() map[string]bool {
 				Enabled *bool `json:"enabled"`
 			} `json:"entries"`
 		} `json:"plugins"`
+		Channels map[string]struct {
+			Enabled *bool `json:"enabled"`
+		} `json:"channels"`
 	}
 	if json.Unmarshal(data, &config) != nil {
 		return result
@@ -1386,6 +1422,11 @@ func (s *Service) pluginEnabledState() map[string]bool {
 	for id, entry := range config.Plugins.Entries {
 		if entry.Enabled != nil {
 			result[id] = *entry.Enabled
+		}
+	}
+	if _, configured := config.Plugins.Entries["telegram"]; !configured {
+		if telegram, ok := config.Channels["telegram"]; ok && telegram.Enabled != nil {
+			result["telegram"] = *telegram.Enabled
 		}
 	}
 	return result

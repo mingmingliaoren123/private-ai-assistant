@@ -891,11 +891,14 @@ async function openOpenClawDashboard() {
   try {
     const dashboard = await apiFetch('/api/v1/openclaw/dashboard');
     if (dashboard?.modelConfigurationRequired) {
+	  if (popup) popup.close();
+	  setPage('model');
       toast(
         text('尚未配置模型', 'No model configured'),
-        text('已打开 OpenClaw 的模型管理页。当前不会创建对话或使用内置 OpenAI 默认模型；请在应用模型配置中保存并测试模型。', 'OpenClaw model management was opened. No chat is started and no built-in OpenAI default model is used; save and test a model in the application Model Settings.'),
+		text('当前 OpenClaw 尚未配置模型，请先配置模型后再进入。', 'OpenClaw has no configured model. Configure a model before opening it.'),
         'info',
       );
+	  return;
     }
     url = safeExternalURL(dashboard?.browserUrl || dashboard?.url || dashboard?.httpUrl || '');
   } catch (error) {
@@ -2466,7 +2469,7 @@ function renderChannelSettings() {
   const query = normalizeSearch(state.channelSearch);
   const orderedChannels = [...channels].sort(compareChannelDisplayOrder);
   const visibleChannels = query ? orderedChannels.filter(channel=>channelSearchText(channel).includes(query)) : orderedChannels;
-  return `<section class="panel"><header class="panel-head"><div><h3>💬 ${text('通道绑定', 'Channel Binding')}</h3><p>${text('每个通道集中显示配置、安装/卸载、启用/停用、扫码绑定和实时状态。', 'Each channel shows configuration, install/uninstall, enable/disable, QR binding and live status in one place.')}</p></div><div class="inline-actions"><button class="icon-button" data-action="refresh-openclaw-channels">${icon('refresh-cw')}</button></div></header><div class="settings-filter-row"><label class="field-search">${icon('search')}<input id="channelSearch" value="${escapeAttr(state.channelSearch)}" placeholder="${text('搜索通道', 'Search channels')}"></label><span class="result-count">${text(`当前显示 ${visibleChannels.length}/${channels.length} 个通道`, `Showing ${visibleChannels.length}/${channels.length} channels`)}</span></div><div class="settings-subsection">${visibleChannels.map(renderChannelSettingRow).join('')||`<div class="empty-state"><p>${text('暂无可用通道', 'No channels available')}</p></div>`}</div></section>`;
+  return `<section class="panel"><header class="panel-head"><div><h3>💬 ${text('通道绑定', 'Channel Binding')}</h3><p>${text('每个通道集中显示配置、安装/卸载、启用/停用、扫码绑定和实时状态。', 'Each channel shows configuration, install/uninstall, enable/disable, QR binding and live status in one place.')}</p></div><div class="inline-actions"><button class="icon-button" data-action="refresh-openclaw-channels">${icon('refresh-cw')}</button></div></header><div class="model-warning model-warning-inline"><span>${icon('info')}</span><span>${text('若需要更多的通道绑定，请进入 OpenClaw 界面进行通道下载和绑定。', 'For additional channels, open the OpenClaw interface to download and bind them.')}</span></div><div class="settings-filter-row"><label class="field-search">${icon('search')}<input id="channelSearch" value="${escapeAttr(state.channelSearch)}" placeholder="${text('搜索通道', 'Search channels')}"></label><span class="result-count">${text(`当前显示 ${visibleChannels.length}/${channels.length} 个通道`, `Showing ${visibleChannels.length}/${channels.length} channels`)}</span></div><div class="settings-subsection">${visibleChannels.map(renderChannelSettingRow).join('')||`<div class="empty-state"><p>${text('暂无可用通道', 'No channels available')}</p></div>`}</div></section>`;
 }
 
 function renderChannelAccountRow(channel) {
@@ -2495,7 +2498,7 @@ function renderSkillsPage() {
   const loading = state.openClawSkillsLoading;
   const rows = skills.length ? skills.map(s=>`<div class="setting-row"><span class="setting-icon">${icon('sparkles')}</span><div class="setting-copy"><strong>${escapeHTML(s.name||s.id||s.package||'Skill')}</strong><span>${escapeHTML(s.description||s.source||s.version||'')}</span></div><span class="badge green">${text('已安装', 'Installed')}</span></div>`).join('')
     : `<div class="empty-state"><p>${loading ? text('正在读取 OpenClaw Skill 列表...', 'Loading OpenClaw skills...') : state.openClawSkillsError ? escapeHTML(state.openClawSkillsError) : text('点击读取 OpenClaw Skill 列表。', 'Click refresh to read the real OpenClaw skill list.')}</p></div>`;
-  return `<section class="panel skill-panel"><header class="panel-head"><div><h3>✨ ${text('Skill 技能', 'Skills')}</h3><p>${text('可选配置向导：从 OpenClaw 8.2 技能目录读取列表，并通过 OpenClaw 安装技能。', 'Optional setup wizard: reads skills from OpenClaw 8.2 and installs skills through OpenClaw.')}</p></div><div class="inline-actions"><button class="button small" data-action="refresh-openclaw-skills">${icon('refresh-cw')}${text('读取列表', 'Refresh')}</button><button class="button primary small" data-action="install-openclaw-skill">${icon('download')}${text('安装 Skill', 'Install Skill')}</button></div></header>${rows}</section>`;
+  return `<section class="panel skill-panel"><header class="panel-head"><div><h3>✨ ${text('Skill 技能', 'Skills')}</h3><p>${text('可选配置向导：从 OpenClaw 6.8 技能目录读取列表，并通过 OpenClaw 安装技能。', 'Optional setup wizard: reads skills from OpenClaw 6.8 and installs skills through OpenClaw.')}</p></div><div class="inline-actions"><button class="button small" data-action="refresh-openclaw-skills">${icon('refresh-cw')}${text('读取列表', 'Refresh')}</button><button class="button primary small" data-action="install-openclaw-skill">${icon('download')}${text('安装 Skill', 'Install Skill')}</button></div></header>${rows}</section>`;
 }
 
 function renderMemoryPage() {
@@ -2525,21 +2528,21 @@ function renderMailboxAuthorizationPanel(options = {}) {
     const stored = Boolean(account.credentialStored);
     const statusLabel = verified ? text('连接已验证', 'Connection verified') : stored ? text('凭据已保存，建议测试', 'Credentials saved; test recommended') : text('需要安全授权', 'Secure authorization required');
     const statusClass = verified ? 'green' : stored ? 'blue' : 'amber';
-    const sourceHint = text('账号和服务器配置来自 Claws Mail，A100 仅加密保存 OpenClaw 所需凭据。', 'Account and server settings come from Claws Mail; A100 only encrypts credentials required by OpenClaw.');
+    const sourceHint = text('账号和服务器配置来自 Claws Mail；A100 Private AI Assistant 邮箱安全保存凭据并操作同一邮箱服务器。', 'Account and server settings come from Claws Mail; A100 Private AI Assistant Mail stores credentials securely and operates the same mail server.');
     const incomingProtocol = String(account.protocol || 'imap').toUpperCase();
     const server = `${incomingProtocol} ${account.imapHost || '-'}:${account.imapPort || '-'} · SMTP ${account.smtpHost || '-'}:${account.smtpPort || '-'}`;
     const verifiedAt = account.lastVerifiedAt ? text(`最近验证：${formatLocalizedDateTime(account.lastVerifiedAt)}`, `Last verified: ${formatLocalizedDateTime(account.lastVerifiedAt)}`) : text('尚未完成在线验证', 'No online verification yet');
     const deleteButton = account.authorizationStored ? `<button class="button danger small" data-action="delete-mailbox-credential" data-id="${escapeAttr(account.id)}">${icon('shield-off')}${text('撤销授权', 'Revoke')}</button>` : '';
     return `<div class="setting-row mailbox-account-row"><span class="setting-icon">${icon(verified ? 'mail-check' : 'mail-warning')}</span><div class="setting-copy"><div class="mailbox-title-line"><strong>${escapeHTML(account.label || account.address || account.id)}</strong><span class="badge neutral">Claws Mail</span></div><span>${escapeHTML(account.address || '')}</span><span>${escapeHTML(server)}</span><span>${sourceHint} ${verifiedAt}</span></div><div class="mailbox-account-actions"><span class="badge ${statusClass}">${statusLabel}</span><div class="inline-actions compact-actions">${stored ? `<button class="button small" data-action="test-mailbox-credential" data-id="${escapeAttr(account.id)}">${icon('plug-zap')}${text('测试', 'Test')}</button>` : ''}<button class="button primary small" data-action="authorize-mailbox" data-id="${escapeAttr(account.id)}">${icon('key-round')}${stored ? text('重新授权', 'Reauthorize') : text('安全授权', 'Secure authorization')}</button>${deleteButton}</div></div></div>`;
   }).join('');
-  const empty = `<div class="mailbox-empty"><span class="setting-icon">${icon('mail-plus')}</span><div><strong>${text('尚未发现 Claws Mail 邮箱账号', 'No Claws Mail account was found')}</strong><p>${text('请先启动 Claws Mail 并保存邮箱账号，OpenClaw 会自动发现该账号。也可以在 OpenClaw 对话中继续使用其原生邮箱功能；该方式不经过 A100 邮箱授权，也不会同步到 Claws Mail。', 'Open Claws Mail and save an account so OpenClaw can discover it. You can also continue with OpenClaw\'s native mail flow in chat; it does not use A100 mail authorization and is not synchronized to Claws Mail.')}</p></div></div>`;
+  const empty = `<div class="mailbox-empty"><span class="setting-icon">${icon('mail-plus')}</span><div><strong>${text('尚未发现 Claws Mail 邮箱账号', 'No Claws Mail account was found')}</strong><p>${text('请先启动 Claws Mail 并保存邮箱账号。A100 Private AI Assistant 邮箱会自动读取已验证账号并操作同一邮箱服务器。', 'Open Claws Mail and save an account. A100 Private AI Assistant Mail automatically reads verified accounts and operates the same mail server.')}</p></div></div>`;
   const bridgeStatus = diag.mailBridgeInstalled && diag.skillInstalled;
-  const heading = applicationDetail ? text('OpenClaw 邮件访问', 'OpenClaw Mail Access') : accounts.length ? text('Claws Mail 邮箱连接', 'Claws Mail Connection') : text('Claws Mail 邮箱', 'Claws Mail');
+  const heading = text('A100 Private AI Assistant 邮箱', 'A100 Private AI Assistant Mail');
   const description = applicationDetail
-    ? text('授权 OpenClaw 使用已在 Claws Mail 中配置的邮箱账号。', 'Allow OpenClaw to use mailbox accounts already configured in Claws Mail.')
-    : accounts.length ? text('仅当 Claws Mail 无法提供已保存的授权码时，才需要在这里补全并验证连接信息。', 'Complete and verify credentials here only when Claws Mail cannot provide its saved app password.') : text('配置 Claws Mail 后可与 OpenClaw 共用邮箱；未配置时仍可选择 OpenClaw 原生邮箱功能。', 'Configure Claws Mail to share a mailbox with OpenClaw, or use OpenClaw\'s native mail flow instead.');
+    ? text('Claws Mail 与 OpenClaw 共用同一已验证邮箱账号。', 'Claws Mail and OpenClaw share the same verified mailbox account.')
+    : accounts.length ? text('Claws Mail 管理账号和服务器；A100 Private AI Assistant 邮箱会验证凭据并让 OpenClaw 操作同一邮箱服务器。', 'Claws Mail manages the account and servers; A100 Private AI Assistant Mail verifies credentials so OpenClaw operates the same mail server.') : text('配置 Claws Mail 后，A100 Private AI Assistant 邮箱会自动连接到同一邮箱服务器。', 'After configuring Claws Mail, A100 Private AI Assistant Mail automatically connects to the same mail server.');
   return `<section class="panel email-panel${applicationDetail ? ' application-integration-panel' : ''}"><header class="panel-head"><div><h3>${icon(accounts.length ? 'mail-check' : 'mail')}${heading}</h3><p>${description}</p></div><div class="inline-actions"><button class="button small" data-action="refresh-mailboxes">${icon('refresh-cw')}${text('刷新', 'Refresh')}</button></div></header>
-    <div class="chip-row email-diag-row"><span class="badge ${bridgeStatus ? 'green' : 'amber'}">${icon('workflow')}${bridgeStatus ? text('OpenClaw 邮件桥接已就绪', 'OpenClaw mail bridge ready') : text('OpenClaw 邮件桥接需要检查', 'OpenClaw mail bridge needs attention')}</span><span class="badge ${accounts.length ? 'green' : 'neutral'}">${icon('mail')}${text(`Claws Mail ${accounts.length} 个账号`, `${accounts.length} Claws Mail account(s)`)}</span><span class="badge ${diag.clawsReadyAccounts > 0 ? 'green' : 'neutral'}">${icon('key-round')}${text(`已就绪 ${diag.clawsReadyAccounts || 0}`, `${diag.clawsReadyAccounts || 0} ready`)}</span></div>
+    <div class="chip-row email-diag-row"><span class="badge ${bridgeStatus ? 'green' : 'amber'}">${icon('workflow')}${bridgeStatus ? text('A100 Private AI Assistant 邮箱已就绪', 'A100 Private AI Assistant Mail ready') : text('A100 Private AI Assistant 邮箱需要检查', 'A100 Private AI Assistant Mail needs attention')}</span><span class="badge ${accounts.length ? 'green' : 'neutral'}">${icon('mail')}${text(`Claws Mail ${accounts.length} 个账号`, `${accounts.length} Claws Mail account(s)`)}</span><span class="badge ${diag.clawsReadyAccounts > 0 ? 'green' : 'neutral'}">${icon('key-round')}${text(`已就绪 ${diag.clawsReadyAccounts || 0}`, `${diag.clawsReadyAccounts || 0} ready`)}</span></div>
     ${loading && !accounts.length ? `<div class="empty-state"><p>${text('正在读取邮箱账号...', 'Loading mailbox accounts...')}</p></div>` : rows || empty}
   </section>`;
 }
@@ -2557,8 +2560,8 @@ function openMailboxAuthorization(account = null) {
   const incomingProtocol = String(account.protocol || 'imap').toUpperCase();
   const accountFields = `<div class="mailbox-readonly-grid full"><div><span>${text('邮箱账号', 'Email address')}</span><strong>${escapeHTML(account.address || account.imapUser || '')}</strong></div><div><span>${text('配置来源', 'Configuration source')}</span><strong>Claws Mail</strong></div><div><span>${escapeHTML(incomingProtocol)}</span><strong>${escapeHTML(`${account.imapHost || '-'}:${account.imapPort || '-'}`)}</strong></div><div><span>SMTP</span><strong>${escapeHTML(`${account.smtpHost || '-'}:${account.smtpPort || '-'}`)}</strong></div></div><div class="form-field full"><small>${text('账号、服务器、端口和加密方式由 Claws Mail 管理。如需修改，请先在 Claws Mail 中保存后再刷新此页面。', 'Claws Mail manages the account, servers, ports, and security modes. To change them, save in Claws Mail and refresh this page.')}</small></div>`;
   openModal({
-    title: text('补全 OpenClaw 连接信息', 'Complete OpenClaw connection'),
-    eyebrow: 'CLAWS MAIL / OPENCLAW',
+    title: text('A100 Private AI Assistant 邮箱授权', 'A100 Private AI Assistant Mail authorization'),
+    eyebrow: 'CLAWS MAIL / A100 MAIL BRIDGE',
     wide: true,
     body: `<div class="mailbox-security-note">${icon('shield-check')}<div><strong>${text('凭据仅在本机处理', 'Credentials stay on this device')}</strong><p>${text('本次输入默认遮罩，点击查看按钮时仅在当前输入框临时显示。保存前 A100 会真实验证收件协议和 SMTP，再使用 AES-256-GCM 加密保存；凭据不会进入聊天、URL 或日志。', 'New credentials are masked by default and are revealed only temporarily in the current field. Before saving, A100 verifies the incoming protocol and SMTP and then encrypts them with AES-256-GCM; credentials are never placed in chat, URLs, or logs.')}</p></div></div><div class="form-grid mailbox-auth-form">${accountFields}<div class="form-section"><h3>${text('安全凭据', 'Secure credentials')}</h3><p>${text('通常收件和 SMTP 使用同一个邮箱授权码；部分企业邮箱会分别提供。', 'Incoming mail and SMTP usually share one app password; some enterprise providers issue separate credentials.')}</p></div>${mailboxPasswordField('mailboxIMAPPassword', `${incomingProtocol} ${text('授权码 / 应用密码', 'app password')}`, savedHint)}${mailboxPasswordField('mailboxSMTPPassword', text('SMTP 授权码 / 应用密码', 'SMTP app password'), savedHint, sameCredential)}<label class="mailbox-shared-secret full"><input class="checkbox" id="mailboxSameCredential" type="checkbox" data-action="toggle-mailbox-shared-secret" checked><span><strong>${text(`${incomingProtocol} 与 SMTP 使用同一授权码`, `Use the same credential for ${incomingProtocol} and SMTP`)}</strong><small>${text('取消勾选后可单独填写 SMTP 授权码。', 'Clear this option to enter a separate SMTP credential.')}</small></span></label></div>`,
     footer: `<button class="button ghost" data-action="close-modal">${text('取消', 'Cancel')}</button><button class="button primary" data-action="save-mailbox-authorization" data-id="${escapeAttr(id)}" data-source="claws-mail">${icon('shield-check')}${text('验证并加密保存', 'Verify and save securely')}</button>`,
@@ -3074,7 +3077,7 @@ function renderModelSettings() {
       ? `<span class="badge danger" title="${escapeAttr(data?.gatewaySyncError||'')}">${icon('triangle-alert')}${text('OpenClaw 同步失败', 'OpenClaw sync failed')}</span>`
       : data?.gatewaySyncState === 'ready'
         ? `<span class="badge success">${icon('check')}${text('OpenClaw 已同步', 'OpenClaw synced')}</span>` : '';
-  return `<section class="panel model-config-panel"><header class="panel-head"><div><h3>🤖 ${text('模型设置', 'LLM Settings')}</h3><p>${text('直接对齐 OpenClaw 8.2 原生模型配置：提供商、API Key/Token、接入区域、验证、测试和默认模型切换。', 'Aligned with OpenClaw 8.2 native model setup: provider, API key/token, region, validate, test and default switching.')}</p>${gatewaySync}</div><div class="inline-actions"><button class="icon-button" data-action="refresh-openclaw-models" title="${text('刷新配置状态', 'Refresh model status')}" aria-label="${text('刷新配置状态', 'Refresh model status')}">${icon('refresh-cw')}</button></div></header>
+  return `<section class="panel model-config-panel"><header class="panel-head"><div><h3>🤖 ${text('模型设置', 'LLM Settings')}</h3><p>${text('直接对齐 OpenClaw 6.8 原生模型配置：提供商、API Key/Token、接入区域、验证、测试和默认模型切换。', 'Aligned with OpenClaw 6.8 native model setup: provider, API key/token, region, validate, test and default switching.')}</p>${gatewaySync}</div><div class="inline-actions"><button class="icon-button" data-action="refresh-openclaw-models" title="${text('刷新配置状态', 'Refresh model status')}" aria-label="${text('刷新配置状态', 'Refresh model status')}">${icon('refresh-cw')}</button></div></header>
     ${data?.error ? `<div class="model-warning"><span>${icon('triangle-alert')} ${escapeHTML(data.error)}</span><button class="button small" data-action="refresh-openclaw-models">${text('重试', 'Retry')}</button></div>` : ''}
     <div class="model-config-body">
       <div class="model-warning model-warning-inline"><span>${icon(defaultReady?'check-circle-2':'info')}</span><span>${escapeHTML(heroStatus)}</span></div>
@@ -3364,6 +3367,8 @@ function shortModelTestMessage(message) {
   if (!value) return '';
   if (state.lang === 'en') {
     const map = [
+      ['真实模型调用验证通过；尚未保存模型配置', 'Real model call passed'],
+      ['真实模型调用验证通过', 'Real model call passed'],
       ['API Key 已写入 OpenClaw，并完成真实模型调用验证', 'API key saved to OpenClaw and a real model test passed'],
       ['模型验证未通过', 'Model validation failed'],
       ['模型已通过真实调用测试，但写入 OpenClaw 默认模型失败', 'Real test passed, but writing the OpenClaw default model failed'],
@@ -3521,7 +3526,7 @@ function applyModelTestResultToState(result) {
   const modelKey = result?.model;
   if (!modelKey || !state.openClawModels) return;
   const status = result.ok || result.generationOK ? 'passed' : 'failed';
-  const message = result.message || (result.ok ? text('API Key 已写入 OpenClaw，并完成真实模型调用验证', 'API key saved to OpenClaw and a real model test passed') : text('模型验证未通过', 'Model validation failed'));
+  const message = result.message || (result.ok ? text('真实模型调用验证通过', 'Real model call passed') : text('模型验证未通过', 'Model validation failed'));
   const testedAt = result.testedAt || new Date().toISOString();
   for (const listName of ['models','catalogModels','configuredModels']) {
     const list = state.openClawModels[listName];
@@ -3595,11 +3600,11 @@ function renderModelConfigurationForm() {
     ? text('该 provider 已有 OpenClaw 凭据。留空则继续使用已保存 Token；输入新值会覆盖当前 provider 的默认凭据。', 'This provider already has an OpenClaw credential. Leave blank to reuse it; enter a new value to replace the provider default credential.')
     : text('请输入该 provider 的 API Key 或 Token。保存和测试均不会回显明文。', 'Enter the provider API key or token. Saved credentials are never returned in plaintext.');
   return `<div class="form-grid model-modal-form">
-    <div class="form-field"><label for="modelProviderSelect">Provider <span class="required">*</span></label><select class="select" id="modelProviderSelect">${providerOptions || '<option value="">No provider</option>'}</select><small>${text('OpenClaw 8.2 原生 provider。', 'Native OpenClaw 8.2 provider.')}</small></div>
+    <div class="form-field"><label for="modelProviderSelect">Provider <span class="required">*</span></label><select class="select" id="modelProviderSelect">${providerOptions || '<option value="">No provider</option>'}</select><small>${text('OpenClaw 6.8 原生 provider。', 'Native OpenClaw 6.8 provider.')}</small></div>
     <div class="form-field"><label for="modelVersionSelect">${text('模型', 'Model')} <span class="required">*</span></label><select class="select" id="modelVersionSelect" ${selectedProvider?'':'disabled'}><option value="">${text('请选择模型', 'Select a model')}</option>${modelOptions}</select><small>${text('模型 ID 会同步到 OpenClaw 模型列表和可用模型白名单。', 'The model ID is synchronized with the OpenClaw model catalog and allowlist.')}</small></div>
     <div class="form-field full"><label for="modelEndpointMode">${text('接入区域', 'Access region')}</label><select class="select" id="modelEndpointMode"><option value="auto" ${endpointMode==='auto'?'selected':''}>${text('自动识别', 'Auto')}</option><option value="domestic" ${endpointMode==='domestic'?'selected':''}>${text('国内', 'China')} · api.minimaxi.com</option><option value="international" ${endpointMode==='international'?'selected':''}>${text('国际', 'International')} · api.minimax.io</option></select><small>${text('MiniMax 会按区域同步 baseUrl；非 MiniMax provider 保持 OpenClaw 默认入口。', 'MiniMax syncs baseUrl by region; other providers keep OpenClaw defaults.')}</small></div>
     <div class="form-field full"><label for="modelAPIKey">API Key / Token</label><div class="credential-field"><input class="input" id="modelAPIKey" type="password" autocomplete="new-password" placeholder="${editing?text('留空则使用已保存 Token', 'Leave blank to reuse the saved token'):text('请输入 API Key 或 Token', 'Enter API key or token')}"><button class="icon-button" type="button" data-action="toggle-api-key-input" title="${text('显示/隐藏 Token', 'Show/hide token')}" aria-label="${text('显示或隐藏 Token', 'Show or hide token')}">${icon('eye')}</button></div><small>${credentialHint}</small></div>
-    <div class="model-test-summary full ${test?.ok?'success':test?'warning':''}">${icon(test?.ok?'badge-check':test?'triangle-alert':'info')}${testText}<small>${text('测试连通性会先把 API Key 和接入区域写入 OpenClaw，再向所选模型发起真实调用；只有真实调用成功才会标记为正常。', 'Connectivity testing first writes the API key and access region to OpenClaw, then makes a real call to the selected model. Only a successful real call is marked as healthy.')}</small></div>
+    <div class="model-test-summary full ${test?.ok?'success':test?'warning':''}">${icon(test?.ok?'badge-check':test?'triangle-alert':'info')}${testText}<small>${text('测试只发起真实模型调用，不保存配置；保存按钮只保存，验证并保存会在测试通过后保存并关闭。', 'Test only performs a real model call and does not save. Save only persists; Validate saves and closes after a successful test.')}</small></div>
   </div>`;
 }
 
@@ -3614,10 +3619,10 @@ function openModelConfigurationForm(mode='create', model='') {
   const title = state.modelDraftMode === 'edit' ? text('编辑 OpenClaw 模型', 'Edit LLM Model') : text('添加 OpenClaw 模型', 'Add LLM Model');
   openModal({
     title,
-    eyebrow:'OPENCLAW 8.2 / MODELS',
+    eyebrow:'OPENCLAW 6.8 / MODELS',
     wide:true,
     body:renderModelConfigurationForm(),
-    footer:`<button class="button" data-action="close-modal">${text('取消','Cancel')}</button><button class="button" data-action="validate-model-config" ${state.modelTestLoading?'disabled':''}>${icon('shield-check')}${text('验证并保存','Validate')}</button><button class="button primary" data-action="test-model-config" ${state.modelTestLoading?'disabled':''}>${icon(state.modelTestLoading?'loader-circle':'play')}${state.modelTestLoading?text('测试中','Testing'):text('测试','Test')}</button><button class="button" data-action="save-model-config" ${state.modelTestLoading?'disabled':''}>${icon('save')}${text('保存','Save')}</button>`
+    footer:`<button class="button" data-action="close-modal">${text('取消','Cancel')}</button><button class="button primary" data-action="validate-model-config" ${state.modelTestLoading?'disabled':''}>${icon('shield-check')}${text('验证并保存','Validate')}</button><button class="button" data-action="test-model-config" ${state.modelTestLoading?'disabled':''}>${icon(state.modelTestLoading?'loader-circle':'play')}${state.modelTestLoading?text('测试中','Testing'):text('测试','Test')}</button><button class="button" data-action="save-model-config" ${state.modelTestLoading?'disabled':''}>${icon('save')}${text('保存','Save')}</button>`
   });
 }
 
@@ -3632,7 +3637,7 @@ function refreshModelConfigurationModal() {
   const footer = document.getElementById('modalFooter');
   if (!body || !footer || !document.getElementById('modelVersionSelect')) return;
   body.innerHTML = renderModelConfigurationForm();
-  footer.innerHTML = `<button class="button" data-action="close-modal">${text('取消','Cancel')}</button><button class="button" data-action="validate-model-config" ${state.modelTestLoading?'disabled':''}>${icon('shield-check')}${text('验证并保存','Validate')}</button><button class="button primary" data-action="test-model-config" ${state.modelTestLoading?'disabled':''}>${icon(state.modelTestLoading?'loader-circle':'play')}${state.modelTestLoading?text('测试中','Testing'):text('测试','Test')}</button><button class="button" data-action="save-model-config" ${state.modelTestLoading?'disabled':''}>${icon('save')}${text('保存','Save')}</button>`;
+  footer.innerHTML = `<button class="button" data-action="close-modal">${text('取消','Cancel')}</button><button class="button primary" data-action="validate-model-config" ${state.modelTestLoading?'disabled':''}>${icon('shield-check')}${text('验证并保存','Validate')}</button><button class="button" data-action="test-model-config" ${state.modelTestLoading?'disabled':''}>${icon(state.modelTestLoading?'loader-circle':'play')}${state.modelTestLoading?text('测试中','Testing'):text('测试','Test')}</button><button class="button" data-action="save-model-config" ${state.modelTestLoading?'disabled':''}>${icon('save')}${text('保存','Save')}</button>`;
   applyIcons();
 }
 
@@ -3812,10 +3817,11 @@ async function pollChannelQRCode(channel, sessionID, modalToken) {
     }
     if (data.status==='success') {
       toast(text('通道绑定成功','Channel bound successfully'),channelLocalizedMessage(data.message, '通道账号连接已就绪。', 'The channel account connection is ready.'),'success');
-      // Surface the completed authorization immediately. A status refresh can
-      // take longer on constrained devices and must not hide the success cue.
-      void loadOpenClawChannels(true).catch(()=>null);
-      void refreshChannelStatus(channel).catch(()=>null);
+      // Refresh the catalog first, then apply the live status last. Running
+      // both requests in parallel let the slower catalog response overwrite
+      // a real connected/running result on constrained hosts.
+      await loadOpenClawChannels(true).catch(()=>null);
+      await refreshChannelStatus(channel).catch(()=>null);
     } else {
       toast(text('通道绑定未完成','Channel binding incomplete'),channelLocalizedMessage(data.message, '请重新生成二维码。', 'Please generate a new QR code.'),'warning');
     }
@@ -3969,7 +3975,7 @@ function installChannel(channel) {
     openModal({
       title: text(`安装 ${localizedChannelName(info||{id:channel})} 通道`,`Install ${localizedChannelName(info||{id:channel})} channel`),
       eyebrow: `OpenClaw / ${channel}`,
-      body: `<div class="form-field"><label>${text('OpenClaw 8.2 官方安装包','Official OpenClaw 8.2 package')}</label><div class="input readonly-field">${escapeHTML(packageSpec)}</div><small>${text('安装包由随包 OpenClaw 官方目录固定提供。安装完成后会自动复核目标通道、插件 ID 和启用状态。','The package is pinned to the bundled OpenClaw catalog. The target channel, plugin ID and enabled state are verified after installation.')}</small></div>`,
+      body: `<div class="form-field"><label>${text('OpenClaw 6.8 官方安装包','Official OpenClaw 6.8 package')}</label><div class="input readonly-field">${escapeHTML(packageSpec)}</div><small>${text('安装包由随包 OpenClaw 官方目录固定提供。安装完成后会自动复核目标通道、插件 ID 和启用状态。','The package is pinned to the bundled OpenClaw catalog. The target channel, plugin ID and enabled state are verified after installation.')}</small></div>`,
       footer: `<button class="button" data-action="close-modal">${text('取消','Cancel')}</button><button class="button primary" data-action="confirm-channel-install" data-channel="${escapeAttr(channel)}">${icon('package-plus')}${text('安装并复核','Install and verify')}</button>`,
     });
     return;
@@ -3977,7 +3983,7 @@ function installChannel(channel) {
   openModal({
     title: text(`启用 ${localizedChannelName(info||{id:channel})} 通道`,`Enable ${localizedChannelName(info||{id:channel})} channel`),
     eyebrow: `OpenClaw / ${channel}`,
-    body: `<p>${text('这是随包 OpenClaw 8.2 的内置通道。A100 只会调用 OpenClaw 启用或停用并复核，不会安装其他插件。','This channel is bundled with OpenClaw 8.2. A100 will only ask OpenClaw to enable or disable and verify it; no plugin is installed.')}</p>`,
+      body: `<p>${text('这是随包 OpenClaw 6.8 的内置通道。A100 只会调用 OpenClaw 启用或停用并复核，不会安装其他插件。','This channel is bundled with OpenClaw 6.8. A100 will only ask OpenClaw to enable or disable and verify it; no plugin is installed.')}</p>`,
     footer: `<button class="button" data-action="close-modal">${text('取消','Cancel')}</button><button class="button primary" data-action="confirm-channel-install" data-channel="${escapeAttr(channel)}">${icon('power')}${text('启用并复核','Enable and verify')}</button>`,
   });
 }
@@ -4053,7 +4059,18 @@ async function toggleChannelEnabled(channel) {
   if (isChannelActionLoading(channel, 'toggle')) return;
   setChannelActionLoading(channel, 'toggle', enabled ? text('正在启用 OpenClaw 内置通道','Enabling bundled OpenClaw channel') : text('正在停用 OpenClaw 内置通道','Disabling bundled OpenClaw channel'));
   try {
-    await apiFetch(`/api/v1/openclaw/channels/${encodeURIComponent(channel)}/enabled`, {method:'POST', body:JSON.stringify({enabled})});
+    const path = `/api/v1/openclaw/channels/${encodeURIComponent(channel)}/enabled`;
+    const request = () => apiFetch(path, {method:'POST', body:JSON.stringify({enabled})});
+    try {
+      await request();
+    } catch (error) {
+      // Gateway restarts and slow ARM startup can briefly return a transient
+      // readiness/operation error. Retry once after the Gateway has settled;
+      // the mutation is idempotent.
+      if (!['OPENCLAW_STARTING', 'OPENCLAW_TIMEOUT', 'OPENCLAW_COMMAND_FAILED', 'CHANNEL_OPERATION_BUSY'].includes(error.code)) throw error;
+      await new Promise(resolve => window.setTimeout(resolve, 3000));
+      await request();
+    }
     state.openClawChannels = (state.openClawChannels || []).map(item => item.id === channel ? {
       ...item,
       enabled,
@@ -5282,7 +5299,7 @@ function openBusinessEmail(kind,id) {
   const customer=customers.find(c=>!c.archived&&c.name===record.customer)||{};
   const relatedDocs=kind==='order'?documents.filter(doc=>doc.order===record.id):[];
   const body=emailDefaultBody(kind,record,'en');
-  openModal({title:kind==='quote'?'发送报价单邮件':'发送订单邮件',eyebrow:`${kind==='quote'?'报价单':'订单'} / ${record.id}`,wide:true,body:`<div class="form-grid">${inputField('收件人',customer.email||'',true,false,'email','businessEmailTo')}${inputField('抄送', '',false,false,'text','businessEmailCc')}${selectField('邮件语言',[{value:'en',label:'English'},{value:'zh',label:'中文'}],false,'businessEmailLanguage','en')}${inputField('主题',`${kind==='quote'?'Quotation':'Order'} #${record.id}`,true,false,'text','businessEmailSubject')}<div class="form-field full"><label>邮件正文 <span class="required">*</span></label><textarea class="textarea" id="businessEmailBody" rows="12">${escapeHTML(body)}</textarea></div>${kind==='quote'?`<label class="check-field full"><input type="checkbox" id="businessAttachRecord" checked> 附加当前报价单 PDF</label>`:`<div class="form-field full"><label>附加已生成单据</label><div class="check-list">${relatedDocs.map(doc=>`<label class="check-field"><input type="checkbox" name="businessDocumentId" value="${escapeAttr(doc.id)}" checked> ${escapeHTML(doc.type)} · ${escapeHTML(doc.id)}（PDF）</label>`).join('')||'<small>当前订单尚未生成单据，可先生成 PI、CI、PL、合同或报关单。</small>'}</div></div>`}</div>`,footer:`<button class="button" data-action="open-email-settings">${icon('settings')}发件人设置</button><button class="button" data-action="close-modal">取消</button><button class="button primary" data-action="confirm-business-email" data-kind="${kind}" data-id="${escapeAttr(id)}">${icon('send')}发送</button>`});
+  openModal({title:kind==='quote'?'发送报价单邮件':'发送订单邮件',eyebrow:`${kind==='quote'?'报价单':'订单'} / ${record.id}`,wide:true,body:`<div class="form-grid">${inputField('收件人',customer.email||'',true,false,'email','businessEmailTo')}${inputField('抄送', '',false,false,'text','businessEmailCc')}${selectField('邮件语言',[{value:'en',label:'English'},{value:'zh',label:'中文'}],false,'businessEmailLanguage','en')}${inputField('主题',`${kind==='quote'?'Quotation':'Order'} #${record.id}`,true,false,'text','businessEmailSubject')}<div class="form-field full"><label>邮件正文 <span class="required">*</span></label><textarea class="textarea" id="businessEmailBody" rows="12">${escapeHTML(body)}</textarea></div>${kind==='quote'?`<label class="check-field full"><input type="checkbox" id="businessAttachRecord" checked> 附加当前报价单 PDF</label>`:`<div class="form-field full"><label>附加已生成单据</label><div class="check-list">${relatedDocs.map(doc=>`<label class="check-field"><input type="checkbox" name="businessDocumentId" value="${escapeAttr(doc.id)}" checked> ${escapeHTML(doc.type)} · ${escapeHTML(doc.id)}（PDF）</label>`).join('')||'<small>当前订单尚未生成单据，可先生成 PI、CI、PL、合同或报关单。</small>'}</div></div>`}</div>`,footer:`<button class="button" data-action="open-mailbox-page">${icon('settings')}A100 Private AI Assistant 邮箱</button><button class="button" data-action="close-modal">取消</button><button class="button primary" data-action="confirm-business-email" data-kind="${kind}" data-id="${escapeAttr(id)}">${icon('send')}发送</button>`});
 }
 
 async function submitBusinessEmail(kind,id,button) {
@@ -6646,7 +6663,7 @@ function validateModelConfiguration({model, provider, apiKey}, requireCredential
 }
 
 async function saveModelConfiguration(button, options = {}) {
-  const configuration = currentModelConfiguration();
+  const configuration = options.configuration || currentModelConfiguration();
   if (!validateModelConfiguration(configuration, options.validationOnly || state.modelDraftMode !== 'edit')) return;
   const originalHTML = button.innerHTML;
   button.disabled = true;
@@ -6702,7 +6719,8 @@ async function testCurrentModelConfiguration(button) {
 async function validateCurrentModelConfiguration(button) {
   const configuration = currentModelConfiguration();
   if (!validateModelConfiguration(configuration, true)) return;
-  await saveModelConfiguration(button, { keepModalOpen: true, validationOnly: true });
+  const result = await testModelConnection(configuration, button);
+  if (result?.ok) await saveModelConfiguration(button, { configuration: {...configuration, preserveTestResult:true} });
 }
 
 function startNewModelConfiguration() {
@@ -6738,10 +6756,6 @@ async function deleteModelConfiguration(model) {
     ]);
     renderPage();
     toast(text('模型配置已删除', 'Model configuration deleted'), modelInfo?.name||model, 'success');
-    // Reload the document after the latest state has been fetched so every
-    // page component (including the OpenClaw launch state) is rebuilt from
-    // the authoritative configuration instead of retaining stale model data.
-    window.setTimeout(() => window.location.reload(), 450);
   } catch(error) {
     toast(text('模型配置删除失败', 'Model configuration deletion failed'), error.message, 'warning');
   }
@@ -6771,10 +6785,12 @@ async function testModelConnection(configuration={}, triggerButton=null) {
     applyModelTestResultToState(result);
     const resultMessage = result.message || text('模型验证完成', 'Model validation completed');
     toast(result.ok ? text('模型真实调用通过', 'Real model call passed') : text('模型真实调用未通过', 'Real model call failed'), state.lang === 'en' ? shortModelTestMessage(resultMessage) : resultMessage, result.ok ? 'success' : 'warning');
+    return result;
   } catch(error) {
     state.modelTestResult={ok:false,message:error.message,testedAt:new Date().toISOString(),durationMs:0,model:configuration.model||state.openClawModels?.resolvedDefault||state.openClawModels?.defaultModel||''};
     applyModelTestResultToState(state.modelTestResult);
     toast(text('模型验证请求失败', 'Model validation request failed'),error.message,'warning');
+    return null;
   } finally {
     state.modelTestLoading=false;
     state.testingModelKey='';
@@ -6788,15 +6804,6 @@ async function testModelConnection(configuration={}, triggerButton=null) {
       triggerButton.disabled = false;
       triggerButton.innerHTML = `${icon('play')}${text('测试','Test')}`;
       applyIcons();
-    }
-    // A successful test also persists the model configuration. Close the
-    // create/edit dialog so the refreshed model list is immediately visible.
-    if (state.modelTestResult?.ok && document.getElementById('modalBackdrop') && !document.getElementById('modalBackdrop').hidden) {
-      state.modelDraftMode='create';
-      state.modelDraftFamilyKey='';
-      state.modelDraftKey='';
-      state.modelDraftOriginalKey='';
-      closeModal();
     }
     if(isSettingsPage('model')){
       if (document.getElementById('modalBackdrop') && !document.getElementById('modalBackdrop').hidden) refreshModelConfigurationModal();
@@ -7236,7 +7243,7 @@ document.addEventListener('click', e => {
     'new-quote':()=>void newQuoteForm(null,el.dataset.customer||''),'quote-detail':()=>quoteDetail(el.dataset.id),'edit-quote':()=>void newQuoteForm(quotes.find(q=>q.id===el.dataset.id)),'delete-quote':()=>void deleteQuote(el.dataset.id),'download-quote':()=>void downloadQuote(el.dataset.id),'convert-order':()=>void convertQuoteToOrder(el.dataset.id),'send-quote-email':()=>openBusinessEmail('quote',el.dataset.id),
     'quote-metric-filter':()=>{state.quoteStatus=el.dataset.status||'all';renderPage();},
     'new-order':()=>newOrderForm(),'edit-order':()=>newOrderForm(orders.find(o=>o.id===el.dataset.id)),'delete-order':()=>deleteOrder(el.dataset.id),'order-detail':()=>orderDetail(el.dataset.id),'download-order':()=>void downloadOrder(el.dataset.id),'send-order-email':()=>openBusinessEmail('order',el.dataset.id),
-    'open-email-settings':()=>openEmailSettings(),'open-smtp-settings':()=>openSMTPSettings(),'edit-email-profile':()=>openEmailSettings((state.emailSettings?.profiles||[]).find(profile=>profile.id===el.dataset.id)||{}),'email-provider-changed':providerPresetChanged,'save-email-profile':()=>void saveEmailProfile(el),'save-smtp-settings':()=>void saveSMTPSettings(el),'delete-email-profile':()=>void deleteEmailProfile(el.dataset.id),'refresh-email-settings':()=>void loadEmailSettings(true),'test-email-settings':()=>void testEmailSettings(el),'test-email-profile':()=>void testEmailProfile(el),'send-email-message':()=>void sendEmailMessage(el),'confirm-business-email':()=>void submitBusinessEmail(el.dataset.kind,el.dataset.id,el),
+    'open-email-settings':()=>openEmailSettings(),'open-mailbox-page':()=>{closeModal();setPage('email');},'open-smtp-settings':()=>openSMTPSettings(),'edit-email-profile':()=>openEmailSettings((state.emailSettings?.profiles||[]).find(profile=>profile.id===el.dataset.id)||{}),'email-provider-changed':providerPresetChanged,'save-email-profile':()=>void saveEmailProfile(el),'save-smtp-settings':()=>void saveSMTPSettings(el),'delete-email-profile':()=>void deleteEmailProfile(el.dataset.id),'refresh-email-settings':()=>void loadEmailSettings(true),'test-email-settings':()=>void testEmailSettings(el),'test-email-profile':()=>void testEmailProfile(el),'send-email-message':()=>void sendEmailMessage(el),'confirm-business-email':()=>void submitBusinessEmail(el.dataset.kind,el.dataset.id,el),
     'refresh-mail-app':()=>void Promise.all([loadMailApp(),loadEmailDiagnostics(true)]),'start-mail-app':()=>void mailAppAction('start'),'stop-mail-app':()=>void mailAppAction('stop'),'install-mail-app':()=>void mailAppAction('install'),'uninstall-mail-app':()=>void mailAppAction('uninstall'),'open-app-detail':()=>{state.applicationDetail=el.dataset.app||'';renderPage();},'back-app-list':()=>{state.applicationDetail='';renderPage();},
     'refresh-mailboxes':()=>void loadEmailDiagnostics(true),'authorize-mailbox':()=>openMailboxAuthorization(mailboxAccounts().find(account=>account.id===el.dataset.id)),'toggle-mailbox-shared-secret':toggleMailboxSharedSecret,'toggle-mailbox-password':()=>toggleMailboxPassword(el),'save-mailbox-authorization':()=>void saveMailboxAuthorization(el),'test-mailbox-credential':()=>void testMailboxCredential(el.dataset.id,el),'delete-mailbox-credential':()=>void deleteMailboxCredential(el.dataset.id),
     'generate-docs':()=>generateDocs(el.dataset.id),'new-document':()=>generateDocs(''),'edit-document':()=>generateDocs('',documents.find(d=>d.id===el.dataset.id)),'delete-document':()=>deleteDocument(el.dataset.id),'download-document':()=>void downloadDocument(el.dataset.id),'download-document-format':()=>void downloadDocument(el.dataset.id,el.dataset.format),'template-center':()=>void templateCenter(el.dataset.kind),'document-detail':()=>documentDetail(el.dataset.id),

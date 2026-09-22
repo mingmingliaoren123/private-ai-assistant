@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ENTRY="${OPENCLAW_ENTRY:-$ROOT/openclaw.mjs}"
+RELEASE_ROOT="$(cd "$ROOT/.." && pwd)"
+
+if [[ -n "${OPENCLAW_NODE:-}" ]]; then
+  NODE="$OPENCLAW_NODE"
+elif [[ -x /usr/bin/node ]]; then
+  NODE=/usr/bin/node
+else
+  NODE="$(command -v node || true)"
+fi
+[[ -n "$NODE" && -x "$NODE" ]] || { echo "Node.js is not available." >&2; exit 1; }
+if ! "$NODE" -e '
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  process.exit(major > 22 || (major === 22 && minor >= 19) ? 0 : 1);
+'; then
+  echo "OpenClaw 2026.6.8 requires Node.js >=22.19.0; found $($NODE --version)" >&2
+  exit 1
+fi
+[[ -f "$ENTRY" ]] || { echo "OpenClaw application missing: $ENTRY" >&2; exit 1; }
+
+export PATH="$(dirname "$NODE"):$PATH"
+export OPENCLAW_HOME="${OPENCLAW_HOME:-$RELEASE_ROOT/data/openclaw-home}"
+export OPENCLAW_STATE_DIR="${OPENCLAW_STATE_DIR:-$RELEASE_ROOT/data/openclaw-state}"
+export OPENCLAW_CONFIG_PATH="${OPENCLAW_CONFIG_PATH:-$OPENCLAW_STATE_DIR/openclaw.json}"
+export OPENCLAW_PROFILE="${OPENCLAW_PROFILE:-sta100}"
+export OPENCLAW_GATEWAY_PORT="${OPENCLAW_GATEWAY_PORT:-18789}"
+export OPENCLAW_NO_AUTO_UPDATE=1
+mkdir -p "$OPENCLAW_HOME" "$OPENCLAW_STATE_DIR"
+
+args=("$@")
+for ((i=0; i<${#args[@]}; i++)); do
+  case "${args[i]}" in
+    --profile) ((i+=1)) ;;
+    --profile=*|--dev|--no-color|--verbose) ;;
+    update)
+      echo "OpenClaw updates are disabled in this A100 release." >&2
+      exit 1
+      ;;
+    -*) ;;
+    *) break ;;
+  esac
+done
+
+if [[ "${1:-}" == "gateway" && -x "$ROOT/scripts/bootstrap-state.sh" ]]; then
+  OPENCLAW_REPO="$ROOT" "$ROOT/scripts/bootstrap-state.sh"
+fi
+exec "$NODE" "$ENTRY" "$@"

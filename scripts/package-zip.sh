@@ -8,9 +8,7 @@ REBUILD_RELEASE="${STA100_PACKAGE_REBUILD_RELEASE:-0}"
 
 if [[ "$REBUILD_RELEASE" == "1" ]]; then
   ARM_NODE_MODULES="${OPENCLAW_NODE_MODULES_DIR:-$ROOT/.deps/openclaw/linux-arm64}"
-  if [[ ! -d "$ARM_NODE_MODULES" && -d "$ROOT/openclaw/node_modules" ]]; then
-    ARM_NODE_MODULES="$ROOT/openclaw/node_modules"
-  fi
+  [[ -d "$ARM_NODE_MODULES" ]] || "$ROOT/scripts/prepare-openclaw-deps.sh" arm64
   STA100_DEPLOY_START=0 STA100_OPEN_BROWSER=0 GOOS=linux GOARCH=arm64 \
     OPENCLAW_NODE_MODULES_DIR="$ARM_NODE_MODULES" \
     RELEASE_DIR="$RELEASE_DIR" \
@@ -32,7 +30,7 @@ cd "$PARENT"
 # expansion by zip -r while still including the complete bundled dependency
 # tree.
 find "$NAME/bin" "$NAME/assets" "$NAME/apps" "$NAME/runtime" "$NAME/scripts" \
-  "$NAME/openclaw" \
+  "$NAME/openclaw" "$NAME/offline-channel-plugins" "$NAME/preinstalled-channel-plugins" \
   -path "$NAME/openclaw/.git" -prune -o \
   -path "$NAME/openclaw/test" -prune -o \
   -path "$NAME/openclaw/qa" -prune -o \

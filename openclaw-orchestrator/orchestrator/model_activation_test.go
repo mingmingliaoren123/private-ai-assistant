@@ -153,6 +153,43 @@ func TestConfiguredModelsReadyRequiresAppliedConfigAndEverySelectedModel(t *test
 	}
 }
 
+func TestConfiguredModelsReadyAcceptsOpenClawSixEightConfigHash(t *testing.T) {
+	service := New(Config{StateDir: t.TempDir()})
+	service.modelGatewayCall = func(_ context.Context, method string, _ any) (json.RawMessage, error) {
+		if method == "config.get" {
+			return json.RawMessage(`{"hash":"six-eight-hash","config":{"agents":{"defaults":{"model":{"primary":"minimax/MiniMax-M3"}}}}}`), nil
+		}
+		return json.RawMessage(`{"models":[{"provider":"minimax","id":"MiniMax-M3","available":true}]}`), nil
+	}
+	ready, err := service.configuredModelsReadyWithRefresh(t.Context(), "minimax/MiniMax-M3", map[string]bool{"minimax/MiniMax-M3": true}, nil, false)
+	if err != nil || !ready {
+		t.Fatalf("OpenClaw 6.8 hash-only config was rejected: ready=%v err=%v", ready, err)
+	}
+}
+
+func TestConfiguredModelsReadyUsesOpenClawSixEightModelsListContract(t *testing.T) {
+	service := New(Config{StateDir: t.TempDir()})
+	var params any
+	service.modelGatewayCall = func(_ context.Context, method string, got any) (json.RawMessage, error) {
+		if method == "config.get" {
+			return json.RawMessage(`{"configRevisionHash":"r","appliedConfigHash":"r","config":{"agents":{"defaults":{"model":{"primary":"minimax/MiniMax-M3"}}}}}`), nil
+		}
+		if method == "models.list" {
+			params = got
+			return json.RawMessage(`{"models":[{"provider":"minimax","id":"MiniMax-M3","available":true}]}`), nil
+		}
+		return nil, ErrInvalidResponse
+	}
+	ready, err := service.configuredModelsReadyWithRefresh(t.Context(), "minimax/MiniMax-M3", map[string]bool{"minimax/MiniMax-M3": true}, nil, true)
+	if err != nil || !ready {
+		t.Fatalf("models.list readiness = %v, %v", ready, err)
+	}
+	encoded, _ := json.Marshal(params)
+	if string(encoded) != "{}" {
+		t.Fatalf("OpenClaw 6.8 models.list params = %s, want {}", encoded)
+	}
+}
+
 func TestConfiguredModelsReadyRejectsStaleGatewayModelList(t *testing.T) {
 	bin, _ := writeModelActivationCLI(t,
 		`{"configRevisionHash":"revision-2","appliedConfigHash":"revision-2","config":{"agents":{"defaults":{"model":{"primary":"minimax/MiniMax-M3"}}}}}`,
@@ -242,6 +279,28 @@ func TestBeginConfiguredModelSyncReportsVerifiedReadyState(t *testing.T) {
 	snapshot := service.ModelSnapshot()
 	if snapshot.GatewaySyncState != "ready" || snapshot.GatewaySyncedAt == "" {
 		t.Fatalf("model snapshot did not expose sync state: %#v", snapshot)
+	}
+}
+
+func TestDecorateModelSyncDoesNotClearPendingA100Target(t *testing.T) {
+	service := New(Config{StateDir: t.TempDir()})
+	service.modelSyncStatus = ModelSyncStatus{State: "syncing"}
+	service.modelSyncTarget = "openai/gpt-5.5"
+	models := Models{DefaultModel: "openai/gpt-5.5"}
+	service.decorateModelSyncStatus(&models)
+	if models.GatewaySyncState != "syncing" {
+		t.Fatalf("pending A100 target was cleared: %#v", models)
+	}
+}
+
+func TestDecorateModelSyncClearsStaleExternalTarget(t *testing.T) {
+	service := New(Config{StateDir: t.TempDir()})
+	service.modelSyncStatus = ModelSyncStatus{State: "failed", Error: "stale"}
+	service.modelSyncTarget = "openai/gpt-5.5"
+	models := Models{DefaultModel: "anthropic/claude-sonnet-4"}
+	service.decorateModelSyncStatus(&models)
+	if models.GatewaySyncState != "ready" || models.GatewaySyncError != "" {
+		t.Fatalf("stale external target was not cleared: %#v", models)
 	}
 }
 

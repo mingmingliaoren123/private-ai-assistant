@@ -25,9 +25,8 @@ func TestApplyModelMutationAddsFirstModelAndNativeCredential(t *testing.T) {
 	if got := mapKeys(nestedObject(t, defaults, "models")); !reflect.DeepEqual(got, []string{"deepseek/deepseek-v4-pro"}) {
 		t.Fatalf("allow-list = %v", got)
 	}
-	policy := nestedObject(t, defaults, "modelPolicy")
-	if got := stringSlice(policy["allow"]); !reflect.DeepEqual(got, []string{"deepseek/deepseek-v4-pro"}) {
-		t.Fatalf("modelPolicy.allow = %v", got)
+	if _, exists := defaults["modelPolicy"]; exists {
+		t.Fatal("OpenClaw 2026.6.8-incompatible modelPolicy was retained")
 	}
 	providers := nestedObject(t, nestedObject(t, config, "models"), "providers")
 	deepseek := nestedObject(t, providers, "deepseek")
@@ -41,9 +40,13 @@ func TestApplyModelMutationAddsFirstModelAndNativeCredential(t *testing.T) {
 	if _, exists := profiles["deepseek:default"]; exists {
 		t.Fatal("legacy auth profile was retained")
 	}
-	main := nestedObject(t, nestedObject(t, nestedObject(t, config, "agents"), "entries"), "main")
-	if _, exists := main["model"]; exists {
-		t.Fatal("main agent override was retained")
+	for _, raw := range nestedObject(t, config, "agents")["list"].([]any) {
+		agent := raw.(map[string]any)
+		if agent["id"] == "main" {
+			if _, exists := agent["model"]; exists {
+				t.Fatal("main agent override was retained")
+			}
+		}
 	}
 }
 
@@ -61,6 +64,11 @@ func TestApplyModelMutationAddsSecondModelWithoutChangingDefault(t *testing.T) {
 	}
 	if got := mapKeys(nestedObject(t, defaults, "models")); !reflect.DeepEqual(got, []string{"deepseek/deepseek-v4-pro", "minimax/MiniMax-M3"}) {
 		t.Fatalf("configured models = %v", got)
+	}
+	providers := nestedObject(t, nestedObject(t, config, "models"), "providers")
+	minimax := findConfiguredProviderModelForTest(providers, "minimax", "MiniMax-M3")
+	if minimax == nil || positiveInt(minimax["maxTokens"]) != 131072 {
+		t.Fatalf("MiniMax model must have its native maxTokens value: %#v", minimax)
 	}
 }
 
@@ -105,8 +113,8 @@ func TestApplyModelMutationDeletesLastModelAndDefault(t *testing.T) {
 	if len(nestedObject(t, defaults, "models")) != 0 {
 		t.Fatalf("configured model allow-list was retained: %#v", defaults["models"])
 	}
-	if got := stringSlice(nestedObject(t, defaults, "modelPolicy")["allow"]); len(got) != 0 {
-		t.Fatalf("model policy was retained: %v", got)
+	if _, exists := defaults["modelPolicy"]; exists {
+		t.Fatal("OpenClaw 2026.6.8-incompatible modelPolicy was retained")
 	}
 }
 
@@ -129,7 +137,7 @@ func TestCreateJSONMergePatchReportsChangedModelArrays(t *testing.T) {
 		t.Fatalf("patch type = %T", patch)
 	}
 	paths := changedArrayPaths(before, after, "")
-	want := []string{"agents.defaults.modelPolicy.allow", "models.providers.deepseek.models"}
+	want := []string{"agents.list", "models.providers.deepseek.models"}
 	if !reflect.DeepEqual(paths, want) {
 		t.Fatalf("replace paths = %v, want %v", paths, want)
 	}
@@ -139,11 +147,10 @@ func modelMutationTestConfig() map[string]any {
 	return map[string]any{
 		"agents": map[string]any{
 			"defaults": map[string]any{
-				"model":       map[string]any{"primary": "minimax/MiniMax-M3"},
-				"models":      map[string]any{"minimax/MiniMax-M3": map[string]any{}, "deepseek/deepseek-v4-pro": map[string]any{}},
-				"modelPolicy": map[string]any{"allow": []any{"minimax/MiniMax-M3", "deepseek/deepseek-v4-pro"}},
+				"model":  map[string]any{"primary": "minimax/MiniMax-M3"},
+				"models": map[string]any{"minimax/MiniMax-M3": map[string]any{}, "deepseek/deepseek-v4-pro": map[string]any{}},
 			},
-			"entries": map[string]any{"main": map[string]any{"model": "openai/gpt-5.6-sol"}},
+			"list": []any{map[string]any{"id": "main", "model": "openai/gpt-5.6-sol"}},
 		},
 		"models": map[string]any{"providers": map[string]any{
 			"minimax": map[string]any{

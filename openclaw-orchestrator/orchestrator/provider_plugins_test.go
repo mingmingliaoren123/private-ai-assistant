@@ -11,7 +11,7 @@ import (
 func TestEnsureProviderPluginInstallsLocalArchiveAndAcceptsCapabilities(t *testing.T) {
 	releaseRoot := t.TempDir()
 	stateDir := filepath.Join(releaseRoot, "data", "openclaw-state")
-	archive := filepath.Join(releaseRoot, "offline-provider-plugins", "deepseek.tgz")
+	archive := filepath.Join(releaseRoot, "offline-provider-plugins", "byteplus.tgz")
 	if err := os.MkdirAll(filepath.Dir(archive), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -27,8 +27,8 @@ func TestEnsureProviderPluginInstallsLocalArchiveAndAcceptsCapabilities(t *testi
 	script := `#!/usr/bin/env bash
 printf '%s\n' "$*" >> ` + shellQuoteForTest(logPath) + `
 if [[ "$1 $2" == "plugins list" ]]; then
-  if [[ -f ` + shellQuoteForTest(installedPath) + ` ]]; then
-    printf '%s\n' '{"plugins":[{"id":"deepseek","origin":"global","enabled":true,"status":"loaded","providerIds":["deepseek"]}]}'
+		if [[ -f ` + shellQuoteForTest(installedPath) + ` ]]; then
+	    printf '%s\n' '{"plugins":[{"id":"byteplus","origin":"global","enabled":true,"status":"loaded","providerIds":["byteplus"]}]}'
   else
     printf '%s\n' '{"plugins":[]}'
   fi
@@ -43,7 +43,7 @@ fi
 	}
 
 	service := New(Config{BinaryPath: cliPath, ConfigPath: filepath.Join(stateDir, "openclaw.json"), StateDir: stateDir})
-	changed, err := service.EnsureProviderPluginState(context.Background(), "deepseek")
+	changed, err := service.EnsureProviderPluginState(context.Background(), "byteplus")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ fi
 	if !strings.Contains(output, "plugins install "+archive+" --force --accept-capabilities") {
 		t.Fatalf("missing local plugin install call: %s", output)
 	}
-	if strings.Contains(output, "plugins enable deepseek --accept-capabilities") {
+	if strings.Contains(output, "plugins enable byteplus --accept-capabilities") {
 		t.Fatalf("installation already accepted capabilities but enable was repeated: %s", output)
 	}
 }
@@ -70,14 +70,14 @@ func TestEnsureProviderPluginSkipsLoadedPluginMutation(t *testing.T) {
 	script := `#!/usr/bin/env bash
 printf '%s\n' "$*" >> ` + shellQuoteForTest(logPath) + `
 if [[ "$1 $2" == "plugins list" ]]; then
-  printf '%s\n' '{"plugins":[{"id":"deepseek","origin":"global","enabled":true,"status":"loaded","providerIds":["deepseek"]}]}'
+		printf '%s\n' '{"plugins":[{"id":"byteplus","origin":"global","enabled":true,"status":"loaded","providerIds":["byteplus"]}]}'
 fi
 `
 	if err := os.WriteFile(cliPath, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	service := New(Config{BinaryPath: cliPath, StateDir: dir})
-	changed, err := service.EnsureProviderPluginState(context.Background(), "deepseek")
+	changed, err := service.EnsureProviderPluginState(context.Background(), "byteplus")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestProviderPluginArchiveRequiresReleaseArtifact(t *testing.T) {
 	releaseRoot := t.TempDir()
 	stateDir := filepath.Join(releaseRoot, "data", "openclaw-state")
 	service := New(Config{StateDir: stateDir})
-	if _, err := service.providerPluginArchive("deepseek"); err == nil || !strings.Contains(err.Error(), "离线") {
+	if _, err := service.providerPluginArchive("byteplus"); err == nil || !strings.Contains(err.Error(), "离线") {
 		t.Fatalf("missing archive error = %v", err)
 	}
 }

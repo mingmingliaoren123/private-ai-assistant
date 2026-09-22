@@ -77,6 +77,7 @@ type Service struct {
 	modelSyncCancel   context.CancelFunc
 	modelSyncSequence uint64
 	modelSyncStatus   ModelSyncStatus
+	modelSyncTarget   string
 	modelGatewayCall  func(context.Context, string, any) (json.RawMessage, error)
 	gatewayIdentity   func() string
 	pluginMu          sync.Mutex
@@ -153,6 +154,7 @@ type Model struct {
 	Name            string   `json:"name"`
 	Input           string   `json:"input"`
 	ContextWindow   int      `json:"contextWindow"`
+	MaxTokens       int      `json:"maxTokens,omitempty"`
 	Local           bool     `json:"local"`
 	Available       bool     `json:"available"`
 	Source          string   `json:"source,omitempty"`
@@ -361,7 +363,7 @@ func New(config Config) *Service {
 	config.Manifest = strings.TrimSpace(config.Manifest)
 	config.PluginDir = strings.TrimSpace(config.PluginDir)
 	if config.PluginDir == "" && config.BinaryPath != "" {
-		config.PluginDir = filepath.Clean(filepath.Join(filepath.Dir(config.BinaryPath), "..", "..", "openclaw", "app", "node_modules", "openclaw", "dist", "extensions"))
+		config.PluginDir = filepath.Clean(filepath.Join(filepath.Dir(config.BinaryPath), "..", "dist", "extensions"))
 	}
 	if config.StateDir == "" && config.ConfigPath != "" {
 		config.StateDir = filepath.Clean(filepath.Dir(config.ConfigPath))
@@ -411,7 +413,7 @@ func Discover(manifestPath string) *Service {
 	}
 	pluginDir := ""
 	if bin != "" {
-		pluginDir = filepath.Clean(filepath.Join(filepath.Dir(bin), "..", "..", "openclaw", "app", "node_modules", "openclaw", "dist", "extensions"))
+		pluginDir = filepath.Clean(filepath.Join(filepath.Dir(bin), "..", "dist", "extensions"))
 	}
 	return New(Config{BinaryPath: bin, ConfigPath: configPath, StateDir: stateDir, Manifest: manifestPath, PluginDir: pluginDir})
 }
@@ -471,7 +473,26 @@ func (s *Service) Status(ctx context.Context) (GatewayStatus, error) {
 	defer cancel()
 	out, err := s.run(statusCtx, nil, "gateway", "status", "--json", "--timeout", "1200")
 	if err == nil {
-		return s.parseGatewayStatus(out)
+		status, parseErr := s.parseGatewayStatus(out)
+		if parseErr != nil {
+			return status, parseErr
+		}
+		// OpenClaw 2026.6.8's status command performs its RPC probe as a CLI
+		// client. A local auth.mode=none deployment intentionally has no CLI
+		// device identity, so that probe reports a false negative. The STA100
+		// backend uses the native local backend identity and is the client that
+		// actually performs configuration and channel RPC operations.
+		if !status.RPCOK {
+			// A cold 6.8 Gateway may need more than one second to serialize its
+			// effective configuration, especially immediately after startup.
+			probeCtx, probeCancel := context.WithTimeout(ctx, 4*time.Second)
+			_, probeErr := s.gatewayCall(probeCtx, "config.get", map[string]any{})
+			probeCancel()
+			if probeErr == nil {
+				status.RPCOK = true
+			}
+		}
+		return status, nil
 	}
 	uiReady := httpControlUIReady(gatewayDashboardURL("loopback", port), 650*time.Millisecond)
 	running := tcpReady("127.0.0.1", port, 350*time.Millisecond) || tcpReady("::1", port, 350*time.Millisecond)
@@ -659,6 +680,29 @@ func (s *Service) Models(ctx context.Context) (Models, error) {
 	if json.Unmarshal(statusOutput, &status) != nil {
 		return Models{}, ErrInvalidResponse
 	}
+	if localOK && strings.TrimSpace(local.DefaultModel) != "" {
+		s.modelSyncMu.Lock()
+		pendingState := s.modelSyncStatus.State
+		s.modelSyncMu.Unlock()
+		if pendingState == "failed" {
+			defaultModel := strings.TrimSpace(local.DefaultModel)
+			reconcileCtx, reconcileCancel := context.WithTimeout(ctx, 3*time.Second)
+			ready, _ := s.configuredModelsReadyWithRefresh(
+				reconcileCtx,
+				defaultModel,
+				map[string]bool{defaultModel: true},
+				nil,
+				false,
+			)
+			reconcileCancel()
+			if ready {
+				s.modelSyncMu.Lock()
+				s.modelSyncStatus = ModelSyncStatus{State: "ready", SyncedAt: time.Now().UTC().Format(time.RFC3339)}
+				s.modelSyncTarget = defaultModel
+				s.modelSyncMu.Unlock()
+			}
+		}
+	}
 	list := struct {
 		Models []Model `json:"models"`
 	}{Models: fixedModels()}
@@ -796,6 +840,21 @@ func (s *Service) decorateModelSyncStatus(models *Models) {
 	}
 	s.modelSyncMu.Lock()
 	status := s.modelSyncStatus
+	// OpenClaw's own UI can change the default model without going through
+	// A100. In that case any in-flight A100 operation targets an obsolete model;
+	// keep the stale failure/spinner from being shown as the current state.
+	if s.modelSyncTarget != "" && strings.TrimSpace(models.DefaultModel) != "" &&
+		strings.TrimSpace(models.DefaultModel) != s.modelSyncTarget &&
+		(status.State == "syncing" || status.State == "failed") {
+		if s.modelSyncCancel != nil {
+			s.modelSyncCancel()
+			s.modelSyncCancel = nil
+		}
+		s.modelSyncSequence++
+		status = ModelSyncStatus{State: "ready", SyncedAt: time.Now().UTC().Format(time.RFC3339)}
+		s.modelSyncStatus = status
+		s.modelSyncTarget = strings.TrimSpace(models.DefaultModel)
+	}
 	s.modelSyncMu.Unlock()
 	models.GatewaySyncState = status.State
 	models.GatewaySyncError = status.Error
@@ -807,6 +866,7 @@ func (s *Service) decorateModelSyncStatus(models *Models) {
 // CRUD responsive on constrained ARM systems while still distinguishing a
 // persisted config from one the live Gateway has actually applied.
 func (s *Service) BeginConfiguredModelSync(testedModel string) ModelSyncStatus {
+	defaultModel, selected, required := s.modelActivationTargets(testedModel)
 	s.modelSyncMu.Lock()
 	if s.modelSyncCancel != nil {
 		s.modelSyncCancel()
@@ -816,10 +876,10 @@ func (s *Service) BeginConfiguredModelSync(testedModel string) ModelSyncStatus {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	s.modelSyncCancel = cancel
 	s.modelSyncStatus = ModelSyncStatus{State: "syncing"}
+	s.modelSyncTarget = defaultModel
 	s.modelSyncMu.Unlock()
 
-	defaultModel, selected, required := s.modelActivationTargets(testedModel)
-	quickCtx, quickCancel := context.WithTimeout(ctx, 2*time.Second)
+	quickCtx, quickCancel := context.WithTimeout(ctx, 5*time.Second)
 	ready, _ := s.configuredModelsReadyWithRefresh(quickCtx, defaultModel, selected, required, false)
 	quickCancel()
 	if ready {
@@ -829,7 +889,7 @@ func (s *Service) BeginConfiguredModelSync(testedModel string) ModelSyncStatus {
 	}
 
 	go func() {
-		_, err := s.activateConfiguredModelsForChange(ctx, false, required, 20*time.Second)
+		_, err := s.activateConfiguredModelsForChange(ctx, false, required, 45*time.Second)
 		s.finishModelSync(sequence, err)
 		cancel()
 	}()
@@ -857,12 +917,10 @@ func (s *Service) finishModelSync(sequence uint64, err error) {
 
 func (s *Service) modelActivationTargets(testedModel string) (string, map[string]bool, map[string]bool) {
 	snapshot := s.ModelSnapshot()
-	selected := make(map[string]bool, len(snapshot.ConfiguredModels)+1)
-	for _, model := range snapshot.ConfiguredModels {
-		if key := strings.TrimSpace(model.Key); key != "" {
-			selected[key] = true
-		}
-	}
+	// Gateway model catalogs can lag behind a config patch, especially on ARM.
+	// The default model is the user-visible activation contract; requiring every
+	// optional allow-list entry here caused false sync failures after a switch.
+	selected := make(map[string]bool, 1)
 	if model := strings.TrimSpace(snapshot.DefaultModel); model != "" {
 		selected[model] = true
 	}
@@ -904,16 +962,12 @@ func (s *Service) ActivateTestedModel(ctx context.Context, restartRequired bool,
 
 func (s *Service) activateConfiguredModelsForChange(ctx context.Context, restartRequired bool, requiredAvailable map[string]bool, hotReloadTimeout time.Duration) (bool, error) {
 	snapshot := s.ModelSnapshot()
-	selected := make([]string, 0, len(snapshot.ConfiguredModels)+1)
-	seen := map[string]bool{}
-	for _, model := range snapshot.ConfiguredModels {
-		key := strings.TrimSpace(model.Key)
-		if key != "" && !seen[key] {
-			seen[key] = true
-			selected = append(selected, key)
-		}
-	}
-	if defaultModel := strings.TrimSpace(snapshot.DefaultModel); defaultModel != "" && !seen[defaultModel] {
+	// The selected-model allow-list is intentionally not used as the readiness
+	// gate. OpenClaw 6.8 may expose optional models lazily, while the default
+	// model can already serve chat traffic. Requiring every optional entry made
+	// a normal model switch report a false synchronization failure.
+	selected := make([]string, 0, 1)
+	if defaultModel := strings.TrimSpace(snapshot.DefaultModel); defaultModel != "" {
 		selected = append(selected, defaultModel)
 	}
 	if !restartRequired {
@@ -975,7 +1029,10 @@ func (s *Service) configuredModelsReadyWithRefresh(ctx context.Context, defaultM
 	var liveConfig struct {
 		ConfigRevisionHash string `json:"configRevisionHash"`
 		AppliedConfigHash  string `json:"appliedConfigHash"`
-		Config             struct {
+		// OpenClaw 2026.6.8 exposes the authoritative applied snapshot as a
+		// single `hash`; the revision pair belongs to newer Gateway builds.
+		Hash   string `json:"hash"`
+		Config struct {
 			Agents struct {
 				Defaults struct {
 					Model json.RawMessage `json:"model"`
@@ -986,7 +1043,11 @@ func (s *Service) configuredModelsReadyWithRefresh(ctx context.Context, defaultM
 	if err := json.Unmarshal(configOutput, &liveConfig); err != nil {
 		return false, fmt.Errorf("%w: gateway config.get: %v", ErrInvalidResponse, err)
 	}
-	if liveConfig.ConfigRevisionHash == "" || liveConfig.ConfigRevisionHash != liveConfig.AppliedConfigHash {
+	if liveConfig.ConfigRevisionHash != "" || liveConfig.AppliedConfigHash != "" {
+		if liveConfig.ConfigRevisionHash == "" || liveConfig.ConfigRevisionHash != liveConfig.AppliedConfigHash {
+			return false, nil
+		}
+	} else if strings.TrimSpace(liveConfig.Hash) == "" {
 		return false, nil
 	}
 	if activeDefault := strings.TrimSpace(parseModelReference(liveConfig.Config.Agents.Defaults.Model)); activeDefault != defaultModel {
@@ -996,9 +1057,12 @@ func (s *Service) configuredModelsReadyWithRefresh(ctx context.Context, defaultM
 		return true, nil
 	}
 	modelsCtx, cancelModels := context.WithTimeout(ctx, 8*time.Second)
-	modelsOutput, err := s.modelActivationGatewayCall(modelsCtx, "models.list", map[string]any{
-		"view": "configured", "refresh": refresh, "agentId": "main",
-	})
+	// OpenClaw 2026.6.8 exposes models.list without the newer view/refresh/
+	// agentId parameters. Passing those fields makes an otherwise healthy
+	// Gateway reject the request with INVALID_REQUEST, which used to surface as
+	// a false "OpenClaw sync failed" state after a model switch.
+	_ = refresh
+	modelsOutput, err := s.modelActivationGatewayCall(modelsCtx, "models.list", map[string]any{})
 	cancelModels()
 	if err != nil {
 		return false, err
@@ -1416,7 +1480,7 @@ func (s *Service) SetProviderBaseURL(provider, baseURL string) error {
 	return s.applyProviderBaseURLConfig(provider, baseURL)
 }
 
-// ConfigureIMAPAccount writes the native OpenClaw 8.2 IMAP trigger
+// ConfigureIMAPAccount writes the native OpenClaw 6.8 IMAP trigger
 // configuration. OpenClaw treats the mailbox password as an authorization
 // code/app password and requires an agentId; allowedSenders is intentionally
 // explicit because an empty allowlist disables inbound dispatch.
@@ -2280,6 +2344,12 @@ func ensureConfiguredProviderModels(config map[string]any, selectedModels []stri
 		for _, item := range existing {
 			entry, _ := item.(map[string]any)
 			if strings.TrimSpace(stringValue(entry["id"])) == modelName {
+				// OpenClaw's Anthropic transport rejects a missing or zero
+				// maxTokens value. Repair selected catalog rows in-place while
+				// preserving operator-owned metadata on custom rows.
+				if model, found := fixedCatalogModel(modelID); found && positiveInt(entry["maxTokens"]) <= 0 {
+					entry["maxTokens"] = modelMaxTokens(model)
+				}
 				alreadyPresent = true
 				break
 			}
@@ -2293,10 +2363,9 @@ func ensureConfiguredProviderModels(config map[string]any, selectedModels []stri
 	}
 }
 
-// syncConfiguredModelPolicy keeps OpenClaw's canonical model visibility policy
-// aligned with the application-owned model selection. OpenClaw 8.2 migrates
-// the legacy agents.defaults.models allow-list to modelPolicy.allow; updating
-// only the legacy map makes later models invisible after that migration.
+// syncConfiguredModelPolicy keeps OpenClaw 2026.6.8's legacy model map aligned
+// with the application-owned selection. Newer modelPolicy/meta.migrations keys
+// are rejected by 6.8 and must never be written into its configuration.
 func syncConfiguredModelPolicy(config map[string]any, selectedModels []string) {
 	seen := map[string]bool{}
 	models := make([]string, 0, len(selectedModels))
@@ -2310,11 +2379,15 @@ func syncConfiguredModelPolicy(config map[string]any, selectedModels []string) {
 	}
 	agents := ensureObject(config, "agents")
 	defaults := ensureObject(agents, "defaults")
-	policy := ensureObject(defaults, "modelPolicy")
-	policy["allow"] = models
-	meta := ensureObject(config, "meta")
-	migrations := ensureObject(meta, "migrations")
-	migrations["modelPolicyAllowlist"] = true
+	legacy := map[string]any{}
+	for _, modelID := range models {
+		legacy[modelID] = map[string]any{}
+	}
+	defaults["models"] = legacy
+	delete(defaults, "modelPolicy")
+	if meta, ok := config["meta"].(map[string]any); ok {
+		delete(meta, "migrations")
+	}
 }
 
 func ensureFixedProviderConfig(providerObject map[string]any, provider string) {
@@ -2337,6 +2410,36 @@ func configuredCatalogModel(modelID string) map[string]any {
 		"id":             modelName,
 		"name":           model.Name,
 		"metadataSource": "models-add",
+		"maxTokens":      modelMaxTokens(model),
+	}
+}
+
+func modelMaxTokens(model Model) int {
+	if model.MaxTokens > 0 {
+		return model.MaxTokens
+	}
+	// OpenClaw 2026.6.8 defaults some model entries lazily, but the
+	// Anthropic Messages transport requires this value to be explicit for
+	// MiniMax and other provider-compatible entries.
+	return 16384
+}
+
+func positiveInt(value any) int {
+	switch typed := value.(type) {
+	case int:
+		return typed
+	case int64:
+		return int(typed)
+	case float64:
+		return int(typed)
+	case json.Number:
+		parsed, _ := typed.Int64()
+		return int(parsed)
+	case string:
+		parsed, _ := strconv.Atoi(strings.TrimSpace(typed))
+		return parsed
+	default:
+		return 0
 	}
 }
 
@@ -2428,6 +2531,16 @@ func clearMainAgentModelOverride(agents map[string]any) {
 	entries, _ := agents["entries"].(map[string]any)
 	main, _ := entries["main"].(map[string]any)
 	delete(main, "model")
+	// OpenClaw 2026.6.8 stores per-agent settings in agents.list instead of
+	// agents.entries. Clear the same override there without changing unrelated
+	// agent metadata.
+	list, _ := agents["list"].([]any)
+	for _, raw := range list {
+		agent, _ := raw.(map[string]any)
+		if strings.TrimSpace(stringValue(agent["id"])) == "main" {
+			delete(agent, "model")
+		}
+	}
 }
 
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {

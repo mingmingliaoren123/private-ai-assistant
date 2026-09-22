@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Install OpenClaw's platform-specific dependency tree without changing the
-# shared source checkout. The source tree may currently contain dependencies
-# copied from an ARM target, so every target gets an explicit destination.
+# Prepare the production-only dependency tree for the pinned OpenClaw npm
+# release. The source checkout is deliberately not used as a pnpm workspace:
+# that was the source of the multi-gigabyte contaminated dependency trees.
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET="${1:-amd64}"
 case "$TARGET" in
@@ -12,62 +12,77 @@ case "$TARGET" in
   *) echo "usage: $0 {amd64|arm64}" >&2; exit 2 ;;
 esac
 
-OPENCLAW_DIR="$ROOT/openclaw"
+VERSION="${OPENCLAW_VERSION:-2026.6.8}"
 DEST="$ROOT/.deps/openclaw/linux-$TARGET"
-command -v pnpm >/dev/null 2>&1 || { echo "pnpm is required" >&2; exit 1; }
-[[ -f "$OPENCLAW_DIR/pnpm-lock.yaml" ]] || { echo "missing OpenClaw lockfile" >&2; exit 1; }
+PACKAGE_DEST="$ROOT/.deps/openclaw/package-linux-$TARGET"
+command -v npm >/dev/null 2>&1 || { echo "npm is required" >&2; exit 1; }
 mkdir -p "$ROOT/.deps/openclaw"
-if [[ -e "$DEST" && ! -d "$DEST" ]]; then
-  echo "dependency destination is not a directory: $DEST" >&2
-  exit 1
-fi
 
 STAGE="$(mktemp -d "$ROOT/.tmp.openclaw-$TARGET.XXXXXX")"
 cleanup() { rm -rf "$STAGE"; }
 trap cleanup EXIT
 
-# Install in a complete temporary source copy. A modules-dir install in this
-# workspace creates links back to the checkout, which would break after the
-# release directory is moved to another machine.
-echo "staging OpenClaw sources for linux-$TARGET dependency installation"
-if command -v rsync >/dev/null 2>&1; then
-  rsync -a --exclude '.git' --exclude 'node_modules' --exclude 'linux-amd64' --exclude 'linux-arm64' \
-    --exclude '.artifacts' --exclude 'downloads' --exclude 'runtime' --exclude 'backups' \
-    "$OPENCLAW_DIR/" "$STAGE/openclaw/"
-else
-  echo "rsync is required to prepare isolated OpenClaw dependencies" >&2
+echo "installing production OpenClaw $VERSION dependencies for linux-$TARGET"
+npm install --prefix "$STAGE" "openclaw@$VERSION" --omit=dev --ignore-scripts \
+  --os=linux --cpu="$CPU" --no-audit --no-fund --package-lock=false
+
+PACKAGE="$STAGE/node_modules/openclaw"
+[[ -f "$PACKAGE/openclaw.mjs" ]] || { echo "OpenClaw package was not installed" >&2; exit 1; }
+[[ "$(node -p "require('$PACKAGE/package.json').version")" == "$VERSION" ]] || {
+  echo "unexpected OpenClaw version in production install" >&2
   exit 1
-fi
+}
+[[ -d "$PACKAGE/node_modules" ]] || { echo "missing nested production dependencies" >&2; exit 1; }
 
-echo "installing OpenClaw dependencies for linux-$TARGET"
-(cd "$STAGE/openclaw" && pnpm install --frozen-lockfile --filter openclaw... --config.node-linker=hoisted \
-  --os=linux --cpu="$CPU" --ignore-scripts --fetch-timeout=300000)
+rm -rf "$DEST"
+mv "$PACKAGE/node_modules" "$DEST"
+rm -rf "$PACKAGE_DEST"
+mkdir -p "$PACKAGE_DEST"
+cp -a "$PACKAGE/." "$PACKAGE_DEST/"
+rm -rf "$PACKAGE_DEST/node_modules"
 
-# The Matrix crypto package downloads a prebuilt addon from GitHub in its
-# postinstall hook without a usable timeout. It can stall provisioning for an
-# indefinite period. Seed the matching host addon from the imported runtime
-# when available; Matrix itself remains optional until that addon is present.
-if [[ "$TARGET" == "amd64" ]]; then
-  matrix_dir="$STAGE/openclaw/node_modules/@matrix-org/matrix-sdk-crypto-nodejs"
-  matrix_name="matrix-sdk-crypto.linux-x64-gnu.node"
-  matrix_source="$OPENCLAW_DIR/node_modules/@matrix-org/matrix-sdk-crypto-nodejs/$matrix_name"
-  if [[ -d "$matrix_dir" && ! -f "$matrix_dir/$matrix_name" && -f "$matrix_source" ]]; then
-    cp "$matrix_source" "$matrix_dir/$matrix_name"
-    printf '%s' "$(node -p "require('$matrix_dir/package.json').version")" > "$matrix_dir/$matrix_name.version"
-    echo "seeded Matrix x86_64 crypto addon from the imported runtime"
+# npm packages may carry every desktop/CPU prebuild inside one package even
+# when npm was given --os/--cpu. Remove only unambiguously foreign prebuilds;
+# JavaScript, WASM, and the selected Linux target remain untouched.
+prune_foreign_prebuilds() {
+  local tree="$1"
+  if [[ "$TARGET" == amd64 ]]; then
+    rm -rf \
+      "$tree/@lydell/node-pty-linux-arm64" \
+      "$tree/@lydell/node-pty-darwin-arm64" \
+      "$tree/@lydell/node-pty-darwin-x64" \
+      "$tree/@lydell/node-pty-win32-arm64" \
+      "$tree/@lydell/node-pty-win32-x64" \
+      "$tree/sqlite-vec-linux-arm64" "$tree/sqlite-vec-darwin-arm64" \
+      "$tree/sqlite-vec-darwin-x64" "$tree/sqlite-vec-windows-x64" \
+      "$tree/tree-sitter-bash/prebuilds/linux-arm64" \
+      "$tree/tree-sitter-bash/prebuilds/darwin-arm64" \
+      "$tree/tree-sitter-bash/prebuilds/darwin-x64" \
+      "$tree/tree-sitter-bash/prebuilds/win32-arm64" \
+      "$tree/tree-sitter-bash/prebuilds/win32-x64" \
+      "$tree/@earendil-works/pi-tui/native/darwin" \
+      "$tree/@earendil-works/pi-tui/native/win32"
+  else
+    rm -rf \
+      "$tree/@lydell/node-pty-linux-x64" \
+      "$tree/@lydell/node-pty-darwin-arm64" \
+      "$tree/@lydell/node-pty-darwin-x64" \
+      "$tree/@lydell/node-pty-win32-arm64" \
+      "$tree/@lydell/node-pty-win32-x64" \
+      "$tree/sqlite-vec-linux-x64" "$tree/sqlite-vec-darwin-arm64" \
+      "$tree/sqlite-vec-darwin-x64" "$tree/sqlite-vec-windows-x64" \
+      "$tree/tree-sitter-bash/prebuilds/linux-x64" \
+      "$tree/tree-sitter-bash/prebuilds/darwin-arm64" \
+      "$tree/tree-sitter-bash/prebuilds/darwin-x64" \
+      "$tree/tree-sitter-bash/prebuilds/win32-arm64" \
+      "$tree/tree-sitter-bash/prebuilds/win32-x64" \
+      "$tree/@earendil-works/pi-tui/native/darwin" \
+      "$tree/@earendil-works/pi-tui/native/win32"
   fi
-fi
-
-case "$TARGET" in
-  amd64) required="$STAGE/openclaw/node_modules/@esbuild/linux-x64/bin/esbuild" ;;
-  arm64) required="$STAGE/openclaw/node_modules/@esbuild/linux-arm64/bin/esbuild" ;;
-esac
-[[ -x "$required" ]] || { echo "missing expected target binary: $required" >&2; exit 1; }
-if [[ -d "$DEST" ]]; then
-  backup="$DEST.incomplete-$(date +%Y%m%d-%H%M%S)"
-  mv "$DEST" "$backup"
-  echo "preserved previous dependency directory: $backup"
-fi
-mv "$STAGE/openclaw/node_modules" "$DEST"
+}
+prune_foreign_prebuilds "$DEST"
 [[ -d "$DEST" ]] || { echo "dependency installation did not create $DEST" >&2; exit 1; }
+ln -sfn . "$DEST/node_modules"
+printf '%s\n' "$VERSION" > "$DEST/.openclaw-version"
+du -sh "$DEST" >&2
 echo "$DEST"

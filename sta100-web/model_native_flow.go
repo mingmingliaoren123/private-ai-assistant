@@ -17,6 +17,7 @@ type modelMutationRequest struct {
 	EndpointMode             string   `json:"endpointMode"`
 	SelectedModels           []string `json:"selectedModels"`
 	ClearProviderCredentials bool     `json:"clearProviderCredentials"`
+	PreserveTestResult       bool     `json:"preserveTestResult"`
 }
 
 func (a *businessAPI) testModelConfigurationNative(w http.ResponseWriter, r *http.Request) {
@@ -90,60 +91,11 @@ func (a *businessAPI) testModelConfigurationNative(w http.ResponseWriter, r *htt
 		return
 	}
 
-	pluginChanged, err := a.openClaw.service.EnsureProviderPluginState(ctx, request.Provider)
-	if err != nil {
-		message := modelTestFailureMessage(err, "OpenClaw 提供商插件准备失败")
-		a.saveModelTestState(r.Context(), request.Model, false, message)
-		finish("provider-plugin", message)
-		return
-	}
-	if pluginChanged {
-		if err := a.restartGatewayForProviderPlugin(ctx); err != nil {
-			message := modelTestFailureMessage(err, "OpenClaw 提供商插件已安装，但网关准备失败")
-			a.saveModelTestState(r.Context(), request.Model, false, message)
-			finish("provider-plugin", message)
-			return
-		}
-		response["gatewayRestarted"] = true
-	}
-
-	selectionDefault := strings.TrimSpace(request.DefaultModel)
-	if selectionDefault == "" {
-		selectionDefault = a.testedConfiguredDefaultModel(r.Context(), modelsBefore)
-	}
-	selectedModels := normalizedSelectedModels(selectionDefault, append(request.SelectedModels, request.Model))
-	if selectionDefault == "" {
-		selectionDefault = request.Model
-	}
-	selectedModels = normalizedSelectedModels(selectionDefault, selectedModels)
-	if err := a.openClaw.service.ApplyModelConfigMutation(ctx, orchestrator.ModelConfigMutation{
-		Provider:           request.Provider,
-		APIKey:             request.APIKey,
-		APIKeyProvided:     true,
-		DefaultModel:       selectionDefault,
-		SelectedModels:     selectedModels,
-		BaseURL:            baseURL,
-		BaseURLProvided:    applyBaseURL,
-		ConfigureWebSearch: true,
-	}); err != nil {
-		message := modelTestFailureMessage(err, "模型已通过真实调用测试，但写入 OpenClaw 配置失败")
-		finish("configuration", message)
-		return
-	}
-
-	response["configurationOK"] = true
+	// Testing is deliberately side-effect free. Provider credentials, plugins,
+	// model allow-lists and Gateway state are changed only by the Save action.
 	response["model"] = request.Model
 	response["generationOK"] = true
-	syncStatus := a.openClaw.service.BeginConfiguredModelSync(request.Model)
-	response["gatewayOK"] = syncStatus.State == "ready"
-	response["gatewayReloaded"] = syncStatus.State == "ready" && !pluginChanged
-	response["gatewaySyncState"] = syncStatus.State
-	if syncStatus.Error != "" {
-		response["gatewaySyncError"] = syncStatus.Error
-	}
 	response["providerProbe"] = probeEndpoint
-	response["defaultModel"] = selectionDefault
-	response["selectedModels"] = selectedModels
 	response["ok"] = true
 	response["stage"] = "complete"
 	response["message"] = modelRealProbeSuccessMessage
@@ -224,6 +176,9 @@ func (a *businessAPI) saveModelConfigurationNative(w http.ResponseWriter, r *htt
 	selectionDefault := request.DefaultModel
 	if selectionDefault == "" && !explicitlyClearing {
 		selectionDefault = a.testedConfiguredDefaultModel(r.Context(), models)
+		if selectionDefault == "" && request.PreserveTestResult && a.modelPreviouslyTestedOK(r.Context(), request.Model) {
+			selectionDefault = request.Model
+		}
 	}
 	selectedModels := normalizedSelectedModels(selectionDefault, append(request.SelectedModels, request.Model))
 	if len(selectedModels) == 0 {
@@ -246,6 +201,8 @@ func (a *businessAPI) saveModelConfigurationNative(w http.ResponseWriter, r *htt
 	}
 	if explicitlyClearing {
 		a.clearModelTestStates(r.Context())
+	} else if request.PreserveTestResult && a.modelPreviouslyTestedOK(r.Context(), request.Model) {
+		a.reconcileModelTestStates(r.Context(), selectedModels, "")
 	} else {
 		a.reconcileModelTestStates(r.Context(), selectedModels, request.Model)
 	}

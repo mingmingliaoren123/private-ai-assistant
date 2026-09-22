@@ -170,11 +170,9 @@ func (s *openClawService) dashboardHandler(w http.ResponseWriter, r *http.Reques
 		}
 		return
 	}
-	// The upstream runtime has a product-level OpenAI fallback. STA-100 must not
-	// expose that fallback as an application model. When no STA-100 model exists,
-	// Open the native model-management page instead of a new chat: users can
-	// still enter OpenClaw without receiving a misleading failure, while no
-	// conversation is started with an implicit fallback model.
+	// The upstream runtime has a product-level OpenAI fallback. A100 must not
+	// expose that fallback as an application model. The frontend uses this flag
+	// to keep the operator on A100's model setup page until a tested model exists.
 	modelConfigurationRequired := strings.TrimSpace(s.service.ModelSnapshot().DefaultModel) == ""
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
@@ -183,26 +181,23 @@ func (s *openClawService) dashboardHandler(w http.ResponseWriter, r *http.Reques
 		writeOpenClawError(w, err)
 		return
 	}
-	// Always enter the native default Assistant when an application model is
-	// available. Without one, direct to native model management rather than
-	// creating a chat session.
+	// OpenClaw 2026.6.8 does not have the newer /settings/model-providers route.
+	// Always return a valid 6.8 chat URL; the frontend does not navigate to it
+	// while ModelConfigurationRequired is true.
 	baseURL := firstNonEmptyString(dashboard.BrowserURL, dashboard.URL, dashboard.HTTPURL)
-	if dashboard.BrowserURL = dashboardEntryURL(baseURL, modelConfigurationRequired); dashboard.BrowserURL != "" {
+	if dashboard.BrowserURL = dashboardEntryURL(baseURL); dashboard.BrowserURL != "" {
 		dashboard.URL = dashboard.BrowserURL
 	}
 	dashboard.ModelConfigurationRequired = modelConfigurationRequired
 	writeJSON(w, http.StatusOK, dashboard)
 }
 
-func dashboardEntryURL(baseURL string, modelConfigurationRequired bool) string {
+func dashboardEntryURL(baseURL string) string {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if baseURL == "" {
 		return ""
 	}
-	if modelConfigurationRequired {
-		return baseURL + "/settings/model-providers"
-	}
-	return baseURL + "/new?agent=main"
+	return baseURL + "/chat?agent=main"
 }
 
 func (s *openClawService) providersHandler(w http.ResponseWriter, r *http.Request) {
@@ -346,7 +341,7 @@ func (s *openClawService) skillsHandler(w http.ResponseWriter, r *http.Request) 
 		writeOpenClawError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"version": "openclaw-2026.8.2", "skills": skills})
+	writeJSON(w, http.StatusOK, map[string]any{"version": "openclaw-2026.6.8", "skills": skills})
 }
 
 func (s *openClawService) skillInstallHandler(w http.ResponseWriter, r *http.Request) {
@@ -445,7 +440,7 @@ func (s *openClawService) channelHandler(w http.ResponseWriter, r *http.Request)
 		if err := decodeJSONBody(w, r, &request); err != nil {
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 		defer cancel()
 		if err := s.service.WithChannelOperation(ctx, "set-enabled", parts[0], func() error {
 			return s.service.SetChannelEnabled(ctx, parts[0], request.Enabled)
@@ -963,7 +958,7 @@ func writeOpenClawError(w http.ResponseWriter, err error) {
 	case errors.Is(err, orchestrator.ErrInvalidSource):
 		writeAPIError(w, http.StatusBadRequest, "INVALID_SOURCE_POLICY", "本次来源或联网白名单格式无效")
 	case errors.Is(err, orchestrator.ErrInvalidChannel):
-		writeAPIError(w, http.StatusBadRequest, "INVALID_CHANNEL_INSTALL", "仅允许安装当前 OpenClaw 8.2 通道目录提供的官方安装包")
+		writeAPIError(w, http.StatusBadRequest, "INVALID_CHANNEL_INSTALL", "仅允许安装当前 OpenClaw 6.8 通道目录提供的官方安装包")
 	case errors.Is(err, orchestrator.ErrInvalidResponse):
 		writeAPIError(w, http.StatusBadGateway, "OPENCLAW_INVALID_RESPONSE", "OpenClaw 返回了无法解析的信息")
 	default:

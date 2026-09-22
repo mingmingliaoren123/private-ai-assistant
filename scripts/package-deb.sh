@@ -29,9 +29,7 @@ mkdir -p "$STAGE/opt/$PKG_NAME" "$STAGE/var/lib/$PKG_NAME" "$STAGE/usr/share/app
 
 echo "building latest repository code..."
 ARM_NODE_MODULES="${OPENCLAW_NODE_MODULES_DIR:-$ROOT/.deps/openclaw/linux-arm64}"
-if [[ ! -d "$ARM_NODE_MODULES" && -d "$ROOT/openclaw/node_modules" ]]; then
-  ARM_NODE_MODULES="$ROOT/openclaw/node_modules"
-fi
+[[ -d "$ARM_NODE_MODULES" ]] || "$ROOT/scripts/prepare-openclaw-deps.sh" arm64
 STA100_DEPLOY_START=0 STA100_OPEN_BROWSER=0 GOOS=linux GOARCH=arm64 \
   A100_VERSION="$VERSION" \
   OPENCLAW_NODE_MODULES_DIR="$ARM_NODE_MODULES" \
@@ -71,22 +69,17 @@ cp -a "$RELEASE/bin" "$STAGE/opt/$PKG_NAME/"
 cp -a "$RELEASE/assets" "$STAGE/opt/$PKG_NAME/"
 cp -a "$RELEASE/runtime" "$STAGE/opt/$PKG_NAME/"
 cp -a "$RELEASE/scripts" "$STAGE/opt/$PKG_NAME/"
-# Provider plugins are built as offline archives at the release root. Keep
-# them beside the portable state directory so model setup never needs npm or
-# network access on the ARM target.
-if [[ -d "$RELEASE/offline-provider-plugins" ]]; then
-  cp -a "$RELEASE/offline-provider-plugins" "$STAGE/opt/$PKG_NAME/"
-else
-  echo "missing offline provider plugin archives in release" >&2
-  exit 1
-fi
-# Weixin and WeCom are complete offline profile extensions. Keep their
+# Selected channels are complete offline profile extensions. Keep their
 # dependency trees outside OpenClaw's compiled bundled-extension directory;
 # bootstrap-state.sh installs them into data/openclaw-state/extensions before
 # every cold Gateway start.
 require_path "$RELEASE/preinstalled-channel-plugins/openclaw-weixin/node_modules"
 require_path "$RELEASE/preinstalled-channel-plugins/wecom-openclaw-plugin/node_modules"
+require_path "$RELEASE/preinstalled-channel-plugins/feishu/node_modules"
+require_path "$RELEASE/preinstalled-channel-plugins/whatsapp/node_modules"
 cp -al "$RELEASE/preinstalled-channel-plugins" "$STAGE/opt/$PKG_NAME/"
+require_path "$RELEASE/offline-channel-plugins/channels.txt"
+cp -al "$RELEASE/offline-channel-plugins" "$STAGE/opt/$PKG_NAME/"
 install -m 0755 "$ROOT/scripts/launch-a100.sh" "$STAGE/opt/$PKG_NAME/scripts/launch-a100.sh"
 cp -a "$RELEASE/apps" "$STAGE/opt/$PKG_NAME/"
 install -m 0755 "$RELEASE/scripts/sta100.sh" "$STAGE/opt/$PKG_NAME/scripts/sta100.sh"
@@ -205,6 +198,6 @@ EOF
 chmod 0755 "$STAGE/DEBIAN/postinst"
 
 rm -f "$DEB_PATH"
-dpkg-deb --build "$STAGE" "$DEB_PATH" >/dev/null
+dpkg-deb --build --root-owner-group "$STAGE" "$DEB_PATH" >/dev/null
 dpkg-deb --info "$DEB_PATH" >/dev/null
 echo "$DEB_PATH"

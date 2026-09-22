@@ -16,7 +16,6 @@ var providerPluginIDs = map[string]string{
 	"byteplus":        "byteplus",
 	"byteplus-plan":   "byteplus",
 	"cohere":          "cohere",
-	"deepseek":        "deepseek",
 	"meta":            "meta",
 	"mistral":         "mistral",
 	"moonshot":        "moonshot",

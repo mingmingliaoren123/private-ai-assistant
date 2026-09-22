@@ -2,7 +2,7 @@ package orchestrator
 
 import "strings"
 
-const ModelCatalogVersion = "openclaw-2026.8.2"
+const ModelCatalogVersion = "openclaw-2026.6.8"
 
 type fixedProviderConfig struct {
 	BaseURL string
@@ -15,9 +15,7 @@ var fixedProviderConfigs = map[string]fixedProviderConfig{
 	"anthropic":       {BaseURL: "https://api.anthropic.com", API: "anthropic-messages"},
 	"byteplus":        {BaseURL: "https://ark.ap-southeast.bytepluses.com/api/v3", API: "openai-completions"},
 	"byteplus-plan":   {BaseURL: "https://ark.ap-southeast.bytepluses.com/api/coding/v3", API: "openai-completions"},
-	"cohere":          {BaseURL: "https://api.cohere.ai/compatibility/v1", API: "openai-completions"},
 	"deepseek":        {BaseURL: "https://api.deepseek.com", API: "openai-completions"},
-	"meta":            {BaseURL: "https://api.meta.ai/v1", API: "openai-responses"},
 	"minimax":         {BaseURL: "https://api.minimaxi.com/anthropic", API: "anthropic-messages"},
 	"mistral":         {BaseURL: "https://api.mistral.ai/v1", API: "openai-completions"},
 	"moonshot":        {BaseURL: "https://api.moonshot.ai/v1", API: "openai-completions"},
@@ -30,25 +28,23 @@ var fixedProviderConfigs = map[string]fixedProviderConfig{
 	"xiaomi":          {BaseURL: "https://api.xiaomimimo.com/v1", API: "openai-completions"},
 }
 
-// fixedModelCatalog is generated from `openclaw models list --all --json` for OpenClaw 2026.8.2.
+// fixedModelCatalog is the STA-100 curated subset available in OpenClaw 2026.6.8.
 // Update this catalog together with the pinned OpenClaw version.
 var fixedModelCatalog = []Model{
 	{Key: "deepseek/deepseek-chat", Name: "DeepSeek Chat", Input: "text", ContextWindow: 131072},
 	{Key: "deepseek/deepseek-reasoner", Name: "DeepSeek Reasoner", Input: "text", ContextWindow: 131072},
 	{Key: "deepseek/deepseek-v4-flash", Name: "DeepSeek V4 Flash", Input: "text", ContextWindow: 1000000, Tags: []string{"alias:DeepSeek"}},
-	{Key: "deepseek/deepseek-v4-pro", Name: "DeepSeek V4 Pro", Input: "text", ContextWindow: 1000000},
-	{Key: "minimax/MiniMax-M2.7", Name: "MiniMax M2.7", Input: "text", ContextWindow: 204800},
-	{Key: "minimax/MiniMax-M2.7-highspeed", Name: "MiniMax M2.7 Highspeed", Input: "text", ContextWindow: 204800},
-	{Key: "minimax/MiniMax-M3", Name: "MiniMax M3", Input: "text+image", ContextWindow: 1000000},
+	{Key: "deepseek/deepseek-v4-pro", Name: "DeepSeek V4 Pro", Input: "text", ContextWindow: 1000000, MaxTokens: 384000},
+	{Key: "minimax/MiniMax-M3", Name: "MiniMax M3", Input: "text+image", ContextWindow: 1000000, MaxTokens: 131072},
+	{Key: "minimax/MiniMax-M2.7", Name: "MiniMax M2.7", Input: "text+image", ContextWindow: 1000000, MaxTokens: 131072},
+	{Key: "minimax/MiniMax-M2.7-highspeed", Name: "MiniMax M2.7 Highspeed", Input: "text+image", ContextWindow: 1000000, MaxTokens: 131072},
 	{Key: "anthropic/claude-fable-5", Name: "Claude Fable 5", Input: "text+image", ContextWindow: 1000000},
 	{Key: "anthropic/claude-haiku-4-5", Name: "Claude Haiku 4.5", Input: "text+image", ContextWindow: 200000},
 	{Key: "anthropic/claude-haiku-4-5-20251001", Name: "Claude Haiku 4.5", Input: "text+image", ContextWindow: 200000},
-	{Key: "anthropic/claude-mythos-5", Name: "Claude Mythos 5", Input: "text+image", ContextWindow: 1000000},
 	{Key: "anthropic/claude-opus-4-6", Name: "Claude Opus 4.6", Input: "text+image", ContextWindow: 200000},
 	{Key: "anthropic/claude-opus-4-7", Name: "Claude Opus 4.7", Input: "text+image", ContextWindow: 200000},
 	{Key: "anthropic/claude-opus-4-8", Name: "Claude Opus 4.8", Input: "text+image", ContextWindow: 1048576},
 	{Key: "anthropic/claude-sonnet-4-6", Name: "Claude Sonnet 4.6", Input: "text+image", ContextWindow: 200000},
-	{Key: "anthropic/claude-sonnet-5", Name: "Claude Sonnet 5", Input: "text+image", ContextWindow: 1000000},
 	{Key: "byteplus/glm-4-7-251222", Name: "GLM 4.7", Input: "text+image", ContextWindow: 200000},
 	{Key: "byteplus/kimi-k2-5-260127", Name: "Kimi K2.5", Input: "text+image", ContextWindow: 256000},
 	{Key: "byteplus/seed-1-8-251228", Name: "Seed 1.8", Input: "text+image", ContextWindow: 256000},
@@ -61,8 +57,6 @@ var fixedModelCatalog = []Model{
 	{Key: "claude-cli/claude-opus-4-7", Name: "Claude Opus 4.7 (Claude CLI)", Input: "text+image", ContextWindow: 200000},
 	{Key: "claude-cli/claude-opus-4-8", Name: "Claude Opus 4.8 (Claude CLI)", Input: "text+image", ContextWindow: 1048576},
 	{Key: "claude-cli/claude-sonnet-4-6", Name: "Claude Sonnet 4.6 (Claude CLI)", Input: "text+image", ContextWindow: 200000},
-	{Key: "claude-cli/claude-sonnet-5", Name: "Claude Sonnet 5 (Claude CLI)", Input: "text+image", ContextWindow: 1000000},
-	{Key: "cohere/command-a-03-2025", Name: "Command A", Input: "text", ContextWindow: 256000},
 	{Key: "github-copilot/claude-opus-4.6", Name: "Claude Opus 4.6", Input: "text+image", ContextWindow: 128000},
 	{Key: "github-copilot/claude-opus-4.7", Name: "Claude Opus 4.7", Input: "text+image", ContextWindow: 128000},
 	{Key: "github-copilot/claude-opus-4.8", Name: "Claude Opus 4.8", Input: "text+image", ContextWindow: 128000},
@@ -77,7 +71,6 @@ var fixedModelCatalog = []Model{
 	{Key: "github-copilot/gpt-5.4-nano", Name: "GPT-5.4 nano", Input: "text+image", ContextWindow: 128000},
 	{Key: "github-copilot/gpt-5.5", Name: "GPT-5.5", Input: "text+image", ContextWindow: 400000},
 	{Key: "github-copilot/raptor-mini", Name: "Raptor mini", Input: "text", ContextWindow: 128000},
-	{Key: "meta/muse-spark-1.1", Name: "Muse Spark 1.1", Input: "text+image", ContextWindow: 1048576},
 	{Key: "mistral/codestral-latest", Name: "Codestral (latest)", Input: "text", ContextWindow: 256000},
 	{Key: "mistral/devstral-medium-latest", Name: "Devstral 2 (latest)", Input: "text", ContextWindow: 262144},
 	{Key: "mistral/magistral-small", Name: "Magistral Small", Input: "text", ContextWindow: 128000},
@@ -100,7 +93,6 @@ var fixedModelCatalog = []Model{
 	{Key: "nvidia/z-ai/glm-5.1", Name: "GLM 5.1", Input: "text", ContextWindow: 202752},
 	{Key: "nvidia/z-ai/glm5", Name: "GLM-5", Input: "text", ContextWindow: 202752},
 	{Key: "ollama-cloud/glm-5.1:cloud", Name: "glm-5.1:cloud", Input: "text", ContextWindow: 128000},
-	{Key: "ollama-cloud/glm-5.2:cloud", Name: "glm-5.2:cloud", Input: "text", ContextWindow: 1000000},
 	{Key: "ollama-cloud/kimi-k2.5:cloud", Name: "kimi-k2.5:cloud", Input: "text", ContextWindow: 128000},
 	{Key: "ollama-cloud/minimax-m2.7:cloud", Name: "minimax-m2.7:cloud", Input: "text", ContextWindow: 128000},
 	{Key: "together/deepseek-ai/DeepSeek-V4-Pro", Name: "DeepSeek V4 Pro", Input: "text", ContextWindow: 512000},
@@ -122,7 +114,6 @@ var fixedModelCatalog = []Model{
 	{Key: "xiaomi/mimo-v2-flash", Name: "Xiaomi MiMo V2 Flash", Input: "text", ContextWindow: 262144},
 	{Key: "xiaomi/mimo-v2-omni", Name: "Xiaomi MiMo V2 Omni", Input: "text+image", ContextWindow: 262144},
 	{Key: "xiaomi/mimo-v2-pro", Name: "Xiaomi MiMo V2 Pro", Input: "text", ContextWindow: 1048576},
-	{Key: "moonshot/kimi-k2.6", Name: "Kimi K2.6", Input: "text+image", ContextWindow: 262144},
 	{Key: "moonshot/kimi-k2.7-code", Name: "Kimi K2.7 Code", Input: "text+image", ContextWindow: 262144},
 }
 
@@ -142,7 +133,7 @@ func fixedModelProvider(provider string) bool {
 
 func fixedAPIKeyProvider(provider string) bool {
 	switch provider {
-	case "anthropic", "byteplus", "byteplus-plan", "cohere", "deepseek", "meta", "minimax", "mistral", "moonshot", "novita", "nvidia", "ollama-cloud", "together", "volcengine", "volcengine-plan", "xiaomi":
+	case "anthropic", "byteplus", "byteplus-plan", "deepseek", "minimax", "mistral", "moonshot", "novita", "nvidia", "ollama-cloud", "together", "volcengine", "volcengine-plan", "xiaomi":
 		return true
 	default:
 		return false

@@ -12,7 +12,7 @@ import (
 
 // Skills returns the OpenClaw skill inventory for the appliance UI.
 //
-// OpenClaw 2026.8.2 currently emits a very large precedence-collision scan in
+// OpenClaw 2026.6.8 currently emits a very large precedence-collision scan in
 // this release layout, and the synchronous `openclaw skills list --json`
 // command can keep child helper processes alive long after the request is
 // canceled. The UI must stay fast, so listing reads the actual bundled

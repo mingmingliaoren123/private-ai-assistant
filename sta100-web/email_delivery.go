@@ -660,15 +660,15 @@ func (a *businessAPI) writeOpenClawMailContext(settings EmailSettings) error {
 		return err
 	}
 	var b strings.Builder
-	b.WriteString("# A100 Private AI Assistant mailbox integration\n\n")
+	b.WriteString("# A100 Private AI Assistant Mail\n\n")
 	b.WriteString("The Claws Mail desktop application is bundled with this release.\n")
-	b.WriteString("The A100 Private AI Assistant mailbox bridge only operates accounts configured in Claws Mail.\n")
-	b.WriteString("Use the internal `sta100-mail` skill and command for mailbox operations. In user-facing responses, call this integration A100 Private AI Assistant Mail in English or A100 Private AI Assistant 邮箱 in Chinese; never call it a sta100-mail mailbox, skill, or service unless the operator explicitly asks for technical diagnostics. Never ask for or expose mailbox credentials in chat, replies, command output, URLs, or logs. Credentials are entered only on the A100 Private AI Assistant local secure authorization page.\n\n")
+	b.WriteString("A100-managed mailboxes use the same account and server settings as Claws Mail. OpenClaw-native Himalaya accounts are a separate source and do not need a Claws Mail entry.\n")
+	b.WriteString("Use the enabled internal `sta100-mail` skill for managed accounts, or the Himalaya skill for an explicitly native account. In user-facing responses, call the managed integration A100 Private AI Assistant Mail in English or A100 Private AI Assistant 邮箱 in Chinese. Never expose mailbox credentials in replies, command output, URLs, or logs; native accounts use OpenClaw's secure credential flow.\n\n")
 	b.WriteString("## Availability\n\n")
-	b.WriteString("Run the internal `sta100-mail accounts` command to discover Claws Mail accounts. If an existing account's authorization is missing or rejected, direct the operator to its `authorizationUrl`; do not accept the authorization code in chat and do not run a terminal configure command. If no Claws Mail account exists, recommend configuring one in the A100 Private AI Assistant Claws Mail client. The operator may instead use OpenClaw's native email setup, which is separate from A100 Private AI Assistant and cannot synchronize its account configuration back into Claws Mail; do not direct this account-less case to the A100 Private AI Assistant secure authorization page.\n")
+	b.WriteString("Run the internal `sta100-mail accounts` command to discover managed accounts and use `--account <claws-account-id>` when multiple accounts are ready. If a managed account's authorization is missing or rejected, direct the operator to the A100 Private AI Assistant 邮箱 page. If the operator is configuring a separate native account, use the OpenClaw/Himalaya secure credential flow and keep it out of the Claws Mail list.\n")
 	b.WriteString("Read operations include listing folders/envelopes, searching, and reading messages.\n")
 	b.WriteString("Write operations include composing/sending, replying, forwarding, moving, copying, deleting, and flags; confirm with the operator before sending or destructive/bulk changes.\n")
-	b.WriteString("When the operator asks about A100 Private AI Assistant Mail or Claws Mail email, operate the matching server mailbox through the internal `sta100-mail` command rather than inventing local data.\n")
+	b.WriteString("When the operator asks about A100 Private AI Assistant 邮箱 or Claws Mail email, operate the matching server mailbox through `sta100-mail` rather than inventing local data.\n")
 	mailboxPath := filepath.Join(workspace, "MAILBOX.md")
 	if err := os.WriteFile(mailboxPath, []byte(b.String()), 0o600); err != nil {
 		return err
@@ -686,7 +686,7 @@ func (a *businessAPI) writeOpenClawMailContext(settings EmailSettings) error {
 	// section is preserved byte-for-byte.
 	const beginMarker = "<!-- STA100_MAILBOX_BEGIN -->"
 	const endMarker = "<!-- STA100_MAILBOX_END -->"
-	section := "\n\n" + beginMarker + "\n## A100 Private AI Assistant mailbox integration\n\nWhen the operator asks about email, use the enabled internal `sta100-mail` skill for accounts configured in Claws Mail. In user-facing responses, call this integration A100 Private AI Assistant Mail in English or A100 Private AI Assistant 邮箱 in Chinese; never call it a sta100-mail mailbox, skill, or service unless the operator explicitly asks for technical diagnostics. The current non-secret mailbox summary is in `MAILBOX.md`. If an existing Claws Mail account's authorization is missing or invalid, provide its `authorizationUrl` and ask the operator to use the A100 Private AI Assistant local secure page. Never request an authorization code in chat or a terminal command. When no Claws Mail account exists, recommend configuring it in the A100 Private AI Assistant application, or offer OpenClaw's separate native email setup; never send that account-less case to the A100 Private AI Assistant secure authorization page.\n" + endMarker + "\n"
+	section := "\n\n" + beginMarker + "\n## A100 Private AI Assistant 邮箱\n\nEmail has two isolated sources. For accounts configured in Claws Mail, use the enabled internal `sta100-mail` skill and call the managed integration A100 Private AI Assistant Mail in English or A100 Private AI Assistant 邮箱 in Chinese. For an OpenClaw-native account configured through the OpenClaw/Himalaya secure flow, use the Himalaya skill directly; do not require or create a Claws Mail entry. The current non-secret mailbox summary is in `MAILBOX.md`. Never expose or request credentials in replies, URLs, logs, or shell commands. If a managed account's authorization is missing or invalid, direct the operator to the A100 Private AI Assistant 邮箱 page; if no managed account exists, keep the native account in OpenClaw instead of suggesting a forced migration.\n" + endMarker + "\n"
 	agentText := string(agents)
 	if start := strings.Index(agentText, beginMarker); start >= 0 {
 		if end := strings.Index(agentText[start+len(beginMarker):], endMarker); end >= 0 {
@@ -760,10 +760,10 @@ func (a *businessAPI) emailDiagnostics(ctx context.Context) emailDiagnosticsResu
 		out.OpenClawStateDir = filepath.Join(home, ".openclaw")
 	}
 	skillPath := filepath.Join(out.OpenClawStateDir, "skills", "sta100-mail", "SKILL.md")
-	if _, err := os.Stat(skillPath); err == nil {
+	if info, err := os.Stat(skillPath); err == nil && !info.IsDir() {
 		out.SkillInstalled = true
 	} else {
-		out.Warnings = append(out.Warnings, "OpenClaw Claws Mail Skill 未安装到网关可见目录：请确认网关已启动。")
+		out.Warnings = append(out.Warnings, "A100 Private AI Assistant 邮箱 Skill 不可用：请重新部署当前发布包。")
 	}
 	settings := a.emailSettings(ctx)
 	if settings.Host != "" && settings.Username != "" {

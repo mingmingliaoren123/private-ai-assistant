@@ -84,6 +84,36 @@ func TestGatewayReadinessCombinesConcurrentProbesAndCaches(t *testing.T) {
 	}
 }
 
+func TestGatewayReadinessKeepsStartingDuringARMProbeDelay(t *testing.T) {
+	service := New(Config{})
+	service.systemctlProbe = func(context.Context) ([]byte, error) {
+		return []byte("LoadState=loaded\nActiveState=activating\nSubState=start-pre\n"), nil
+	}
+	// A slow ARM Gateway must not be treated as failed merely because its
+	// startup probe has not become ready yet.
+	state := service.GatewayReadiness(t.Context(), true)
+	if state.Ready || state.State != "starting" || state.ActiveState != "activating" {
+		t.Fatalf("delayed ARM readiness = %+v, want starting/activating", state)
+	}
+}
+
+func TestGatewayRestartWindowReportsRestartingAndBlocksChannels(t *testing.T) {
+	service := newReadinessTestService("LoadState=not-found\n", true)
+	service.operationMu.Lock()
+	service.currentOperation = &OpenClawOperation{ID: "restart-test", Kind: "gateway-restart", Phase: "running"}
+	service.operationMu.Unlock()
+	state := service.OperationState(t.Context())
+	if state.Gateway.Ready || state.Gateway.State != "restarting" {
+		t.Fatalf("restart window readiness = %+v, want restarting/not ready", state.Gateway)
+	}
+	if state.Operation == nil || state.Operation.Kind != "gateway-restart" {
+		t.Fatalf("restart operation state = %+v", state.Operation)
+	}
+	if err := service.WithChannelOperation(t.Context(), "set-enabled", "feishu", func() error { return nil }); !errors.Is(err, ErrChannelOperationBusy) {
+		t.Fatalf("channel operation during restart = %v, want busy", err)
+	}
+}
+
 func TestChannelOperationsRejectCompetingRequestsWithoutQueueing(t *testing.T) {
 	service := newReadinessTestService("LoadState=not-found\n", true)
 	entered := make(chan struct{})

@@ -111,6 +111,18 @@ export const weixinPlugin = { gateway: {
 	if binding["agentId"] != "main" || match["channel"] != "openclaw-weixin" || match["accountId"] != "*" {
 		t.Fatalf("prepared binding = %#v", binding)
 	}
+	plugins, _ := root["plugins"].(map[string]any)
+	entries, _ := plugins["entries"].(map[string]any)
+	plugin, _ := entries["openclaw-weixin"].(map[string]any)
+	channels, _ := root["channels"].(map[string]any)
+	channel, _ := channels["openclaw-weixin"].(map[string]any)
+	if plugin["enabled"] != true || channel["enabled"] != true {
+		t.Fatalf("Weixin activation signals = plugin %#v, channel %#v", plugin, channel)
+	}
+	updatedAt, _ := channel["channelConfigUpdatedAt"].(string)
+	if _, err := time.Parse(time.RFC3339Nano, updatedAt); err != nil {
+		t.Fatalf("channelConfigUpdatedAt = %q, want RFC3339 timestamp: %v", updatedAt, err)
+	}
 }
 
 func TestWeixinQRBridgeUsesStructuredPluginAPI(t *testing.T) {
@@ -143,6 +155,27 @@ export const weixinPlugin = { gateway: {
 		t.Fatal(err)
 	}
 	if completed.Type != "complete" || !completed.Connected || completed.AccountID != "wx-account" {
+		t.Fatalf("completion reply = %#v", completed)
+	}
+}
+
+func TestWeixinQRBridgeAcceptsSuccessfulCompletionWithoutConnectedField(t *testing.T) {
+	service := newWeixinBridgeTestService(t, `
+export const weixinPlugin = { gateway: {
+  loginWithQrStart: async () => ({qrDataUrl:"https://wx.example/first", sessionKey:"session-1"}),
+  loginWithQrWait: async () => ({accountId:"wx-account", message:"authorized"}),
+}};
+`)
+	bridge, _, err := service.startWeixinQRBridge(context.Background(), "test-session", "default", 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.close()
+	completed, err := bridge.next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if completed.Type != "complete" || !completed.OK || completed.Connected || completed.AccountID != "wx-account" {
 		t.Fatalf("completion reply = %#v", completed)
 	}
 }
