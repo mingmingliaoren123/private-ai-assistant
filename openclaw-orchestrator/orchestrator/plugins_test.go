@@ -462,6 +462,8 @@ func TestRunGatewayRestartUsesPortableReleaseLauncher(t *testing.T) {
 	service := New(Config{ConfigPath: configPath, StateDir: stateDir})
 	service.systemctlProbe = func(context.Context) ([]byte, error) { return []byte("LoadState=not-found\n"), nil }
 	service.startupProbe = func(context.Context) bool { return true }
+	service.readyProbe = func(context.Context) bool { return true }
+	service.gatewayRPCProbe = func(context.Context) bool { return true }
 	if _, err := service.RunGatewayRestart(t.Context()); err != nil {
 		t.Fatal(err)
 	}

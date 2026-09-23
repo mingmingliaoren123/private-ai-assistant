@@ -14,6 +14,7 @@ import (
 
 var (
 	ErrGatewayStarting      = errors.New("openclaw gateway is starting")
+	ErrGatewayRestarting    = errors.New("openclaw gateway is restarting")
 	ErrGatewayFailed        = errors.New("openclaw gateway failed")
 	ErrChannelOperationBusy = errors.New("openclaw channel operation is busy")
 )
@@ -102,24 +103,22 @@ func (s *Service) acquireOperation(kind, channel string) (*channelOperationLease
 	return &channelOperationLease{service: s, id: id}, nil
 }
 
-// WithChannelOperation serializes all channel mutations across browser tabs
-// and API clients. It rejects competing work immediately instead of allowing
-// slow ARM devices to build a queue whose requests time out after succeeding.
-func (s *Service) WithChannelOperation(ctx context.Context, kind, channel string, fn func() error) error {
-	if channel = strings.TrimSpace(strings.ToLower(channel)); channel == "" || !supportedChannel(channel) {
-		return fmt.Errorf("%w: %s is not enabled in the A100 Private AI Assistant channel catalog", ErrInvalidChannel, channel)
+// WithOpenClawOperation serializes A100 writes that can change OpenClaw
+// configuration or its live runtime. It rejects competing work immediately
+// instead of allowing slow ARM devices to build a queue whose requests time
+// out after succeeding.
+func (s *Service) WithOpenClawOperation(ctx context.Context, kind, target string, fn func() error) error {
+	kind = strings.TrimSpace(kind)
+	if kind == "" {
+		return errors.New("OpenClaw operation kind is required")
 	}
-	lease, err := s.acquireOperation(kind, channel)
+	lease, err := s.acquireOperation(kind, target)
 	if err != nil {
 		return err
 	}
 	defer lease.Release()
-	readiness := s.GatewayReadiness(ctx, false)
-	if !readiness.Ready {
-		if readiness.State == "failed" {
-			return ErrGatewayFailed
-		}
-		return ErrGatewayStarting
+	if err := s.RequireGatewayReady(ctx); err != nil {
+		return err
 	}
 	if fn == nil {
 		return nil
@@ -127,13 +126,40 @@ func (s *Service) WithChannelOperation(ctx context.Context, kind, channel string
 	return fn()
 }
 
-func (s *Service) runDeferredChannelOperation(ctx context.Context, kind, channel string, fn func() error) error {
+// WithChannelOperation preserves the channel-specific validation while using
+// the same global operation lease as model and provider-plugin changes.
+func (s *Service) WithChannelOperation(ctx context.Context, kind, channel string, fn func() error) error {
+	if channel = strings.TrimSpace(strings.ToLower(channel)); channel == "" || !supportedChannel(channel) {
+		return fmt.Errorf("%w: %s is not enabled in the A100 Private AI Assistant channel catalog", ErrInvalidChannel, channel)
+	}
+	return s.WithOpenClawOperation(ctx, kind, channel, fn)
+}
+
+// RequireGatewayReady is the shared write-operation gate for every A100
+// feature that delegates work to OpenClaw. Status endpoints remain available
+// so the UI can keep polling while this returns a typed transient error.
+func (s *Service) RequireGatewayReady(ctx context.Context) error {
+	readiness := s.GatewayReadiness(ctx, false)
+	if readiness.Ready {
+		return nil
+	}
+	switch readiness.State {
+	case "failed":
+		return ErrGatewayFailed
+	case "restarting":
+		return ErrGatewayRestarting
+	default:
+		return ErrGatewayStarting
+	}
+}
+
+func (s *Service) runDeferredOpenClawOperation(ctx context.Context, kind, target string, fn func() error) error {
 	for {
-		err := s.WithChannelOperation(ctx, kind, channel, fn)
+		err := s.WithOpenClawOperation(ctx, kind, target, fn)
 		if err == nil {
 			return nil
 		}
-		if !errors.Is(err, ErrChannelOperationBusy) && !errors.Is(err, ErrGatewayStarting) {
+		if !errors.Is(err, ErrChannelOperationBusy) && !errors.Is(err, ErrGatewayStarting) && !errors.Is(err, ErrGatewayRestarting) {
 			return err
 		}
 		select {
@@ -142,6 +168,13 @@ func (s *Service) runDeferredChannelOperation(ctx context.Context, kind, channel
 		case <-time.After(3 * time.Second):
 		}
 	}
+}
+
+func (s *Service) runDeferredChannelOperation(ctx context.Context, kind, channel string, fn func() error) error {
+	if channel = strings.TrimSpace(strings.ToLower(channel)); channel == "" || !supportedChannel(channel) {
+		return fmt.Errorf("%w: %s is not enabled in the A100 Private AI Assistant channel catalog", ErrInvalidChannel, channel)
+	}
+	return s.runDeferredOpenClawOperation(ctx, kind, channel, fn)
 }
 
 // OperationState returns the inexpensive state used by UI action guards. It
@@ -252,7 +285,7 @@ func (s *Service) probeGatewayReadiness(ctx context.Context) GatewayReadiness {
 			result.State = "failed"
 			return result
 		}
-		if result.ActiveState == "active" && result.SubState == "running" && s.runStartupProbe(ctx) {
+		if result.ActiveState == "active" && result.SubState == "running" && s.runReadyProbe(ctx) && s.runGatewayRPCProbe(ctx) {
 			result.State = "ready"
 			result.Ready = true
 		}
@@ -260,9 +293,9 @@ func (s *Service) probeGatewayReadiness(ctx context.Context) GatewayReadiness {
 	}
 
 	// Developer and portable x86 environments may not install a systemd unit.
-	// In that case startupz remains the authoritative, architecture-neutral
-	// fallback and does not start another Node.js process.
-	if s.runStartupProbe(ctx) {
+	// Ready means the Gateway's own readiness endpoint and its native RPC
+	// control plane both accepted work, not merely that Node.js opened a port.
+	if s.runReadyProbe(ctx) && s.runGatewayRPCProbe(ctx) {
 		result.State = "ready"
 		result.Ready = true
 	}
@@ -315,4 +348,36 @@ func (s *Service) runStartupProbe(ctx context.Context) bool {
 	}
 	defer response.Body.Close()
 	return response.StatusCode == http.StatusOK
+}
+
+func (s *Service) runReadyProbe(ctx context.Context) bool {
+	if s.readyProbe != nil {
+		return s.readyProbe(ctx)
+	}
+	port := s.gatewayPortFromConfig()
+	if port <= 0 {
+		return false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+	defer cancel()
+	request, err := http.NewRequestWithContext(probeCtx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/readyz", port), nil)
+	if err != nil {
+		return false
+	}
+	response, err := (&http.Client{Timeout: 1200 * time.Millisecond}).Do(request)
+	if err != nil {
+		return false
+	}
+	defer response.Body.Close()
+	return response.StatusCode == http.StatusOK
+}
+
+func (s *Service) runGatewayRPCProbe(ctx context.Context) bool {
+	if s.gatewayRPCProbe != nil {
+		return s.gatewayRPCProbe(ctx)
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	_, err := s.gatewayCall(probeCtx, "config.get", map[string]any{})
+	return err == nil
 }

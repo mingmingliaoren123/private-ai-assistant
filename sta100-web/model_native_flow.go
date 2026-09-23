@@ -27,6 +27,10 @@ func (a *businessAPI) testModelConfigurationNative(w http.ResponseWriter, r *htt
 		return
 	}
 	normalizeModelMutationRequest(&request)
+	if err := a.openClaw.service.RequireGatewayReady(r.Context()); err != nil {
+		writeOpenClawError(w, err)
+		return
+	}
 	response := map[string]any{
 		"ok": false, "gatewayOK": false, "configurationOK": false, "generationOK": false,
 		"testedAt": timeNowUTC(),
@@ -144,61 +148,65 @@ func (a *businessAPI) saveModelConfigurationNative(w http.ResponseWriter, r *htt
 	ctx, cancel := context.WithTimeout(r.Context(), modelOperationTimeout)
 	defer cancel()
 	pluginChanged := false
-	if request.Provider != "" && !deletingModel {
-		changed, err := a.openClaw.service.EnsureProviderPluginState(ctx, request.Provider)
-		if err != nil {
-			writeOpenClawError(w, err)
-			return
-		}
-		pluginChanged = changed
-		if changed {
-			if err := a.restartGatewayForProviderPlugin(ctx); err != nil {
-				writeOpenClawError(w, err)
-				return
+	endpointMode, providerBaseURL := request.EndpointMode, ""
+	var selectedModels []string
+	selectionDefault := ""
+	syncStatus := orchestrator.ModelSyncStatus{}
+	err := a.openClaw.service.WithOpenClawOperation(ctx, "model-config", request.Provider, func() error {
+		if request.Provider != "" && !deletingModel {
+			changed, err := a.openClaw.service.EnsureProviderPluginState(ctx, request.Provider)
+			if err != nil {
+				return err
+			}
+			pluginChanged = changed
+			if changed {
+				if err := a.restartGatewayForProviderPlugin(ctx); err != nil {
+					return err
+				}
 			}
 		}
-	}
-	effectiveAPIKey := request.APIKey
-	if effectiveAPIKey == "" && request.Provider != "" && !deletingModel {
-		effectiveAPIKey, _ = a.openClaw.service.LoadAPIKey(ctx, request.Provider)
-	}
-	endpointMode, providerBaseURL, endpointApply := request.EndpointMode, "", false
-	if !deletingModel {
-		var err error
-		endpointMode, providerBaseURL, endpointApply, err = resolveModelProviderEndpoint(request.Provider, request.EndpointMode, effectiveAPIKey)
-		if err != nil {
-			writeOpenClawError(w, err)
-			return
+		effectiveAPIKey := request.APIKey
+		if effectiveAPIKey == "" && request.Provider != "" && !deletingModel {
+			effectiveAPIKey, _ = a.openClaw.service.LoadAPIKey(ctx, request.Provider)
 		}
-	}
-	models := a.openClaw.service.ModelSnapshot()
-	explicitlyClearing := request.Model == "" && request.DefaultModel == "" && request.SelectedModels != nil && len(request.SelectedModels) == 0
-	selectionDefault := request.DefaultModel
-	if selectionDefault == "" && !explicitlyClearing {
-		selectionDefault = a.testedConfiguredDefaultModel(r.Context(), models)
-		if selectionDefault == "" && request.PreserveTestResult && a.modelPreviouslyTestedOK(r.Context(), request.Model) {
-			selectionDefault = request.Model
+		endpointApply := false
+		if !deletingModel {
+			var resolveErr error
+			endpointMode, providerBaseURL, endpointApply, resolveErr = resolveModelProviderEndpoint(request.Provider, request.EndpointMode, effectiveAPIKey)
+			if resolveErr != nil {
+				return resolveErr
+			}
 		}
-	}
-	selectedModels := normalizedSelectedModels(selectionDefault, append(request.SelectedModels, request.Model))
-	if len(selectedModels) == 0 {
-		selectionDefault = ""
-	}
-	mutation := orchestrator.ModelConfigMutation{
-		Provider:                 request.Provider,
-		APIKey:                   request.APIKey,
-		APIKeyProvided:           request.APIKey != "",
-		ClearProviderCredentials: request.ClearProviderCredentials,
-		BaseURL:                  providerBaseURL,
-		BaseURLProvided:          endpointApply,
-		DefaultModel:             selectionDefault,
-		SelectedModels:           selectedModels,
-		ConfigureWebSearch:       request.APIKey != "",
-	}
-	if err := a.openClaw.service.ApplyModelConfigMutation(ctx, mutation); err != nil {
+		models := a.openClaw.service.ModelSnapshot()
+		explicitlyClearing := request.Model == "" && request.DefaultModel == "" && request.SelectedModels != nil && len(request.SelectedModels) == 0
+		selectionDefault = request.DefaultModel
+		if selectionDefault == "" && !explicitlyClearing {
+			selectionDefault = a.testedConfiguredDefaultModel(r.Context(), models)
+			if selectionDefault == "" && request.PreserveTestResult && a.modelPreviouslyTestedOK(r.Context(), request.Model) {
+				selectionDefault = request.Model
+			}
+		}
+		selectedModels = normalizedSelectedModels(selectionDefault, append(request.SelectedModels, request.Model))
+		if len(selectedModels) == 0 {
+			selectionDefault = ""
+		}
+		mutation := orchestrator.ModelConfigMutation{
+			Provider: request.Provider, APIKey: request.APIKey, APIKeyProvided: request.APIKey != "",
+			ClearProviderCredentials: request.ClearProviderCredentials, BaseURL: providerBaseURL,
+			BaseURLProvided: endpointApply, DefaultModel: selectionDefault, SelectedModels: selectedModels,
+			ConfigureWebSearch: request.APIKey != "",
+		}
+		if err := a.openClaw.service.ApplyModelConfigMutation(ctx, mutation); err != nil {
+			return err
+		}
+		syncStatus = a.openClaw.service.BeginConfiguredModelSync("")
+		return nil
+	})
+	if err != nil {
 		writeOpenClawError(w, err)
 		return
 	}
+	explicitlyClearing := request.Model == "" && request.DefaultModel == "" && request.SelectedModels != nil && len(request.SelectedModels) == 0
 	if explicitlyClearing {
 		a.clearModelTestStates(r.Context())
 	} else if request.PreserveTestResult && a.modelPreviouslyTestedOK(r.Context(), request.Model) {
@@ -206,7 +214,6 @@ func (a *businessAPI) saveModelConfigurationNative(w http.ResponseWriter, r *htt
 	} else {
 		a.reconcileModelTestStates(r.Context(), selectedModels, request.Model)
 	}
-	syncStatus := a.openClaw.service.BeginConfiguredModelSync("")
 	a.store.audit(r.Context(), "update", "setting", "model", requestOperator(r), map[string]any{"model": request.Model, "provider": request.Provider, "apiKeyUpdated": request.APIKey != ""})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"saved": true, "apiKeySaved": request.APIKey != "", "modelSet": len(selectedModels) > 0,

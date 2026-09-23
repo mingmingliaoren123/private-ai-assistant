@@ -11,6 +11,17 @@
 <body>
   <div id="toastRegion" class="toast-region" aria-live="polite"></div>
 
+  <div class="gateway-block-backdrop" id="gatewayBlockBackdrop" hidden>
+    <section class="gateway-block-modal" id="gatewayBlockModal" role="dialog" aria-modal="true" aria-live="polite" aria-labelledby="gatewayBlockTitle">
+      <div class="gateway-block-icon" id="gatewayBlockIcon"><i data-lucide="loader-circle"></i></div>
+      <div class="gateway-block-copy">
+        <h2 id="gatewayBlockTitle">OpenClaw 正在启动</h2>
+        <p id="gatewayBlockMessage">请等待 Gateway 完成启动，完成后此提示会自动关闭。</p>
+      </div>
+      <div class="gateway-block-actions" id="gatewayBlockActions"></div>
+    </section>
+  </div>
+
   <button type="button" class="theme-toggle" id="themeToggle" hidden aria-label="Toggle color theme" title="切换色彩模式">
     <span class="theme-toggle-icon" id="themeToggleIcon" aria-hidden="true"></span>
     <span id="themeToggleLabel">Dark</span>

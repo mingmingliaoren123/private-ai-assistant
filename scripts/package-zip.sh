@@ -30,7 +30,7 @@ cd "$PARENT"
 # expansion by zip -r while still including the complete bundled dependency
 # tree.
 find "$NAME/bin" "$NAME/assets" "$NAME/apps" "$NAME/runtime" "$NAME/scripts" \
-  "$NAME/openclaw" "$NAME/offline-channel-plugins" "$NAME/preinstalled-channel-plugins" \
+  "$NAME/openclaw" "$NAME/preinstalled-channel-plugins" \
   -path "$NAME/openclaw/.git" -prune -o \
   -path "$NAME/openclaw/test" -prune -o \
   -path "$NAME/openclaw/qa" -prune -o \

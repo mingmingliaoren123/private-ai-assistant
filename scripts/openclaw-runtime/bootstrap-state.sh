@@ -100,13 +100,9 @@ fs.writeFileSync(p,JSON.stringify(c,null,2)+'\n');
 NODE
 chmod 600 "$CONFIG_PATH"
 
+rm -rf "$STATE_DIR/skills/sta100-mail"
 if [[ -n "${OPENCLAW_REPO:-}" ]]; then
   STA100_ROOT="$(cd "$(dirname "$OPENCLAW_REPO")" && pwd)"
-  if [[ -d "$STA100_ROOT/runtime/sta100-mail-skill" ]]; then
-    mkdir -p "$STATE_DIR/skills/sta100-mail"
-    cp -R "$STA100_ROOT/runtime/sta100-mail-skill/." "$STATE_DIR/skills/sta100-mail/"
-    chmod -R u+rwX "$STATE_DIR/skills/sta100-mail"
-  fi
   changed=0
   registry_fingerprint=""
   for plugin_id in feishu openclaw-weixin wecom-openclaw-plugin whatsapp; do

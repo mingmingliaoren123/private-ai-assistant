@@ -32,7 +32,6 @@ check_no_portable_link_placeholders() {
 }
 
 check_file "$RELEASE_DIR/bin/sta100-web"
-[[ -x "$RELEASE_DIR/bin/sta100-mail" ]] || { echo "missing artifact: $RELEASE_DIR/bin/sta100-mail" >&2; exit 1; }
 check_no_portable_link_placeholders "$RELEASE_DIR/openclaw/node_modules"
 check_no_portable_link_placeholders "$RELEASE_DIR/apps/claws-mail"
 for builtin_plugin in minimax deepseek telegram; do

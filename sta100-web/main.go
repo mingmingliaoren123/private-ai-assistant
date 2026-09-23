@@ -62,11 +62,8 @@ func main() {
 	}
 	defer store.Close()
 	business := newBusinessAPI(store, openClaw)
-	if err := business.migrateMailCredentialVault(); err != nil {
-		log.Printf("mail credential vault migration warning: %v", err)
-	}
-	if err := business.writeOpenClawMailContext(business.emailSettings(context.Background())); err != nil {
-		log.Printf("Claws Mail bridge context bootstrap warning: %v", err)
+	if err := business.writeOpenClawMailContext(); err != nil {
+		log.Printf("OpenClaw mail context bootstrap warning: %v", err)
 	}
 	files := http.FileServer(http.FS(ui))
 	staticFiles := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -92,7 +89,7 @@ func main() {
 	protectedAPI.HandleFunc("/api/v1/openclaw/channels/", openClaw.channelHandler)
 	protectedAPI.Handle("/api/v1/", business)
 	// Local appliance mode: API is available without a browser login session.
-	mux.Handle("/api/v1/", protectedAPI)
+	mux.Handle("/api/v1/", openClaw.operationGate(protectedAPI))
 	mux.Handle("/", staticFiles)
 
 	log.Printf("A100 Private AI Assistant web service listening on %s", *addr)
@@ -125,6 +122,48 @@ func (s *openClawService) operationStateHandler(w http.ResponseWriter, r *http.R
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	writeJSON(w, http.StatusOK, s.service.OperationState(ctx))
+}
+
+// operationGate blocks OpenClaw writes while its Gateway is starting or
+// restarting. Status and operation-state stay available so the browser can
+// keep polling and close its blocking prompt automatically after recovery.
+func (s *openClawService) operationGate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/"), "/")
+		if !s.isOpenClawOperationPath(path, r.Method) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if err := s.service.RequireGatewayReady(r.Context()); err != nil {
+			writeOpenClawError(w, err)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *openClawService) isOpenClawOperationPath(path, method string) bool {
+	path = strings.Trim(strings.TrimSpace(path), "/")
+	method = strings.ToUpper(strings.TrimSpace(method))
+	if strings.HasPrefix(path, "openclaw/") {
+		if path == "openclaw/status" || path == "openclaw/operation-state" || path == "openclaw/restart" {
+			return false
+		}
+		return method != http.MethodGet || path == "openclaw/dashboard"
+	}
+	if path == "settings/model" || strings.HasPrefix(path, "settings/model/") {
+		return method != http.MethodGet
+	}
+	// Chat and assistant requests ultimately call the configured OpenClaw
+	// model, so they share the same Gateway readiness gate.
+	if path == "assistant/query" || strings.HasPrefix(path, "assistant/query/") {
+		return method != http.MethodGet
+	}
+	// Mailbox mutations are mirrored into OpenClaw's native email config.
+	if path == "email" || strings.HasPrefix(path, "email/") {
+		return method != http.MethodGet
+	}
+	return false
 }
 
 func newOpenClawService() *openClawService {
@@ -917,6 +956,9 @@ func allowMutation(w http.ResponseWriter, r *http.Request, method string) bool {
 
 func writeOpenClawError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, orchestrator.ErrGatewayRestarting):
+		w.Header().Set("Retry-After", "3")
+		writeAPIError(w, http.StatusServiceUnavailable, "OPENCLAW_RESTARTING", "OpenClaw 正在重启，请等待重启完成后再操作")
 	case errors.Is(err, orchestrator.ErrGatewayStarting):
 		w.Header().Set("Retry-After", "3")
 		writeAPIError(w, http.StatusServiceUnavailable, "OPENCLAW_STARTING", "OpenClaw 正在启动，请等待启动完成后再操作")
@@ -932,7 +974,7 @@ func writeOpenClawError(w http.ResponseWriter, err error) {
 				"phase": busy.Operation.Phase, "startedAt": busy.Operation.StartedAt,
 			}
 		}
-		writeAPIErrorDetails(w, http.StatusConflict, "CHANNEL_OPERATION_BUSY", "已有通道操作正在处理，请等待完成后重试", operation)
+		writeAPIErrorDetails(w, http.StatusConflict, "CHANNEL_OPERATION_BUSY", "已有 OpenClaw 操作正在处理，请等待完成后重试", operation)
 	case errors.Is(err, context.DeadlineExceeded):
 		writeAPIError(w, http.StatusGatewayTimeout, "OPENCLAW_TIMEOUT", "OpenClaw 操作超时")
 	case errors.Is(err, orchestrator.ErrUnavailable):

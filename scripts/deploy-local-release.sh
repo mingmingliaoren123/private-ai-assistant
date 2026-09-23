@@ -57,27 +57,24 @@ channel_plugin_cache_key() {
 # release tree. Runtime state lives under data/ and is never copied here.
 prime_channel_plugin_cache() {
   local cache_root="$ROOT/.deps/openclaw/channel-plugins/linux-$GOARCH"
-  local entry channel_dir channel_spec expected_version actual_version key key_file
-  local source archive cache_dir cache_archive
+	local entry channel_dir channel_spec expected_version actual_version key key_file
+	local source cache_dir
   mkdir -p "$cache_root"
   for entry in "${CHANNEL_PLUGIN_SPECS[@]}"; do
     IFS='|' read -r channel_dir channel_spec <<<"$entry"
     key="$(channel_plugin_cache_key "$channel_spec")"
     key_file="$cache_root/$channel_dir.cache-key"
     cache_dir="$cache_root/$channel_dir"
-    cache_archive="$cache_root/$channel_dir.tgz"
-    if [[ -f "$key_file" && "$(<"$key_file")" == "$key" && -d "$cache_dir/node_modules" && -f "$cache_archive" ]]; then
-      continue
-    fi
-    source="$RELEASE_DIR/preinstalled-channel-plugins/$channel_dir"
-    archive="$RELEASE_DIR/offline-channel-plugins/$channel_dir.tgz"
-    [[ -f "$source/package.json" && -d "$source/node_modules" && -f "$archive" ]] || continue
+	if [[ -f "$key_file" && "$(<"$key_file")" == "$key" && -d "$cache_dir/node_modules" ]]; then
+		continue
+	fi
+	source="$RELEASE_DIR/preinstalled-channel-plugins/$channel_dir"
+	[[ -f "$source/package.json" && -d "$source/node_modules" ]] || continue
     expected_version="${channel_spec##*@}"
     actual_version="$(node -e 'const fs=require("fs"); console.log(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).version||"")' "$source/package.json")"
     [[ "$actual_version" == "$expected_version" ]] || continue
-    copy_tree_fast "$source" "$cache_dir"
-    cp -a "$archive" "$cache_archive"
-    printf '%s\n' "$key" > "$key_file"
+	copy_tree_fast "$source" "$cache_dir"
+	printf '%s\n' "$key" > "$key_file"
   done
 }
 
@@ -393,9 +390,9 @@ start_openclaw_gateway() {
 }
 
 wait_for_openclaw_gateway() {
-  local attempts="${1:-30}"
-  for _ in $(seq 1 "$attempts"); do
-    openclaw_gateway_started && return 0
+	local attempts="${1:-30}"
+	for _ in $(seq 1 "$attempts"); do
+		openclaw_gateway_ready && return 0
     sleep 1
   done
   return 1
@@ -858,7 +855,7 @@ sudo systemctl status sta100-openclaw-gateway.service
 
 - 本部署目录只使用包内 OpenClaw，不依赖系统 `openclaw` 命令。
 - 每次执行部署脚本默认都是全新部署，会清空发布目录中的旧模型、通道、邮箱、会话、缓存和日志配置；仅显式设置 `STA100_DEPLOY_CLEAN_STATE=0` 时才执行原地更新。
-- 邮箱使用方式：在 Claws Mail 配置账号。A100 Private AI Assistant 邮箱组件（内部命令 `sta100-mail`）从同一账号文件读取配置，并让 OpenClaw 直接通过 IMAP/SMTP 操作同一邮件服务器；发送、删除及批量移动前会要求确认。授权码不会写入聊天上下文或日志。
+- 邮箱使用方式：Claws Mail 仅作为桌面客户端。OpenClaw 使用原生邮箱功能；可读取 Claws Mail 的非敏感账号信息作为预填，须先向用户确认。授权码或密码仅在 OpenClaw 聊天流程中补充，且不会写入 A100 或聊天上下文。
 - 首次启动不会预置模型或 API Key，需要在设置中配置模型并测试通过。飞书、微信、企业微信通道插件已随包预装，默认停用，可在通道页面启用后完成绑定。
 - 启动只初始化 OpenClaw 原生状态并拉起 Gateway；不会创建或同步 A100 自建 Agent。
 - `install-autostart` 只安装并启用 `sta100-openclaw-gateway.service`；`sta100-web` 由桌面图标按需启动，避免后台占用端口和资源。
@@ -905,21 +902,12 @@ copy_runtime() {
   else
     echo "warning: logo.jpeg not found at $ROOT/logo.jpeg" >&2
   fi
-  require_file "$ROOT/runtime/sta100-mail.js"
-  require_file "$ROOT/runtime/sta100-mail-skill/SKILL.md"
-  local mail_deps_source="$ROOT/.deps/sta100-mail/node_modules"
-  if [[ ! -d "$mail_deps_source" ]]; then
-    "$ROOT/scripts/prepare-sta100-mail-deps.sh"
-  fi
-  [[ -d "$mail_deps_source" ]] || { echo "missing STA100 mail bridge dependencies: $mail_deps_source" >&2; exit 1; }
-  install -m 0755 "$ROOT/runtime/sta100-mail.js" "$RELEASE_DIR/bin/sta100-mail"
-  mkdir -p "$RELEASE_DIR/runtime/sta100-mail-deps"
-  install -m 0644 "$ROOT/runtime/sta100-mail-deps/package.json" "$RELEASE_DIR/runtime/sta100-mail-deps/package.json"
-  install -m 0644 "$ROOT/runtime/sta100-mail-deps/package-lock.json" "$RELEASE_DIR/runtime/sta100-mail-deps/package-lock.json"
-  copy_tree_fast "$mail_deps_source" "$RELEASE_DIR/runtime/sta100-mail-deps/node_modules"
+  # Mailbox operations use OpenClaw's native capability. Remove artifacts from
+  # reused release directories that were created by the retired mail bridge.
+  rm -f "$RELEASE_DIR/bin/sta100-mail"
+  rm -f "$RELEASE_DIR/scripts/diagnose-arm-mail-auth.js"
+  rm -rf "$RELEASE_DIR/runtime/sta100-mail-deps"
   rm -rf "$RELEASE_DIR/runtime/sta100-mail-skill"
-  mkdir -p "$RELEASE_DIR/runtime/sta100-mail-skill"
-  install -m 0644 "$ROOT/runtime/sta100-mail-skill/SKILL.md" "$RELEASE_DIR/runtime/sta100-mail-skill/SKILL.md"
   local package_source="$ROOT/.deps/openclaw/package-linux-$GOARCH"
   if [[ ! -d "$package_source" ]]; then
     "$ROOT/scripts/prepare-openclaw-deps.sh" "$GOARCH"
@@ -947,25 +935,22 @@ copy_runtime() {
   # Only the requested external channels are materialized in the release.
   # MiniMax, DeepSeek, and Telegram are compiled into OpenClaw 2026.6.8 under
   # dist/extensions. All other plugins remain available for on-demand install.
-  local channel_archive_dir="$RELEASE_DIR/offline-channel-plugins"
-  local preinstalled_channel_dir="$RELEASE_DIR/preinstalled-channel-plugins"
-  local channel_staging_dir="$channel_archive_dir/.staging"
-  rm -rf "$channel_archive_dir" "$preinstalled_channel_dir"
-  mkdir -p "$channel_staging_dir" "$preinstalled_channel_dir"
-  local channel_cache_root="$ROOT/.deps/openclaw/channel-plugins/linux-$GOARCH"
-  local channel_entry channel_dir channel_spec channel_stage channel_archives channel_cache_key channel_cache_key_file
-  local channel_cache_dir channel_cache_archive
+	local preinstalled_channel_dir="$RELEASE_DIR/preinstalled-channel-plugins"
+	local channel_staging_dir="$RELEASE_DIR/.channel-plugin-staging"
+	rm -rf "$RELEASE_DIR/offline-channel-plugins" "$preinstalled_channel_dir" "$channel_staging_dir"
+	mkdir -p "$channel_staging_dir" "$preinstalled_channel_dir"
+	local channel_cache_root="$ROOT/.deps/openclaw/channel-plugins/linux-$GOARCH"
+	local channel_entry channel_dir channel_spec channel_stage channel_archives channel_cache_key channel_cache_key_file
+	local channel_cache_dir
   mkdir -p "$channel_cache_root"
   for channel_entry in "${CHANNEL_PLUGIN_SPECS[@]}"; do
     IFS='|' read -r channel_dir channel_spec <<<"$channel_entry"
     channel_cache_key="$(channel_plugin_cache_key "$channel_spec")"
     channel_cache_key_file="$channel_cache_root/$channel_dir.cache-key"
     channel_cache_dir="$channel_cache_root/$channel_dir"
-    channel_cache_archive="$channel_cache_root/$channel_dir.tgz"
-    if [[ -f "$channel_cache_key_file" && "$(<"$channel_cache_key_file")" == "$channel_cache_key" && -d "$channel_cache_dir/node_modules" && -f "$channel_cache_archive" ]]; then
-      copy_tree_fast "$channel_cache_dir" "$preinstalled_channel_dir/$channel_dir"
-      cp -a "$channel_cache_archive" "$channel_archive_dir/$channel_dir.tgz"
-      echo "using cached channel plugin: $channel_dir"
+	if [[ -f "$channel_cache_key_file" && "$(<"$channel_cache_key_file")" == "$channel_cache_key" && -d "$channel_cache_dir/node_modules" ]]; then
+		copy_tree_fast "$channel_cache_dir" "$preinstalled_channel_dir/$channel_dir"
+		echo "using cached channel plugin: $channel_dir"
       continue
     fi
     channel_stage="$channel_staging_dir/$channel_dir"
@@ -978,8 +963,7 @@ copy_runtime() {
       echo "expected one archive for bundled channel $channel_dir, found ${#channel_archives[@]}" >&2
       exit 1
     fi
-    cp "${channel_archives[0]}" "$channel_archive_dir/$channel_dir.tgz"
-    tar -xzf "${channel_archives[0]}" -C "$preinstalled_channel_dir/$channel_dir" --strip-components=1
+	tar -xzf "${channel_archives[0]}" -C "$preinstalled_channel_dir/$channel_dir" --strip-components=1
     (
       cd "$preinstalled_channel_dir/$channel_dir"
       node -e 'const fs=require("fs"); const p="package.json"; const j=JSON.parse(fs.readFileSync(p,"utf8")); if (j.openclaw && Array.isArray(j.openclaw.runtimeExtensions) && j.openclaw.runtimeExtensions.length) j.openclaw.extensions=j.openclaw.runtimeExtensions; if (j.openclaw && j.openclaw.runtimeSetupEntry) j.openclaw.setupEntry=j.openclaw.runtimeSetupEntry; fs.writeFileSync(p, JSON.stringify(j,null,2)+"\n")'
@@ -992,13 +976,11 @@ copy_runtime() {
         | xargs -0 sha256sum \
       | sha256sum \
       | awk '{print $1}' > .sta100-package-fingerprint
-    )
-    copy_tree_fast "$preinstalled_channel_dir/$channel_dir" "$channel_cache_dir"
-    cp -a "$channel_archive_dir/$channel_dir.tgz" "$channel_cache_archive"
-    printf '%s\n' "$channel_cache_key" > "$channel_cache_key_file"
-  done
-  rm -rf "$channel_staging_dir"
-  printf '%s\n' feishu openclaw-weixin wecom-openclaw-plugin whatsapp > "$channel_archive_dir/channels.txt"
+	)
+	copy_tree_fast "$preinstalled_channel_dir/$channel_dir" "$channel_cache_dir"
+	printf '%s\n' "$channel_cache_key" > "$channel_cache_key_file"
+	done
+	rm -rf "$channel_staging_dir"
   rm -rf "$RELEASE_DIR/offline-provider-plugins"
   require_file "$RELEASE_DIR/openclaw/dist/extensions/minimax/openclaw.plugin.json"
   require_file "$RELEASE_DIR/openclaw/dist/extensions/deepseek/openclaw.plugin.json"
@@ -1008,9 +990,6 @@ copy_runtime() {
   # package can register its launcher without the source checkout.
   if [[ -f "$ROOT/scripts/install-desktop-entry.sh" ]]; then
     install -m 0755 "$ROOT/scripts/install-desktop-entry.sh" "$RELEASE_DIR/scripts/install-desktop-entry.sh"
-  fi
-  if [[ -f "$ROOT/scripts/diagnose-arm-mail-auth.js" ]]; then
-    install -m 0755 "$ROOT/scripts/diagnose-arm-mail-auth.js" "$RELEASE_DIR/scripts/diagnose-arm-mail-auth.js"
   fi
   chmod +x "$RELEASE_DIR/openclaw/scripts/bootstrap-state.sh" 2>/dev/null || true
   write_release_launcher

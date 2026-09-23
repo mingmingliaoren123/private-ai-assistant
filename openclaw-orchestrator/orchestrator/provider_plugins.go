@@ -90,11 +90,12 @@ func (s *Service) EnsureProviderPluginState(ctx context.Context, provider string
 	return changed, nil
 }
 
-// providerPluginInventory follows the native OpenClaw provider page and asks
-// the running Gateway first. The CLI fallback keeps first-boot and recovery
-// flows working when the Gateway is not available yet.
+// providerPluginInventory uses the CLI-backed cache for OpenClaw 2026.6.8.
+// That Gateway does not implement plugins.list; probing it first adds an
+// INVALID_REQUEST WebSocket round trip and then performs the same CLI scan,
+// which is particularly expensive on constrained ARM hosts.
 func (s *Service) providerPluginInventory(ctx context.Context) ([]pluginInventoryEntry, error) {
-	return s.gatewayFirstPluginInventory(ctx)
+	return s.pluginInventory(ctx)
 }
 
 // gatewayFirstPluginInventory serves both provider and channel status pages.

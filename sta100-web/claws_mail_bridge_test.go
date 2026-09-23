@@ -1,16 +1,82 @@
 package main
 
 import (
-	"bufio"
-	"context"
-	"net"
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
-	"time"
 )
 
-func TestParseClawsBridgeAccountsReadsClawsMailCredentials(t *testing.T) {
+func TestOpenClawWorkspaceDirUsesRuntimeWorkspacePrecedence(t *testing.T) {
+	t.Setenv("HOME", filepath.Join(t.TempDir(), "home"))
+	t.Setenv("OPENCLAW_HOME", filepath.Join(t.TempDir(), "openclaw-home"))
+	t.Setenv("OPENCLAW_PROFILE", "sta100")
+	t.Setenv("OPENCLAW_WORKSPACE_DIR", filepath.Join(t.TempDir(), "explicit-workspace"))
+	if got, want := openClawWorkspaceDir(), os.Getenv("OPENCLAW_WORKSPACE_DIR"); got != want {
+		t.Fatalf("openClawWorkspaceDir() = %q, want explicit workspace %q", got, want)
+	}
+
+	t.Setenv("OPENCLAW_WORKSPACE_DIR", "")
+	want := filepath.Join(os.Getenv("OPENCLAW_HOME"), ".openclaw", "workspace-sta100")
+	if got := openClawWorkspaceDir(); got != want {
+		t.Fatalf("openClawWorkspaceDir() = %q, want profile workspace %q", got, want)
+	}
+
+	t.Setenv("OPENCLAW_PROFILE", "default")
+	want = filepath.Join(os.Getenv("OPENCLAW_HOME"), ".openclaw", "workspace")
+	if got := openClawWorkspaceDir(); got != want {
+		t.Fatalf("openClawWorkspaceDir() = %q, want default workspace %q", got, want)
+	}
+}
+
+func TestWriteOpenClawMailContextIncludesDiscoveryInActiveWorkspace(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "data", "claws-mail")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "accountrc"), []byte(`[Account: 1]
+name=Primary
+address=person@example.com
+protocol=1
+receive_server=imap.example.com
+smtp_server=smtp.example.com
+user_id=person@example.com
+recvpass=do-not-write-this
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	openclawHome := filepath.Join(t.TempDir(), "openclaw-home")
+	t.Setenv("OPENCLAW_HOME", openclawHome)
+	t.Setenv("OPENCLAW_PROFILE", "sta100")
+	t.Setenv("OPENCLAW_WORKSPACE_DIR", "")
+	api := &businessAPI{mailApp: &clawsMailManager{rootDir: root}}
+	if err := api.writeOpenClawMailContext(); err != nil {
+		t.Fatal(err)
+	}
+
+	workspace := filepath.Join(openclawHome, ".openclaw", "workspace-sta100")
+	for _, name := range []string{"MAILBOX.md", "AGENTS.md"} {
+		data, err := os.ReadFile(filepath.Join(workspace, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		text := string(data)
+		for _, want := range []string{"person@example.com", "imap.example.com:993", "## Discovered Claws Mail accounts"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s does not contain %q:\n%s", name, want, text)
+			}
+		}
+		if strings.Contains(text, "do-not-write-this") {
+			t.Errorf("%s exposed a Claws Mail credential", name)
+		}
+	}
+}
+
+func TestParseClawsMailAccountsReadsOnlyNonSensitiveDetails(t *testing.T) {
 	config := []byte(`[Account: 1]
 name=Primary
 address=person@example.com
@@ -24,10 +90,10 @@ ssl_smtp=1
 imap_port=143
 smtp_port=465
 imap_directory=Inbox
-recvpass=imap-code
-smtppass=smtp-code
+	recvpass=imap-code
+	smtppass=smtp-code
 `)
-	accounts := parseClawsBridgeAccounts(config, clawsMailSupplements{})
+	accounts := parseClawsMailAccounts(config)
 	if len(accounts) != 1 {
 		t.Fatalf("got %d accounts, want 1", len(accounts))
 	}
@@ -39,11 +105,18 @@ smtppass=smtp-code
 		t.Fatalf("unexpected TLS configuration: %#v", account)
 	}
 	if !account.IMAPReady || !account.SMTPReady || !account.Ready {
-		t.Fatalf("Claws Mail credential state was not read: %#v", account)
+		t.Fatalf("non-sensitive server details were not read: %#v", account)
+	}
+	raw, err := json.Marshal(account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("imap-code")) || bytes.Contains(raw, []byte("smtp-code")) {
+		t.Fatalf("account discovery exposed credentials: %s", raw)
 	}
 }
 
-func TestParseClawsBridgeAccountsKeepsEachMailboxIndependent(t *testing.T) {
+func TestParseClawsMailAccountsKeepsEachMailboxIndependent(t *testing.T) {
 	config := []byte(`[Account: 1]
 name=Ready account
 address=ready@example.com
@@ -57,23 +130,22 @@ recvpass=stored-by-claws
 name=Incomplete account
 address=incomplete@example.com
 protocol=1
-receive_server=imap.example.com
 smtp_server=smtp.example.com
 user_id=incomplete@example.com
 `)
-	accounts := parseClawsBridgeAccounts(config, clawsMailSupplements{})
+	accounts := parseClawsMailAccounts(config)
 	if len(accounts) != 2 {
 		t.Fatalf("got %d accounts, want 2", len(accounts))
 	}
 	if accounts[0].ID != "claws-1" || !accounts[0].IMAPReady {
-		t.Fatalf("ready account was not read from Claws Mail: %#v", accounts[0])
+		t.Fatalf("configured account was not read from Claws Mail: %#v", accounts[0])
 	}
 	if accounts[1].ID != "claws-2" || accounts[1].IMAPReady || accounts[1].Ready {
 		t.Fatalf("incomplete account should remain unavailable: %#v", accounts[1])
 	}
 }
 
-func TestParseClawsBridgeAccountsUsesPOP3Settings(t *testing.T) {
+func TestParseClawsMailAccountsUsesPOP3Settings(t *testing.T) {
 	config := []byte(`[Account: 1]
 address=person@example.com
 protocol=0
@@ -85,94 +157,13 @@ pop_port=110
 ssl_smtp=1
 smtp_port=465
 `)
-	accounts := parseClawsBridgeAccounts(config, clawsMailSupplements{})
+	accounts := parseClawsMailAccounts(config)
 	if len(accounts) != 1 {
 		t.Fatalf("got %d accounts, want 1", len(accounts))
 	}
 	account := accounts[0]
 	if account.Protocol != "pop3" || account.IMAPPort != 110 || account.IMAPTLS || !account.IMAPStart {
 		t.Fatalf("POP3 settings were parsed as %#v", account)
-	}
-}
-
-func TestProbePOP3LoginAuthenticatesWithoutMutatingMailbox(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	serverDone := make(chan error, 1)
-	go func() {
-		conn, err := listener.Accept()
-		if err != nil {
-			serverDone <- err
-			return
-		}
-		defer conn.Close()
-		reader := bufio.NewReader(conn)
-		if _, err := conn.Write([]byte("+OK local POP3 ready\r\n")); err != nil {
-			serverDone <- err
-			return
-		}
-		for _, want := range []string{"USER person@example.com", "PASS app-password", "STAT", "QUIT"} {
-			line, err := reader.ReadString('\n')
-			if err != nil {
-				serverDone <- err
-				return
-			}
-			if line != want+"\r\n" {
-				serverDone <- &pop3TestError{got: line, want: want + "\\r\\n"}
-				return
-			}
-			if _, err := conn.Write([]byte("+OK\r\n")); err != nil {
-				serverDone <- err
-				return
-			}
-		}
-		serverDone <- nil
-	}()
-	port := listener.Addr().(*net.TCPAddr).Port
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if err := probePOP3LoginWithStartTLS(ctx, "127.0.0.1", port, false, false, "person@example.com", "app-password"); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-serverDone; err != nil {
-		t.Fatal(err)
-	}
-}
-
-type pop3TestError struct{ got, want string }
-
-func (e *pop3TestError) Error() string { return "POP3 command = " + e.got + ", want " + e.want }
-
-func TestParseClawsBridgeAccountsUsesChatSupplementOnlyForMissingFields(t *testing.T) {
-	config := []byte(`[Account: 1]
-address=person@example.com
-protocol=1
-receive_server=imap.example.com
-smtp_server=smtp.example.com
-user_id=person@example.com
-`)
-	accounts := parseClawsBridgeAccounts(config, clawsMailSupplements{Accounts: map[string]clawsMailAccountSupplement{
-		"claws-1": {IMAPPassword: "test-imap-password", SMTPPassword: "test-smtp-password"},
-	}})
-	if len(accounts) != 1 || !accounts[0].Ready {
-		t.Fatalf("chat supplement did not complete the Claws Mail account: %#v", accounts)
-	}
-}
-
-func TestReadClawsMailSupplementsIgnoresUnstampedLegacyContent(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "openclaw-chat-supplements.json")
-	if err := os.WriteFile(path, []byte(`{"version":1,"accounts":{"claws-1":{"imapPassword":"legacy-secret"}}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	supplements, err := readClawsMailSupplements(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(supplements.Accounts) != 0 {
-		t.Fatalf("unstamped content must be ignored: %#v", supplements)
 	}
 }
 

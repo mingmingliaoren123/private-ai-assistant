@@ -584,11 +584,7 @@ func (s *Service) InstallChannel(ctx context.Context, channel, packageSpec strin
 	}
 	installSpec := spec
 	if channel == "feishu" {
-		if archive, archiveErr := s.channelPluginArchive("feishu"); archiveErr == nil {
-			installSpec = archive
-		} else {
-			installSpec = "npm:" + spec
-		}
+		installSpec = "npm:" + spec
 	}
 	if _, err := s.run(ctx, nil, "plugins", "install", "--accept-capabilities", installSpec, "--force"); err != nil {
 		return nil, fmt.Errorf("安装 OpenClaw 通道插件失败: %w", err)
@@ -676,19 +672,6 @@ func (s *Service) refreshGatewayPluginMetadata(ctx context.Context) {
 	refreshCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	_, _ = s.gatewayCall(refreshCtx, "plugins.refresh", map[string]any{})
-}
-
-func (s *Service) channelPluginArchive(pluginID string) (string, error) {
-	if s.stateDirPath == "" {
-		return "", ErrUnavailable
-	}
-	releaseRoot := filepath.Clean(filepath.Join(s.stateDirPath, "..", ".."))
-	archive := filepath.Join(releaseRoot, "offline-channel-plugins", pluginID+".tgz")
-	info, err := os.Stat(archive)
-	if err != nil || info.IsDir() {
-		return "", fmt.Errorf("缺少通道 %s 的离线 OpenClaw 插件包", pluginID)
-	}
-	return archive, nil
 }
 
 // clearUninstalledChannelState removes state owned by an uninstallable

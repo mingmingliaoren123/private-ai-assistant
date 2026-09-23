@@ -423,7 +423,11 @@ func probeCohereModel(ctx context.Context, request modelProbeRequest, baseURL st
 }
 
 func postModelProbe(ctx context.Context, baseURL, path string, data []byte, headers map[string]string) error {
-	client := &http.Client{Timeout: 10 * time.Second}
+	// ARM devices can spend several seconds in DNS/TLS setup after another
+	// model has just been saved. Keep provider failures bounded, but allow one
+	// retry for transport/5xx/transient rate-limit responses.
+	const probeTimeout = 30 * time.Second
+	client := &http.Client{Timeout: probeTimeout}
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if baseURL == "" {
 		return fmt.Errorf("probe endpoint is empty")
@@ -431,24 +435,42 @@ func postModelProbe(ctx context.Context, baseURL, path string, data []byte, head
 	if strings.HasSuffix(baseURL, "/chat/completions") || strings.HasSuffix(baseURL, "/v1/messages") || strings.HasSuffix(baseURL, "/v2/chat") {
 		path = ""
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+path, bytes.NewReader(data))
-	if err != nil {
-		return err
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(350 * time.Millisecond):
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+path, bytes.NewReader(data))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		for key, value := range headers {
+			req.Header.Set(key, value)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+			if ctx.Err() != nil || attempt == 1 {
+				return err
+			}
+			continue
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+		if resp.StatusCode < http.StatusBadRequest {
+			return nil
+		}
+		lastErr = fmt.Errorf("provider probe failed via %s: %s: %s", baseURL, resp.Status, strings.TrimSpace(string(body)))
+		if resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusTooManyRequests {
+			return lastErr
+		}
 	}
-	req.Header.Set("Content-Type", "application/json")
-	for key, value := range headers {
-		req.Header.Set(key, value)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	if resp.StatusCode < http.StatusBadRequest {
-		return nil
-	}
-	return fmt.Errorf("provider probe failed via %s: %s: %s", baseURL, resp.Status, strings.TrimSpace(string(body)))
+	return lastErr
 }
 
 func (a *businessAPI) systemRouter(w http.ResponseWriter, r *http.Request, parts []string) {

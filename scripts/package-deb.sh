@@ -69,17 +69,14 @@ cp -a "$RELEASE/bin" "$STAGE/opt/$PKG_NAME/"
 cp -a "$RELEASE/assets" "$STAGE/opt/$PKG_NAME/"
 cp -a "$RELEASE/runtime" "$STAGE/opt/$PKG_NAME/"
 cp -a "$RELEASE/scripts" "$STAGE/opt/$PKG_NAME/"
-# Selected channels are complete offline profile extensions. Keep their
-# dependency trees outside OpenClaw's compiled bundled-extension directory;
-# bootstrap-state.sh installs them into data/openclaw-state/extensions before
-# every cold Gateway start.
+# Selected channels are complete offline profile extensions. Their dependency
+# trees are kept once in the release; bootstrap-state.sh copies them into the
+# writable OpenClaw state directory on first boot.
 require_path "$RELEASE/preinstalled-channel-plugins/openclaw-weixin/node_modules"
 require_path "$RELEASE/preinstalled-channel-plugins/wecom-openclaw-plugin/node_modules"
 require_path "$RELEASE/preinstalled-channel-plugins/feishu/node_modules"
 require_path "$RELEASE/preinstalled-channel-plugins/whatsapp/node_modules"
 cp -al "$RELEASE/preinstalled-channel-plugins" "$STAGE/opt/$PKG_NAME/"
-require_path "$RELEASE/offline-channel-plugins/channels.txt"
-cp -al "$RELEASE/offline-channel-plugins" "$STAGE/opt/$PKG_NAME/"
 install -m 0755 "$ROOT/scripts/launch-a100.sh" "$STAGE/opt/$PKG_NAME/scripts/launch-a100.sh"
 cp -a "$RELEASE/apps" "$STAGE/opt/$PKG_NAME/"
 install -m 0755 "$RELEASE/scripts/sta100.sh" "$STAGE/opt/$PKG_NAME/scripts/sta100.sh"

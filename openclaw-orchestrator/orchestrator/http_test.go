@@ -73,11 +73,11 @@ func TestChannelEnabledEndpointUpdatesChannelWithoutCLI(t *testing.T) {
 	}
 	service := New(Config{ConfigPath: configPath, StateDir: dir})
 	service.systemctlProbe = func(context.Context) ([]byte, error) { return []byte("LoadState=not-found\n"), nil }
-	startupCalls := 0
-	service.startupProbe = func(context.Context) bool {
-		startupCalls++
-		return startupCalls == 1
-	}
+	// Keep this endpoint test on the atomic file-mutation path. Gateway
+	// readiness itself is injected separately for the operation gate.
+	service.startupProbe = func(context.Context) bool { return false }
+	service.readyProbe = func(context.Context) bool { return true }
+	service.gatewayRPCProbe = func(context.Context) bool { return true }
 	handler := NewHTTPHandler(service, HTTPOptions{})
 	request := httptest.NewRequest(http.MethodPost, "/v1/channels/feishu/enabled", bytes.NewBufferString(`{"enabled":true}`))
 	request.Header.Set("Content-Type", "application/json")

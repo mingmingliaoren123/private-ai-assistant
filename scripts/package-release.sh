@@ -46,7 +46,6 @@ tar -C "$RELEASE_PARENT" \
   "$RELEASE_NAME/assets" \
   "$RELEASE_NAME/apps" \
   "$RELEASE_NAME/runtime" \
-  "$RELEASE_NAME/offline-channel-plugins" \
   "$RELEASE_NAME/preinstalled-channel-plugins" \
   "$RELEASE_NAME/openclaw" \
   "$RELEASE_NAME/scripts" \

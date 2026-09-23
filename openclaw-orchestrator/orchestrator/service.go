@@ -90,6 +90,8 @@ type Service struct {
 	readinessInFlight chan struct{}
 	systemctlProbe    func(context.Context) ([]byte, error)
 	startupProbe      func(context.Context) bool
+	readyProbe        func(context.Context) bool
+	gatewayRPCProbe   func(context.Context) bool
 	operationMu       sync.Mutex
 	currentOperation  *OpenClawOperation
 	restartDone       chan struct{}
@@ -889,7 +891,13 @@ func (s *Service) BeginConfiguredModelSync(testedModel string) ModelSyncStatus {
 	}
 
 	go func() {
-		_, err := s.activateConfiguredModelsForChange(ctx, false, required, 45*time.Second)
+		// The configuration is already persisted. Keep the live convergence work
+		// exclusive so a slow ARM model reload cannot overlap a channel install,
+		// QR finalization, or another configuration change.
+		err := s.runDeferredOpenClawOperation(ctx, "model-sync", "", func() error {
+			_, err := s.activateConfiguredModelsForChange(ctx, false, required, 45*time.Second)
+			return err
+		})
 		s.finishModelSync(sequence, err)
 		cancel()
 	}()

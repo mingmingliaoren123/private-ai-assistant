@@ -11,14 +11,15 @@ import (
 	"time"
 )
 
-func newReadinessTestService(systemctl string, startup bool) *Service {
+func newReadinessTestService(systemctl string, ready bool) *Service {
 	service := New(Config{})
 	service.systemctlProbe = func(context.Context) ([]byte, error) { return []byte(systemctl), nil }
-	service.startupProbe = func(context.Context) bool { return startup }
+	service.readyProbe = func(context.Context) bool { return ready }
+	service.gatewayRPCProbe = func(context.Context) bool { return ready }
 	return service
 }
 
-func TestGatewayReadinessUsesSystemdAndStartupProbe(t *testing.T) {
+func TestGatewayReadinessUsesSystemdReadyAndRPCProbes(t *testing.T) {
 	service := newReadinessTestService("LoadState=loaded\nActiveState=active\nSubState=running\nMainPID=42\nExecMainStatus=0\n", true)
 	state := service.GatewayReadiness(t.Context(), true)
 	if !state.Ready || state.State != "ready" || state.MainPID != 42 {
@@ -37,14 +38,23 @@ func TestGatewayReadinessReportsStartingAndFailed(t *testing.T) {
 	}
 }
 
-func TestGatewayReadinessRequiresStartupzAndFallsBackWithoutUnit(t *testing.T) {
+func TestGatewayReadinessRequiresReadyzAndRPCAndFallsBackWithoutUnit(t *testing.T) {
 	active := newReadinessTestService("LoadState=loaded\nActiveState=active\nSubState=running\n", false).GatewayReadiness(t.Context(), true)
 	if active.Ready || active.State != "starting" {
-		t.Fatalf("active service without startupz must still be starting: %+v", active)
+		t.Fatalf("active service without ready/RPC must still be starting: %+v", active)
 	}
 	fallback := newReadinessTestService("LoadState=not-found\nActiveState=inactive\n", true).GatewayReadiness(t.Context(), true)
 	if !fallback.Ready || fallback.State != "ready" {
-		t.Fatalf("portable startupz fallback was not used: %+v", fallback)
+		t.Fatalf("portable ready/RPC fallback was not used: %+v", fallback)
+	}
+}
+
+func TestGatewayReadinessRequiresRPCAfterReadyz(t *testing.T) {
+	service := newReadinessTestService("LoadState=loaded\nActiveState=active\nSubState=running\n", true)
+	service.gatewayRPCProbe = func(context.Context) bool { return false }
+	state := service.GatewayReadiness(t.Context(), true)
+	if state.Ready || state.State != "starting" {
+		t.Fatalf("readyz without RPC must remain starting: %+v", state)
 	}
 }
 
@@ -61,6 +71,8 @@ func TestGatewayReadinessCombinesConcurrentProbesAndCaches(t *testing.T) {
 		return []byte("LoadState=not-found\n"), nil
 	}
 	service.startupProbe = func(context.Context) bool { return true }
+	service.readyProbe = func(context.Context) bool { return true }
+	service.gatewayRPCProbe = func(context.Context) bool { return true }
 
 	var wait sync.WaitGroup
 	for index := 0; index < 12; index++ {
@@ -138,6 +150,56 @@ func TestChannelOperationsRejectCompetingRequestsWithoutQueueing(t *testing.T) {
 	close(release)
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestModelOperationBlocksChannelMutationWithoutQueueing(t *testing.T) {
+	service := newReadinessTestService("LoadState=not-found\n", true)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- service.WithOpenClawOperation(t.Context(), "model-config", "", func() error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	<-entered
+	started := time.Now()
+	err := service.WithChannelOperation(t.Context(), "set-enabled", "telegram", func() error { return nil })
+	if !errors.Is(err, ErrChannelOperationBusy) {
+		t.Fatalf("channel mutation during model operation = %v, want busy", err)
+	}
+	if time.Since(started) > 200*time.Millisecond {
+		t.Fatalf("channel mutation queued for %s", time.Since(started))
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeferredModelOperationWaitsForActiveMutation(t *testing.T) {
+	service := newReadinessTestService("LoadState=not-found\n", true)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	go func() {
+		_ = service.WithChannelOperation(t.Context(), "install", "feishu", func() error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	<-entered
+	completed := make(chan error, 1)
+	go func() {
+		completed <- service.runDeferredOpenClawOperation(t.Context(), "model-sync", "", func() error { return nil })
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	if err := <-completed; err != nil {
+		t.Fatalf("deferred model sync failed instead of waiting: %v", err)
 	}
 }
 

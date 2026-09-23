@@ -1,76 +1,30 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/base64"
-	"errors"
 	"fmt"
-	"io"
 	"mime"
 	"net"
 	"net/http"
 	"net/smtp"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 )
 
 type EmailSettings struct {
-	Profiles           []EmailProfile `json:"profiles,omitempty"`
-	Host               string         `json:"host"`
-	Port               int            `json:"port"`
-	Security           string         `json:"security"`
-	Username           string         `json:"username"`
-	Password           string         `json:"password,omitempty"`
-	FromName           string         `json:"fromName"`
-	FromEmail          string         `json:"fromEmail"`
-	Purpose            string         `json:"purpose,omitempty"`
-	IMAPHost           string         `json:"imapHost,omitempty"`
-	IMAPPort           int            `json:"imapPort,omitempty"`
-	IMAPSecure         bool           `json:"imapSecure,omitempty"`
-	IMAPUsername       string         `json:"imapUsername,omitempty"`
-	IMAPPassword       string         `json:"imapPassword,omitempty"`
-	IMAPMailbox        string         `json:"imapMailbox,omitempty"`
-	IMAPAllowedSenders []string       `json:"imapAllowedSenders,omitempty"`
-	IMAPAgentID        string         `json:"imapAgentId,omitempty"`
-	IMAPConfigured     bool           `json:"imapConfigured,omitempty"`
-}
-
-// EmailProfile maps one UI mailbox profile to one native OpenClaw IMAP
-// account. OpenClaw's IMAP plugin is provider-neutral, so provider is used
-// only for a safe, editable preset in the A100 interface.
-type EmailProfile struct {
-	ID             string   `json:"id"`
-	Provider       string   `json:"provider"`
-	Label          string   `json:"label"`
-	Host           string   `json:"host"`
-	Port           int      `json:"port"`
-	Secure         bool     `json:"secure"`
-	Username       string   `json:"username"`
-	Password       string   `json:"password,omitempty"`
-	Mailbox        string   `json:"mailbox"`
-	AllowedSenders []string `json:"allowedSenders"`
-	AgentID        string   `json:"agentId"`
-	Configured     bool     `json:"configured"`
-}
-
-type emailProviderPreset struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Host         string `json:"host"`
-	Port         int    `json:"port"`
-	Secure       bool   `json:"secure"`
-	AuthHint     string `json:"authHint"`
-	SMTPHost     string `json:"smtpHost"`
-	SMTPPort     int    `json:"smtpPort"`
-	SMTPSecurity string `json:"smtpSecurity"`
+	Host      string `json:"host"`
+	Port      int    `json:"port"`
+	Security  string `json:"security"`
+	Username  string `json:"username"`
+	Password  string `json:"password,omitempty"`
+	FromName  string `json:"fromName"`
+	FromEmail string `json:"fromEmail"`
+	Purpose   string `json:"purpose,omitempty"`
 }
 
 type EmailSendRequest struct {
@@ -82,40 +36,18 @@ type EmailSendRequest struct {
 
 var emailAddressPattern = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
 
-func emailProviderPresets() []emailProviderPreset {
-	return []emailProviderPreset{
-		{ID: "gmail", Name: "Gmail", Host: "imap.gmail.com", Port: 993, Secure: true, AuthHint: "Google App Password", SMTPHost: "smtp.gmail.com", SMTPPort: 587, SMTPSecurity: "starttls"},
-		{ID: "microsoft365", Name: "Microsoft 365", Host: "outlook.office365.com", Port: 993, Secure: true, AuthHint: "App password or tenant-approved IMAP password", SMTPHost: "smtp.office365.com", SMTPPort: 587, SMTPSecurity: "starttls"},
-		{ID: "outlook", Name: "Outlook.com", Host: "imap-mail.outlook.com", Port: 993, Secure: true, AuthHint: "Microsoft app password when required", SMTPHost: "smtp-mail.outlook.com", SMTPPort: 587, SMTPSecurity: "starttls"},
-		{ID: "icloud", Name: "iCloud Mail", Host: "imap.mail.me.com", Port: 993, Secure: true, AuthHint: "Apple app-specific password", SMTPHost: "smtp.mail.me.com", SMTPPort: 587, SMTPSecurity: "starttls"},
-		{ID: "yahoo", Name: "Yahoo Mail", Host: "imap.mail.yahoo.com", Port: 993, Secure: true, AuthHint: "Yahoo app password", SMTPHost: "smtp.mail.yahoo.com", SMTPPort: 587, SMTPSecurity: "starttls"},
-		{ID: "qq", Name: "QQ Mail", Host: "imap.qq.com", Port: 993, Secure: true, AuthHint: "QQ Mail authorization code", SMTPHost: "smtp.qq.com", SMTPPort: 465, SMTPSecurity: "tls"},
-		{ID: "163", Name: "NetEase 163 Mail", Host: "imap.163.com", Port: 993, Secure: true, AuthHint: "163 Mail authorization code", SMTPHost: "smtp.163.com", SMTPPort: 465, SMTPSecurity: "tls"},
-		{ID: "126", Name: "NetEase 126 Mail", Host: "imap.126.com", Port: 993, Secure: true, AuthHint: "126 Mail authorization code", SMTPHost: "smtp.126.com", SMTPPort: 465, SMTPSecurity: "tls"},
-		{ID: "custom", Name: "Custom IMAP", Port: 993, Secure: true, AuthHint: "Provider app password or authorization code"},
-	}
-}
-
 func defaultEmailSettings() EmailSettings {
-	return EmailSettings{Host: "", Port: 587, Security: "starttls", FromName: "A100 Private AI Assistant", Purpose: "primary-sender", IMAPPort: 993, IMAPSecure: true, IMAPMailbox: "INBOX", IMAPAgentID: "main"}
+	return EmailSettings{Host: "", Port: 587, Security: "starttls", FromName: "A100 Private AI Assistant", Purpose: "primary-sender"}
 }
 
 func (a *businessAPI) emailSettings(ctx context.Context) EmailSettings {
 	settings := defaultEmailSettings()
 	_ = a.store.getSetting(ctx, "email", &settings)
-	if len(settings.Profiles) == 0 && (settings.IMAPConfigured || (settings.IMAPHost != "" && settings.IMAPUsername != "")) {
-		settings.Profiles = []EmailProfile{{ID: "primary", Provider: "custom", Label: "Primary mailbox", Host: settings.IMAPHost, Port: settings.IMAPPort, Secure: settings.IMAPSecure, Username: settings.IMAPUsername, Password: settings.IMAPPassword, Mailbox: settings.IMAPMailbox, AllowedSenders: settings.IMAPAllowedSenders, AgentID: settings.IMAPAgentID, Configured: settings.IMAPConfigured}}
-	}
 	return settings
 }
 
 func publicEmailSettings(settings EmailSettings) map[string]any {
-	profiles := make([]EmailProfile, 0, len(settings.Profiles))
-	for _, profile := range settings.Profiles {
-		profile.Password = ""
-		profiles = append(profiles, profile)
-	}
-	return map[string]any{"host": settings.Host, "port": settings.Port, "security": settings.Security, "username": settings.Username, "fromName": settings.FromName, "fromEmail": settings.FromEmail, "purpose": settings.Purpose, "profiles": profiles, "providers": emailProviderPresets(), "imapConfigured": len(profiles) > 0, "configured": settings.Host != "" && settings.FromEmail != "" && settings.Password != ""}
+	return map[string]any{"host": settings.Host, "port": settings.Port, "security": settings.Security, "username": settings.Username, "fromName": settings.FromName, "fromEmail": settings.FromEmail, "purpose": settings.Purpose, "configured": settings.Host != "" && settings.FromEmail != "" && settings.Password != ""}
 }
 
 func (a *businessAPI) emailRouter(w http.ResponseWriter, r *http.Request, parts []string) {
@@ -146,18 +78,6 @@ func (a *businessAPI) emailRouter(w http.ResponseWriter, r *http.Request, parts 
 		if settings.Password == "" {
 			settings.Password = old.Password
 		}
-		if settings.IMAPPassword == "" {
-			settings.IMAPPassword = old.IMAPPassword
-		}
-		if settings.IMAPPort == 0 {
-			settings.IMAPPort = 993
-		}
-		if settings.IMAPMailbox == "" {
-			settings.IMAPMailbox = "INBOX"
-		}
-		if settings.IMAPAgentID == "" {
-			settings.IMAPAgentID = "main"
-		}
 		smtpRequested := settings.Host != "" || settings.FromEmail != "" || settings.Username != "" || settings.Password != "" || old.Host != "" || old.FromEmail != ""
 		if smtpRequested {
 			if settings.Host == "" || settings.FromEmail == "" {
@@ -169,64 +89,22 @@ func (a *businessAPI) emailRouter(w http.ResponseWriter, r *http.Request, parts 
 				return
 			}
 		}
-		imapRequested := settings.IMAPHost != "" || settings.IMAPUsername != "" || settings.IMAPPassword != "" || old.IMAPConfigured
-		if imapRequested {
-			if settings.IMAPHost == "" {
-				writeAPIError(w, 400, "IMAP_SETTINGS_INVALID", "IMAP 主机不能为空")
-				return
-			}
-			if settings.IMAPUsername == "" {
-				writeAPIError(w, 400, "IMAP_SETTINGS_INVALID", "IMAP 账号不能为空")
-				return
-			}
-			if settings.IMAPPassword == "" && !old.IMAPConfigured {
-				writeAPIError(w, 400, "IMAP_SETTINGS_INVALID", "首次保存 IMAP 需要填写授权码 / 应用专用密码")
-				return
-			}
-			if len(settings.IMAPAllowedSenders) == 0 {
-				writeAPIError(w, 400, "IMAP_SENDERS_REQUIRED", "请至少填写一个允许的发件人或域名")
-				return
-			}
-			passwordRef := map[string]any{"source": "store", "provider": "default", "id": "A100_IMAP_PRIMARY_PASSWORD"}
-			if settings.IMAPPassword != "" {
-				if err := a.openClaw.service.StoreSecret(r.Context(), "A100_IMAP_PRIMARY_PASSWORD", settings.IMAPPassword); err != nil {
-					writeOpenClawError(w, err)
-					return
-				}
-			}
-			account := map[string]any{"host": settings.IMAPHost, "port": settings.IMAPPort, "secure": settings.IMAPSecure, "user": settings.IMAPUsername, "password": passwordRef, "mailbox": settings.IMAPMailbox, "allowedSenders": settings.IMAPAllowedSenders, "agentId": settings.IMAPAgentID, "deliver": false, "includeBody": true, "watch": map[string]any{"mode": "auto", "pollSeconds": 60}}
-			if err := a.openClaw.service.ConfigureIMAPAccount(r.Context(), "primary", account); err != nil {
-				writeOpenClawError(w, err)
-				return
-			}
-			settings.IMAPConfigured = true
-			// Preserve the existing profile for backward compatibility. New
-			// OpenClaw mailbox operations use the Claws Mail bridge instead.
-		}
-		if !smtpRequested && !imapRequested {
-			writeAPIError(w, 400, "EMAIL_SETTINGS_INVALID", "请至少配置 SMTP 发件或 OpenClaw IMAP 入站")
+		if !smtpRequested {
+			writeAPIError(w, 400, "EMAIL_SETTINGS_INVALID", "请至少配置 SMTP 发件")
 			return
 		}
 		if err := a.store.putSetting(r.Context(), "email", settings); err != nil {
 			writeBusinessError(w, err)
 			return
 		}
-		if err := a.writeOpenClawMailContext(settings); err != nil {
-			fmt.Fprintf(os.Stderr, "Claws Mail bridge context write failed: %v\n", err)
+		if err := a.writeOpenClawMailContext(); err != nil {
+			fmt.Fprintf(os.Stderr, "OpenClaw mail context write failed: %v\n", err)
 		}
 		writeJSON(w, 200, map[string]any{"settings": publicEmailSettings(settings), "message": "邮件设置已保存"})
 		return
 	}
-	if len(parts) > 0 && parts[0] == "profiles" {
-		a.emailProfileRouter(w, r, parts[1:])
-		return
-	}
 	if len(parts) > 0 && parts[0] == "claws-accounts" {
 		a.clawsAccountsRouter(w, r, parts[1:])
-		return
-	}
-	if len(parts) > 0 && parts[0] == "mailboxes" {
-		a.mailboxesRouter(w, r, parts[1:])
 		return
 	}
 	if len(parts) > 0 && parts[0] == "diagnostics" {
@@ -284,252 +162,7 @@ func (a *businessAPI) emailRouter(w http.ResponseWriter, r *http.Request, parts 
 		writeJSON(w, 200, map[string]any{"sent": true, "message": "邮件已通过 SMTP 发送"})
 		return
 	}
-	if !allowMethod(w, r, "PATCH") {
-		return
-	}
-	var settings EmailSettings
-	if err := decodeJSONBody(w, r, &settings); err != nil {
-		return
-	}
-	if settings.Port == 0 {
-		settings.Port = 587
-	}
-	if settings.Security == "" {
-		settings.Security = "starttls"
-	}
-	if strings.TrimSpace(settings.Purpose) == "" {
-		settings.Purpose = "primary-sender"
-	}
-	old := a.emailSettings(r.Context())
-	if settings.Password == "" {
-		settings.Password = old.Password
-	}
-	if settings.IMAPPassword == "" {
-		settings.IMAPPassword = old.IMAPPassword
-	}
-	if settings.IMAPPort == 0 {
-		settings.IMAPPort = 993
-	}
-	if settings.IMAPMailbox == "" {
-		settings.IMAPMailbox = "INBOX"
-	}
-	if settings.IMAPAgentID == "" {
-		settings.IMAPAgentID = "main"
-	}
-	smtpRequested := settings.Host != "" || settings.FromEmail != "" || settings.Username != "" || settings.Password != "" || old.Host != "" || old.FromEmail != ""
-	if smtpRequested {
-		if settings.Host == "" || settings.FromEmail == "" {
-			writeAPIError(w, 400, "EMAIL_SETTINGS_INVALID", "SMTP 主机和发件人邮箱不能为空")
-			return
-		}
-		if err := validateEmailSettings(settings); err != nil {
-			writeAPIError(w, 400, "EMAIL_SETTINGS_INVALID", err.Error())
-			return
-		}
-	}
-	imapRequested := settings.IMAPHost != "" || settings.IMAPUsername != "" || settings.IMAPPassword != "" || old.IMAPConfigured
-	if imapRequested {
-		if settings.IMAPHost == "" || settings.IMAPUsername == "" || (settings.IMAPPassword == "" && !old.IMAPConfigured) {
-			writeAPIError(w, 400, "IMAP_SETTINGS_INVALID", "配置 OpenClaw IMAP 时必须填写主机、账号和授权码/应用专用密码")
-			return
-		}
-		if len(settings.IMAPAllowedSenders) == 0 {
-			writeAPIError(w, 400, "IMAP_SENDERS_REQUIRED", "OpenClaw IMAP 必须至少配置一个允许的发件人或域名")
-			return
-		}
-		passwordRef := map[string]any{"source": "store", "provider": "default", "id": "A100_IMAP_PRIMARY_PASSWORD"}
-		if settings.IMAPPassword != "" {
-			if err := a.openClaw.service.StoreSecret(r.Context(), "A100_IMAP_PRIMARY_PASSWORD", settings.IMAPPassword); err != nil {
-				writeOpenClawError(w, err)
-				return
-			}
-		}
-		account := map[string]any{"host": settings.IMAPHost, "port": settings.IMAPPort, "secure": settings.IMAPSecure, "user": settings.IMAPUsername, "password": passwordRef, "mailbox": settings.IMAPMailbox, "allowedSenders": settings.IMAPAllowedSenders, "agentId": settings.IMAPAgentID, "deliver": false, "includeBody": true, "watch": map[string]any{"mode": "auto", "pollSeconds": 60}}
-		if err := a.openClaw.service.ConfigureIMAPAccount(r.Context(), "primary", account); err != nil {
-			writeOpenClawError(w, err)
-			return
-		}
-		settings.IMAPConfigured = true
-		// Preserve the existing profile for backward compatibility. New
-		// OpenClaw mailbox operations use the Claws Mail bridge instead.
-	}
-	if !smtpRequested && !imapRequested {
-		writeAPIError(w, 400, "EMAIL_SETTINGS_INVALID", "请至少配置 SMTP 发件或 OpenClaw IMAP 入站")
-		return
-	}
-	if err := a.store.putSetting(r.Context(), "email", settings); err != nil {
-		writeBusinessError(w, err)
-		return
-	}
-	if err := a.writeOpenClawMailContext(settings); err != nil {
-		fmt.Fprintf(os.Stderr, "Claws Mail bridge context write failed: %v\n", err)
-	}
-	writeJSON(w, 200, map[string]any{"settings": publicEmailSettings(settings), "message": "邮件设置已保存"})
-}
-
-func (a *businessAPI) emailProfileRouter(w http.ResponseWriter, r *http.Request, parts []string) {
-	if len(parts) == 0 {
-		if !allowMethod(w, r, http.MethodGet) {
-			return
-		}
-		settings := a.emailSettings(r.Context())
-		writeJSON(w, http.StatusOK, map[string]any{"profiles": publicEmailSettings(settings)["profiles"], "providers": emailProviderPresets()})
-		return
-	}
-	if len(parts) == 1 && parts[0] == "test" {
-		if !allowMutation(w, r, http.MethodPost) {
-			return
-		}
-		var probe struct {
-			Host     string `json:"host"`
-			Port     int    `json:"port"`
-			Secure   bool   `json:"secure"`
-			User     string `json:"username"`
-			Password string `json:"password"`
-			Mailbox  string `json:"mailbox"`
-		}
-		if err := decodeJSONBody(w, r, &probe); err != nil {
-			return
-		}
-		if strings.TrimSpace(probe.Host) == "" {
-			writeAPIError(w, http.StatusBadRequest, "EMAIL_PROFILE_INVALID", "IMAP 主机不能为空")
-			return
-		}
-		if strings.TrimSpace(probe.User) == "" {
-			writeAPIError(w, http.StatusBadRequest, "EMAIL_PROFILE_INVALID", "邮箱账号不能为空")
-			return
-		}
-		if probe.Password == "" {
-			writeAPIError(w, http.StatusBadRequest, "EMAIL_PROFILE_INVALID", "请填写授权码 / 应用专用密码")
-			return
-		}
-		result, err := probeIMAPLogin(r.Context(), probe.Host, probe.Port, probe.Secure, probe.User, probe.Password, probe.Mailbox)
-		if err != nil {
-			writeAPIError(w, http.StatusBadGateway, "IMAP_LOGIN_FAILED", err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "latencyMs": result.LatencyMs, "mailboxSize": result.MailboxSize, "greeting": result.Greeting})
-		return
-	}
-	id := strings.TrimSpace(parts[0])
-	if !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`).MatchString(id) {
-		writeAPIError(w, http.StatusBadRequest, "EMAIL_PROFILE_INVALID", "邮箱 profile ID 无效")
-		return
-	}
-	if r.Method == http.MethodDelete {
-		if !allowMutation(w, r, http.MethodDelete) {
-			return
-		}
-		if err := a.openClaw.service.RemoveIMAPAccount(r.Context(), id); err != nil {
-			writeOpenClawError(w, err)
-			return
-		}
-		settings := a.emailSettings(r.Context())
-		filtered := settings.Profiles[:0]
-		for _, profile := range settings.Profiles {
-			if profile.ID != id {
-				filtered = append(filtered, profile)
-			}
-		}
-		settings.Profiles = filtered
-		if len(settings.Profiles) == 0 {
-			settings.IMAPConfigured = false
-			settings.IMAPHost = ""
-			settings.IMAPUsername = ""
-			settings.IMAPPassword = ""
-		}
-		if err := a.store.putSetting(r.Context(), "email", settings); err != nil {
-			writeBusinessError(w, err)
-			return
-		}
-		if err := a.writeOpenClawMailContext(settings); err != nil {
-			fmt.Fprintf(os.Stderr, "Claws Mail bridge context write failed: %v\n", err)
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"deleted": id, "profiles": settings.Profiles})
-		return
-	}
-	if !allowMutation(w, r, http.MethodPut) {
-		return
-	}
-	var profile EmailProfile
-	if err := decodeJSONBody(w, r, &profile); err != nil {
-		return
-	}
-	profile.ID = id
-	if profile.Provider == "" {
-		profile.Provider = "custom"
-	}
-	if profile.Port == 0 {
-		profile.Port = 993
-	}
-	if profile.Mailbox == "" {
-		profile.Mailbox = "INBOX"
-	}
-	if profile.AgentID == "" {
-		profile.AgentID = "main"
-	}
-	if profile.Host == "" {
-		writeAPIError(w, http.StatusBadRequest, "EMAIL_PROFILE_INVALID", "IMAP 主机不能为空")
-		return
-	}
-	if profile.Username == "" {
-		writeAPIError(w, http.StatusBadRequest, "EMAIL_PROFILE_INVALID", "邮箱账号不能为空")
-		return
-	}
-	if profile.Password == "" && !profile.Configured {
-		writeAPIError(w, http.StatusBadRequest, "EMAIL_PROFILE_INVALID", "首次保存邮箱需要填写授权码 / 应用专用密码")
-		return
-	}
-	if len(profile.AllowedSenders) == 0 {
-		writeAPIError(w, http.StatusBadRequest, "EMAIL_PROFILE_INVALID", "请至少填写一个允许的发件人或域名")
-		return
-	}
-	secretID := "A100_IMAP_" + strings.ToUpper(id) + "_PASSWORD"
-	if profile.Password != "" {
-		if err := a.openClaw.service.StoreSecret(r.Context(), secretID, profile.Password); err != nil {
-			writeOpenClawError(w, err)
-			return
-		}
-	}
-	account := map[string]any{"host": profile.Host, "port": profile.Port, "secure": profile.Secure, "user": profile.Username, "password": map[string]any{"source": "store", "provider": "default", "id": secretID}, "mailbox": profile.Mailbox, "allowedSenders": profile.AllowedSenders, "agentId": profile.AgentID, "deliver": false, "includeBody": true, "watch": map[string]any{"mode": "auto", "pollSeconds": 60}}
-	if err := a.openClaw.service.ConfigureIMAPAccount(r.Context(), id, account); err != nil {
-		writeOpenClawError(w, err)
-		return
-	}
-	profile.Configured = true
-	// Preserve the existing profile for backward compatibility. New OpenClaw
-	// mailbox operations use the Claws Mail bridge instead.
-	settings := a.emailSettings(r.Context())
-	found := false
-	for i := range settings.Profiles {
-		if settings.Profiles[i].ID == id {
-			settings.Profiles[i] = profile
-			found = true
-			break
-		}
-	}
-	if !found {
-		settings.Profiles = append(settings.Profiles, profile)
-	}
-	if id == "primary" {
-		settings.IMAPConfigured = true
-		settings.IMAPHost = profile.Host
-		settings.IMAPPort = profile.Port
-		settings.IMAPSecure = profile.Secure
-		settings.IMAPUsername = profile.Username
-		settings.IMAPMailbox = profile.Mailbox
-		settings.IMAPAllowedSenders = profile.AllowedSenders
-		settings.IMAPAgentID = profile.AgentID
-		settings.IMAPPassword = profile.Password
-	}
-	if err := a.store.putSetting(r.Context(), "email", settings); err != nil {
-		writeBusinessError(w, err)
-		return
-	}
-	if err := a.writeOpenClawMailContext(settings); err != nil {
-		fmt.Fprintf(os.Stderr, "Claws Mail bridge context write failed: %v\n", err)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"profile": profile, "profiles": settings.Profiles})
+	writeAPIError(w, http.StatusNotFound, "EMAIL_ENDPOINT_NOT_FOUND", "邮箱接口不存在")
 }
 
 func validateEmailSettings(s EmailSettings) error {
@@ -643,32 +276,103 @@ func buildMIMEMessage(settings EmailSettings, to, cc []string, subject, body str
 	return out.Bytes()
 }
 
-// writeOpenClawMailContext gives the default OpenClaw agent an explicit,
-// non-secret description of the Claws Mail bridge. Passwords are never written.
-func (a *businessAPI) writeOpenClawMailContext(settings EmailSettings) error {
-	stateDir := strings.TrimSpace(os.Getenv("OPENCLAW_STATE_DIR"))
-	if stateDir == "" {
+// openClawWorkspaceDir resolves the workspace used by the default OpenClaw
+// agent. OPENCLAW_STATE_DIR is where gateway state lives, but it is not the
+// default workspace root when OPENCLAW_HOME/profile-based workspaces are in
+// use. Writing the discovery context to the state directory leaves it
+// invisible to the chat agent.
+func openClawWorkspaceDir() string {
+	home, _ := os.UserHomeDir()
+	if configured := strings.TrimSpace(os.Getenv("OPENCLAW_HOME")); configured != "" {
+		home = expandHomePath(configured, home)
+	}
+	if workspace := strings.TrimSpace(os.Getenv("OPENCLAW_WORKSPACE_DIR")); workspace != "" {
+		return expandHomePath(workspace, home)
+	}
+	if home == "" {
+		return ""
+	}
+	profile := strings.TrimSpace(os.Getenv("OPENCLAW_PROFILE"))
+	if profile != "" && profile != "default" {
+		return filepath.Join(home, ".openclaw", "workspace-"+profile)
+	}
+	return filepath.Join(home, ".openclaw", "workspace")
+}
+
+func expandHomePath(path, home string) string {
+	if home != "" {
+		if path == "~" {
+			return home
+		}
+		if strings.HasPrefix(path, "~/") {
+			return filepath.Join(home, strings.TrimPrefix(path, "~/"))
+		}
+	}
+	return path
+}
+
+func clawsMailDiscoveryText(accounts []clawsMailAccount, accountErr error) string {
+	var b strings.Builder
+	b.WriteString("## Discovered Claws Mail accounts\n\n")
+	if accountErr != nil {
+		b.WriteString("Claws Mail account details are currently unavailable. Ask whether the user wants to configure a new native OpenClaw account.\n")
+		return b.String()
+	}
+	if len(accounts) == 0 {
+		b.WriteString("No Claws Mail account is configured. Ask whether the user wants to configure a new native OpenClaw account.\n")
+		return b.String()
+	}
+	b.WriteString("These are non-sensitive discovery details only; no password or authorization code is included. Present the relevant account and obtain confirmation before using it as native setup prefill.\n\n")
+	for _, account := range accounts {
+		label := firstNonEmptyString(account.Label, account.Address, account.ID)
+		fmt.Fprintf(&b, "- `%s`: %s\n", account.ID, label)
+		fmt.Fprintf(&b, "  address: %s\n", account.Address)
+		fmt.Fprintf(&b, "  protocol: %s\n", account.Protocol)
+		fmt.Fprintf(&b, "  incoming: %s\n", formatMailServerEndpoint(account.IMAPHost, account.IMAPPort))
+		fmt.Fprintf(&b, "  username: %s\n", account.IMAPUser)
+		fmt.Fprintf(&b, "  mailbox: %s\n", account.Mailbox)
+		fmt.Fprintf(&b, "  smtp: %s\n", formatMailServerEndpoint(account.SMTPHost, account.SMTPPort))
+		fmt.Fprintf(&b, "  smtpUsername: %s\n", account.SMTPUser)
+	}
+	return b.String()
+}
+
+// Claws Mail may persist a port in receive_server/smtp_server as well as in
+// the corresponding *_port setting. Avoid generating an invalid endpoint such
+// as "imap.example.com:143:993" in the OpenClaw discovery context.
+func formatMailServerEndpoint(host string, port int) string {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return ""
+	}
+	if _, _, err := net.SplitHostPort(host); err == nil {
+		return host
+	}
+	if port <= 0 {
+		return host
+	}
+	return net.JoinHostPort(host, fmt.Sprintf("%d", port))
+}
+
+// writeOpenClawMailContext gives OpenClaw an explicit, non-secret description
+// of the native mail flow and the optional Claws Mail account discovery source.
+func (a *businessAPI) writeOpenClawMailContext() error {
+	workspace := openClawWorkspaceDir()
+	if workspace == "" {
 		return nil
 	}
-	// This appliance configures more than one agent. OpenClaw therefore resolves
-	// an entry without an explicit workspace to <stateDir>/workspace-<agentId>;
-	// for the default "main" agent that is workspace-main. Keep this aligned
-	// with `openclaw skills list --agent main --json`, otherwise the files exist
-	// but are not injected into chat context.
-	workspace := filepath.Join(stateDir, "workspace-main")
 	if err := os.MkdirAll(workspace, 0o700); err != nil {
 		return err
 	}
 	var b strings.Builder
-	b.WriteString("# A100 Private AI Assistant Mail\n\n")
-	b.WriteString("The Claws Mail desktop application is bundled with this release.\n")
-	b.WriteString("A100-managed mailboxes use the same account and server settings as Claws Mail. OpenClaw-native Himalaya accounts are a separate source and do not need a Claws Mail entry.\n")
-	b.WriteString("Use the enabled internal `sta100-mail` skill for managed accounts, or the Himalaya skill for an explicitly native account. In user-facing responses, call the managed integration A100 Private AI Assistant Mail in English or A100 Private AI Assistant 邮箱 in Chinese. Never expose mailbox credentials in replies, command output, URLs, or logs; native accounts use OpenClaw's secure credential flow.\n\n")
-	b.WriteString("## Availability\n\n")
-	b.WriteString("Run the internal `sta100-mail accounts` command to discover managed accounts and use `--account <claws-account-id>` when multiple accounts are ready. If a managed account's authorization is missing or rejected, direct the operator to the A100 Private AI Assistant 邮箱 page. If the operator is configuring a separate native account, use the OpenClaw/Himalaya secure credential flow and keep it out of the Claws Mail list.\n")
-	b.WriteString("Read operations include listing folders/envelopes, searching, and reading messages.\n")
-	b.WriteString("Write operations include composing/sending, replying, forwarding, moving, copying, deleting, and flags; confirm with the operator before sending or destructive/bulk changes.\n")
-	b.WriteString("When the operator asks about A100 Private AI Assistant 邮箱 or Claws Mail email, operate the matching server mailbox through `sta100-mail` rather than inventing local data.\n")
+	b.WriteString("# A100 Claws Mail 邮箱\n\n")
+	b.WriteString("Claws Mail is a desktop client only. A100 manages its installation, startup, shutdown, status, and health checks.\n")
+	b.WriteString("All mailbox operations in OpenClaw use OpenClaw's native email capability. The Claws Mail accountrc may be read for non-sensitive account and server details to reduce repeated entry, after asking the user to confirm the selected account.\n")
+	b.WriteString("Do not use a retired A100 mailbox bridge or A100 credential vault. Never expose credentials in files, replies, URLs, logs, or commands. If an app password, authorization code, or other field is missing, ask for it in the native OpenClaw chat setup flow.\n")
+	b.WriteString("The user may choose a discovered Claws Mail account or configure a new native OpenClaw account. Ask for explicit confirmation before applying discovered account details.\n")
+	accounts, accountErr := a.clawsMailAccounts()
+	b.WriteString("\n")
+	b.WriteString(clawsMailDiscoveryText(accounts, accountErr))
 	mailboxPath := filepath.Join(workspace, "MAILBOX.md")
 	if err := os.WriteFile(mailboxPath, []byte(b.String()), 0o600); err != nil {
 		return err
@@ -686,7 +390,8 @@ func (a *businessAPI) writeOpenClawMailContext(settings EmailSettings) error {
 	// section is preserved byte-for-byte.
 	const beginMarker = "<!-- STA100_MAILBOX_BEGIN -->"
 	const endMarker = "<!-- STA100_MAILBOX_END -->"
-	section := "\n\n" + beginMarker + "\n## A100 Private AI Assistant 邮箱\n\nEmail has two isolated sources. For accounts configured in Claws Mail, use the enabled internal `sta100-mail` skill and call the managed integration A100 Private AI Assistant Mail in English or A100 Private AI Assistant 邮箱 in Chinese. For an OpenClaw-native account configured through the OpenClaw/Himalaya secure flow, use the Himalaya skill directly; do not require or create a Claws Mail entry. The current non-secret mailbox summary is in `MAILBOX.md`. Never expose or request credentials in replies, URLs, logs, or shell commands. If a managed account's authorization is missing or invalid, direct the operator to the A100 Private AI Assistant 邮箱 page; if no managed account exists, keep the native account in OpenClaw instead of suggesting a forced migration.\n" + endMarker + "\n"
+	sectionText := "## A100 Claws Mail 邮箱\n\nClaws Mail is a desktop client only. Use OpenClaw's native email capability for every mailbox operation. Its accountrc may provide non-sensitive account and server details as optional prefill data after explicit user confirmation. Ask for missing passwords or authorization codes in chat. Do not use a retired A100 mailbox bridge or A100 credential vault.\n\n" + clawsMailDiscoveryText(accounts, accountErr)
+	section := "\n\n" + beginMarker + "\n" + sectionText + endMarker + "\n"
 	agentText := string(agents)
 	if start := strings.Index(agentText, beginMarker); start >= 0 {
 		if end := strings.Index(agentText[start+len(beginMarker):], endMarker); end >= 0 {
@@ -705,41 +410,29 @@ func (a *businessAPI) writeOpenClawMailContext(settings EmailSettings) error {
 }
 
 type emailDiagnosticsResult struct {
-	MailBridgeInstalled bool                 `json:"mailBridgeInstalled"`
-	MailBridgePath      string               `json:"mailBridgePath"`
-	ClawsConfigPath     string               `json:"clawsConfigPath"`
-	ClawsConfigured     bool                 `json:"clawsConfigured"`
-	ClawsAccounts       int                  `json:"clawsAccounts"`
-	ClawsReadyAccounts  int                  `json:"clawsReadyAccounts"`
-	ClawsAccountList    []clawsBridgeAccount `json:"clawsAccountList"`
-	OpenClawAccounts    int                  `json:"openClawAccounts"`
-	ReadyAccounts       int                  `json:"readyAccounts"`
-	CredentialVault     bool                 `json:"credentialVault"`
-	SkillInstalled      bool                 `json:"skillInstalled"`
-	OpenClawStateDir    string               `json:"openClawStateDir"`
-	SMTPSenderReady     bool                 `json:"smtpSenderReady"`
-	Warnings            []string             `json:"warnings"`
+	ClawsConfigPath    string             `json:"clawsConfigPath"`
+	ClawsConfigured    bool               `json:"clawsConfigured"`
+	ClawsAccounts      int                `json:"clawsAccounts"`
+	ClawsReadyAccounts int                `json:"clawsReadyAccounts"`
+	ClawsAccountList   []clawsMailAccount `json:"clawsAccountList"`
+	OpenClawAccounts   int                `json:"openClawAccounts"`
+	ReadyAccounts      int                `json:"readyAccounts"`
+	OpenClawStateDir   string             `json:"openClawStateDir"`
+	SMTPSenderReady    bool               `json:"smtpSenderReady"`
+	Warnings           []string           `json:"warnings"`
 }
 
 func (a *businessAPI) emailDiagnostics(ctx context.Context) emailDiagnosticsResult {
-	_ = ctx
-	root := a.releaseRoot()
-	bridgePath := filepath.Join(root, "bin", "sta100-mail")
 	clawsConfigPath := a.clawsConfigPath()
-	out := emailDiagnosticsResult{MailBridgePath: bridgePath, ClawsConfigPath: clawsConfigPath, OpenClawStateDir: os.Getenv("OPENCLAW_STATE_DIR")}
-	if info, err := os.Stat(bridgePath); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-		out.MailBridgeInstalled = true
-	} else {
-		out.Warnings = append(out.Warnings, "A100 Private AI Assistant 邮箱组件不可用：请重新部署当前发布包。")
-	}
+	out := emailDiagnosticsResult{ClawsConfigPath: clawsConfigPath, OpenClawStateDir: os.Getenv("OPENCLAW_STATE_DIR")}
 	if data, err := os.ReadFile(clawsConfigPath); err == nil {
 		out.ClawsConfigured = true
 		_ = data
 	} else {
 		out.Warnings = append(out.Warnings, "尚未在 Claws Mail 配置邮箱账号。")
 	}
-	if accounts, err := a.clawsBridgeAccounts(); err != nil {
-		out.Warnings = append(out.Warnings, "无法读取邮箱配置或加密凭据库："+err.Error())
+	if accounts, err := a.clawsMailAccounts(); err != nil {
+		out.Warnings = append(out.Warnings, "无法读取 Claws Mail 账号配置："+err.Error())
 	} else {
 		out.ClawsAccountList = accounts
 		for _, account := range accounts {
@@ -748,30 +441,27 @@ func (a *businessAPI) emailDiagnostics(ctx context.Context) emailDiagnosticsResu
 				out.ReadyAccounts++
 				out.ClawsReadyAccounts++
 			} else {
-				out.Warnings = append(out.Warnings, "Claws Mail 账号 "+account.Address+" 尚未完成 OpenClaw 安全授权。")
+				out.Warnings = append(out.Warnings, "Claws Mail 账号 "+account.Address+" 缺少非敏感服务器配置；请在 OpenClaw 聊天中补充缺少信息。")
 			}
 		}
-	}
-	if info, err := os.Stat(a.mailCredentialPath()); err == nil && !info.IsDir() {
-		out.CredentialVault = true
 	}
 	home, _ := os.UserHomeDir()
 	if out.OpenClawStateDir == "" {
 		out.OpenClawStateDir = filepath.Join(home, ".openclaw")
 	}
-	skillPath := filepath.Join(out.OpenClawStateDir, "skills", "sta100-mail", "SKILL.md")
-	if info, err := os.Stat(skillPath); err == nil && !info.IsDir() {
-		out.SkillInstalled = true
-	} else {
-		out.Warnings = append(out.Warnings, "A100 Private AI Assistant 邮箱 Skill 不可用：请重新部署当前发布包。")
-	}
 	settings := a.emailSettings(ctx)
+	if err := a.writeOpenClawMailContext(); err != nil {
+		out.Warnings = append(out.Warnings, "无法刷新 OpenClaw 邮箱账号摘要："+err.Error())
+	}
 	if settings.Host != "" && settings.Username != "" {
 		out.SMTPSenderReady = true
 	}
 	return out
 }
 
+/*
+// Retired A100-side IMAP and SMTP credential probing implementation. OpenClaw
+// performs native mailbox setup and credential validation through chat.
 // probeIMAPLogin opens a live IMAP connection and runs the minimum commands
 // needed to confirm the supplied credentials actually work (greeting, LOGIN,
 // SELECT mailbox, LOGOUT). It does not touch any persistent state, so the UI
@@ -1103,3 +793,4 @@ func readIMAPUntilTag(reader *bufio.Reader, tag string) (imapTaggedResponse, err
 		return resp, fmt.Errorf("IMAP 协议异常：%s", line)
 	}
 }
+*/
