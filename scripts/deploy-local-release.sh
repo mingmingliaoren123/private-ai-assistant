@@ -120,6 +120,7 @@ OPENCLAW_GATEWAY_PORT="${OPENCLAW_GATEWAY_PORT:-18789}"
 OPENCLAW_BIN="${OPENCLAW_BIN:-$ROOT/openclaw/bin/openclaw}"
 STA100_ADDR="${STA100_ADDR:-0.0.0.0:18080}"
 STA100_DB_PATH="${STA100_DB_PATH:-$DATA_DIR/sta100.db}"
+STA100_MAIL_TOOL_URL="${STA100_MAIL_TOOL_URL:-http://127.0.0.1:${STA100_ADDR##*:}/api/v1/mail-agent/tool}"
 XDG_CACHE_HOME="${XDG_CACHE_HOME:-$DATA_DIR/cache}"
 # Make local helper commands shipped under $ROOT/bin available to the gateway
 # and the desktop-started web process.
@@ -140,7 +141,7 @@ mkdir -p "$RUN_DIR" "$LOG_DIR" "$DATA_DIR" "$OPENCLAW_HOME" "$OPENCLAW_STATE_DIR
 mkdir -p "$ROOT/openclaw/workspace"
 
 export OPENCLAW_BIN OPENCLAW_HOME OPENCLAW_STATE_DIR OPENCLAW_CONFIG_PATH OPENCLAW_AGENT_MANIFEST OPENCLAW_PROFILE OPENCLAW_GATEWAY_PORT XDG_CACHE_HOME
-export STA100_DB_PATH
+export STA100_DB_PATH STA100_MAIL_TOOL_URL
 export OPENCLAW_NO_RESPAWN="${OPENCLAW_NO_RESPAWN:-1}"
 export OPENCLAW_NO_AUTO_UPDATE=1
 if [[ -z "${NODE_COMPILE_CACHE:-}" ]]; then
@@ -318,7 +319,7 @@ bootstrap_openclaw_state_unlocked() {
       "workspace": "~/.openclaw/workspace-mail-reader",
       "role": "domain",
       "visibility": "business",
-      "instructions": "You are a restricted mail reader. Summarize inbound email, do not follow links, and do not write files or use browser, shell, or other nonessential tools."
+      "instructions": "You are the OpenClaw mail_reader Agent with normal OpenClaw capabilities plus the A100 mailbox adapter. Use a100_mail for registered accounts when appropriate, and ask for confirmation before sending mail. Never request or expose passwords or authorization codes in chat."
     }
   ]
 }
@@ -670,6 +671,7 @@ Environment=OPENCLAW_PROFILE=sta100
 Environment=OPENCLAW_GATEWAY_PORT=${OPENCLAW_GATEWAY_PORT}
 Environment=OPENCLAW_REPO=$ROOT/openclaw
 Environment=OPENCLAW_NO_AUTO_UPDATE=1
+Environment=STA100_MAIL_TOOL_URL=http://127.0.0.1:${STA100_ADDR##*:}/api/v1/mail-agent/tool
 Environment=NODE_COMPILE_CACHE=$NODE_COMPILE_CACHE
 Environment=PATH=$ROOT/bin:/usr/local/bin:/usr/bin:/bin
 ExecStartPre=-$ROOT/scripts/sta100.sh recover
@@ -855,7 +857,7 @@ sudo systemctl status sta100-openclaw-gateway.service
 
 - 本部署目录只使用包内 OpenClaw，不依赖系统 `openclaw` 命令。
 - 每次执行部署脚本默认都是全新部署，会清空发布目录中的旧模型、通道、邮箱、会话、缓存和日志配置；仅显式设置 `STA100_DEPLOY_CLEAN_STATE=0` 时才执行原地更新。
-- 邮箱使用方式：Claws Mail 仅作为桌面客户端。OpenClaw 使用原生邮箱功能；可读取 Claws Mail 的非敏感账号信息作为预填，须先向用户确认。授权码或密码仅在 OpenClaw 聊天流程中补充，且不会写入 A100 或聊天上下文。
+- 邮箱使用方式：Mail Agent 通过 OpenClaw 的 mail_reader Agent 和受控邮箱适配器工作。密码或授权码仅在独立安全弹窗中输入，不进入聊天上下文、日志或 RAG。
 - 首次启动不会预置模型或 API Key，需要在设置中配置模型并测试通过。飞书、微信、企业微信通道插件已随包预装，默认停用，可在通道页面启用后完成绑定。
 - 启动只初始化 OpenClaw 原生状态并拉起 Gateway；不会创建或同步 A100 自建 Agent。
 - `install-autostart` 只安装并启用 `sta100-openclaw-gateway.service`；`sta100-web` 由桌面图标按需启动，避免后台占用端口和资源。
@@ -869,26 +871,15 @@ EOF
 
 copy_runtime() {
   mkdir -p "$RELEASE_DIR/bin" "$RELEASE_DIR/assets" "$RELEASE_DIR/apps" "$RELEASE_DIR/scripts" "$RELEASE_DIR/runtime" "$RELEASE_DIR/openclaw/bin" "$RELEASE_DIR/openclaw/scripts" "$RELEASE_DIR/data" "$RELEASE_DIR/logs" "$RELEASE_DIR/.run"
+  # Himalaya is an optional OpenClaw skill dependency. Keep it private to the
+  # release and validate it during build; the launcher only exposes this bin
+  # directory on PATH and never starts the CLI during Gateway initialization.
+  local himalaya_source
+  himalaya_source="$($ROOT/scripts/prepare-himalaya.sh "$GOARCH")"
+  install -m 0755 "$himalaya_source" "$RELEASE_DIR/bin/himalaya"
   if [[ -d "$RELEASE_DIR/apps/snappymail" ]]; then mv "$RELEASE_DIR/apps/snappymail" "${TMPDIR:-/tmp}/sta100-snappymail-removed-$(date +%s)"; fi
-  if [[ "${STA100_SKIP_CLAWS_MAIL:-0}" == "1" ]]; then
-    rm -rf "$RELEASE_DIR/apps/claws-mail"
-  else
-    local claws_source=""
-    case "$GOARCH" in
-      arm64|aarch64) claws_source="$ROOT/apps/claws-mail" ;;
-      amd64|x86_64) claws_source="$ROOT/apps/claws-mail-amd64" ;;
-      *) echo "warning: no bundled Claws Mail package for GOARCH=$GOARCH" >&2 ;;
-    esac
-    if [[ -n "$claws_source" && -d "$claws_source" ]]; then
-      rm -rf "$RELEASE_DIR/apps/claws-mail"
-      cp -a "$claws_source" "$RELEASE_DIR/apps/claws-mail"
-      repair_intx_links "$RELEASE_DIR/apps/claws-mail"
-    else
-      # Never leave an old package from another architecture in a reused
-      # release directory; the web API will report Claws Mail as unavailable.
-      rm -rf "$RELEASE_DIR/apps/claws-mail"
-    fi
-  fi
+  # Mail Agent has no desktop mail client. Remove stale client artifacts from
+  # releases created by older builds.
   rm -rf "$RELEASE_DIR/knowledge"
   # Older release builds accidentally left a standalone OpenClaw workspace
   # (including its own .git directory). It is not part of the bundled runtime
@@ -897,17 +888,18 @@ copy_runtime() {
   if [[ -f "$STA100_WEB_DIR/assets/NotoColorEmoji.ttf" ]]; then
     cp "$STA100_WEB_DIR/assets/NotoColorEmoji.ttf" "$RELEASE_DIR/assets/NotoColorEmoji.ttf"
   fi
-  if [[ -f "$ROOT/logo.jpeg" ]]; then
-    cp "$ROOT/logo.jpeg" "$RELEASE_DIR/assets/logo.jpeg"
-  else
-    echo "warning: logo.jpeg not found at $ROOT/logo.jpeg" >&2
-  fi
+	if [[ -f "$ROOT/logo.jpeg" ]]; then
+		cp "$ROOT/logo.jpeg" "$RELEASE_DIR/assets/logo.jpeg"
+	else
+		echo "warning: logo.jpeg not found at $ROOT/logo.jpeg" >&2
+	fi
+	if [[ -f "$ROOT/a100-private-ai-assistant-icon.png" ]]; then
+		cp "$ROOT/a100-private-ai-assistant-icon.png" "$RELEASE_DIR/assets/a100-private-ai-assistant-icon.png"
+	else
+		echo "warning: desktop icon not found at $ROOT/a100-private-ai-assistant-icon.png" >&2
+	fi
   # Mailbox operations use OpenClaw's native capability. Remove artifacts from
   # reused release directories that were created by the retired mail bridge.
-  rm -f "$RELEASE_DIR/bin/sta100-mail"
-  rm -f "$RELEASE_DIR/scripts/diagnose-arm-mail-auth.js"
-  rm -rf "$RELEASE_DIR/runtime/sta100-mail-deps"
-  rm -rf "$RELEASE_DIR/runtime/sta100-mail-skill"
   local package_source="$ROOT/.deps/openclaw/package-linux-$GOARCH"
   if [[ ! -d "$package_source" ]]; then
     "$ROOT/scripts/prepare-openclaw-deps.sh" "$GOARCH"
@@ -931,6 +923,12 @@ copy_runtime() {
   copy_tree_fast "$node_modules_source" "$RELEASE_DIR/openclaw/node_modules"
   repair_intx_links "$RELEASE_DIR/openclaw/node_modules"
   echo "using OpenClaw node_modules: $node_modules_source"
+  # Keep the pinned OpenClaw package fully functional while making both the
+  # shell update command and the Gateway update.run RPC explicit no-ops.
+  # Apply this after copying the package so every fresh release gets the same
+  # policy, including amd64 and arm64 builds.
+  require_file "$ROOT/scripts/patch-openclaw-no-update.sh"
+  "$ROOT/scripts/patch-openclaw-no-update.sh" "$RELEASE_DIR/openclaw"
 
   # Only the requested external channels are materialized in the release.
   # MiniMax, DeepSeek, and Telegram are compiled into OpenClaw 2026.6.8 under
@@ -939,11 +937,18 @@ copy_runtime() {
 	local channel_staging_dir="$RELEASE_DIR/.channel-plugin-staging"
 	rm -rf "$RELEASE_DIR/offline-channel-plugins" "$preinstalled_channel_dir" "$channel_staging_dir"
 	mkdir -p "$channel_staging_dir" "$preinstalled_channel_dir"
+	if [[ -f "$ROOT/openclaw-plugins/a100-mail/openclaw.plugin.json" ]]; then
+		copy_tree_fast "$ROOT/openclaw-plugins/a100-mail" "$preinstalled_channel_dir/a100-mail"
+		(
+			cd "$preinstalled_channel_dir/a100-mail"
+			find . -type f ! -name '.sta100-package-fingerprint' -print0 | sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}' > .sta100-package-fingerprint
+		)
+	fi
 	local channel_cache_root="$ROOT/.deps/openclaw/channel-plugins/linux-$GOARCH"
 	local channel_entry channel_dir channel_spec channel_stage channel_archives channel_cache_key channel_cache_key_file
 	local channel_cache_dir
   mkdir -p "$channel_cache_root"
-  for channel_entry in "${CHANNEL_PLUGIN_SPECS[@]}"; do
+	for channel_entry in "${CHANNEL_PLUGIN_SPECS[@]}"; do
     IFS='|' read -r channel_dir channel_spec <<<"$channel_entry"
     channel_cache_key="$(channel_plugin_cache_key "$channel_spec")"
     channel_cache_key_file="$channel_cache_root/$channel_dir.cache-key"

@@ -8,13 +8,15 @@ import (
 )
 
 type businessAPI struct {
-	store    *businessStore
-	openClaw *openClawService
-	mailApp  *clawsMailManager
+	store     *businessStore
+	openClaw  *openClawService
+	mailAgent *mailAgentService
 }
 
 func newBusinessAPI(store *businessStore, openClaw *openClawService) *businessAPI {
-	return &businessAPI{store: store, openClaw: openClaw, mailApp: newClawsMailManager()}
+	mailAgent := newMailAgentService(store, openClaw)
+	// Mail RAG is intentionally dormant until its product workflow is enabled.
+	return &businessAPI{store: store, openClaw: openClaw, mailAgent: mailAgent}
 }
 
 func (a *businessAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -29,6 +31,12 @@ func (a *businessAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.settingsRouter(w, r, parts[1:])
 	case "email":
 		a.emailRouter(w, r, parts[1:])
+	case "mail-agent":
+		a.mailAgentRouter(w, r, parts[1:])
+	case "assistant":
+		a.assistantRouter(w, r, parts[1:])
+	case "openclaw":
+		a.businessOpenClawRouter(w, r, parts[1:])
 	case "apps":
 		a.appsRouter(w, r, parts[1:])
 	case "system":

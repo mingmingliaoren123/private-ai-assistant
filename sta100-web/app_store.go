@@ -36,13 +36,79 @@ func newBusinessStore() (*businessStore, error) {
 	if err != nil {
 		return nil, err
 	}
+	_ = os.Chmod(path, 0o600)
 	db.SetMaxOpenConns(1)
 	store := &businessStore{db: db, path: path}
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL)`); err != nil {
 		db.Close()
 		return nil, err
 	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS mail_accounts (id TEXT PRIMARY KEY, value_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS mail_rag_items (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, message_key TEXT NOT NULL UNIQUE, thread_key TEXT NOT NULL, state TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL)`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	_ = os.Chmod(path, 0o600)
 	return store, nil
+}
+
+func (s *businessStore) getMailAccount(ctx context.Context, id string) (MailAccount, error) {
+	var raw []byte
+	err := s.db.QueryRowContext(ctx, `SELECT value_json FROM mail_accounts WHERE id=?`, id).Scan(&raw)
+	if err != nil {
+		return MailAccount{}, err
+	}
+	var account MailAccount
+	if err := json.Unmarshal(raw, &account); err != nil {
+		return MailAccount{}, err
+	}
+	return account, nil
+}
+
+func (s *businessStore) listMailAccounts(ctx context.Context, out *[]MailAccount) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT value_json FROM mail_accounts ORDER BY updated_at ASC`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	accounts := make([]MailAccount, 0)
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return err
+		}
+		var account MailAccount
+		if err := json.Unmarshal(raw, &account); err != nil {
+			return err
+		}
+		accounts = append(accounts, account)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	*out = accounts
+	return nil
+}
+
+func (s *businessStore) putMailAccount(ctx context.Context, account MailAccount) error {
+	raw, err := json.Marshal(account)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO mail_accounts(id,value_json,created_at,updated_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`, account.ID, raw, account.CreatedAt, account.UpdatedAt)
+	return err
+}
+
+func (s *businessStore) deleteMailAccount(ctx context.Context, id string) (bool, error) {
+	result, err := s.db.ExecContext(ctx, `DELETE FROM mail_accounts WHERE id=?`, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
 }
 
 func (s *businessStore) Close() error { return s.db.Close() }

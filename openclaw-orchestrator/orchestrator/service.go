@@ -910,6 +910,25 @@ func (s *Service) ModelSyncStatus() ModelSyncStatus {
 	return s.modelSyncStatus
 }
 
+// WaitForModelSync serializes a subsequent model mutation behind the previous
+// background Gateway activation. Without this wait, a second model save can
+// patch the config while the first activation is still refreshing the live
+// catalog, which is especially visible on constrained ARM systems.
+func (s *Service) WaitForModelSync(ctx context.Context) error {
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if s.ModelSyncStatus().State != "syncing" {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("等待 OpenClaw 模型同步完成超时: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
 func (s *Service) finishModelSync(sequence uint64, err error) {
 	s.modelSyncMu.Lock()
 	defer s.modelSyncMu.Unlock()
@@ -1928,7 +1947,11 @@ func (s *Service) saveAPIKeyProfile(ctx context.Context, provider, profileID, ap
 	if err := s.propagateMainAuthToSubagents(); err != nil {
 		return err
 	}
-	go s.refreshGatewayAuthState(context.Background())
+	// Refresh the live Gateway auth snapshot before releasing the enclosing
+	// OpenClaw operation lease.  Running this in a goroutine allowed the next
+	// model save to overlap the refresh and intermittently fail on slower ARM
+	// systems even though the first save had already returned successfully.
+	s.refreshGatewayAuthState(ctx)
 	return nil
 }
 
@@ -1940,6 +1963,7 @@ func (s *Service) saveAPIKeyProfile(ctx context.Context, provider, profileID, ap
 type authProfileStoreLocation struct {
 	databasePath string
 	sharedState  bool
+	sharedTable  string
 }
 
 const (
@@ -1959,18 +1983,28 @@ func (s *Service) authProfileStoreLocation(ctx context.Context) (authProfileStor
 			return authProfileStoreLocation{}, err
 		}
 		defer db.Close()
-		var raw string
-		err = db.QueryRowContext(ctx, `SELECT value_json FROM config_machine_state WHERE state_key = ?`, sharedAuthOwnershipKey).Scan(&raw)
-		if err == nil {
-			var owner struct {
-				Location string `json:"location"`
+		var hasConfigMachineState, hasAuthProfileStores bool
+		_ = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='config_machine_state')`).Scan(&hasConfigMachineState)
+		_ = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_profile_stores')`).Scan(&hasAuthProfileStores)
+		if hasConfigMachineState {
+			var raw string
+			err = db.QueryRowContext(ctx, `SELECT value_json FROM config_machine_state WHERE state_key = ?`, sharedAuthOwnershipKey).Scan(&raw)
+			if err == nil {
+				var owner struct {
+					Location string `json:"location"`
+				}
+				if json.Unmarshal([]byte(raw), &owner) == nil && owner.Location == "state-db" {
+					return authProfileStoreLocation{databasePath: sharedPath, sharedState: true, sharedTable: "config_machine_state"}, nil
+				}
+			} else if !errors.Is(err, sql.ErrNoRows) && !strings.Contains(strings.ToLower(err.Error()), "no such table") {
+				// Do not redirect credential writes on an unreadable state database.
+				return authProfileStoreLocation{}, err
 			}
-			if json.Unmarshal([]byte(raw), &owner) == nil && owner.Location == "state-db" {
-				return authProfileStoreLocation{databasePath: sharedPath, sharedState: true}, nil
-			}
-		} else if !errors.Is(err, sql.ErrNoRows) && !strings.Contains(strings.ToLower(err.Error()), "no such table") {
-			// Do not redirect credential writes on an unreadable state database.
-			return authProfileStoreLocation{}, err
+		}
+		// OpenClaw 2026.06.08 stores the shared credential JSON directly in
+		// auth_profile_stores. This is the native location for fresh installs.
+		if hasAuthProfileStores {
+			return authProfileStoreLocation{databasePath: sharedPath, sharedState: true, sharedTable: "auth_profile_stores"}, nil
 		}
 	} else if !os.IsNotExist(err) {
 		return authProfileStoreLocation{}, err
@@ -2011,7 +2045,11 @@ func readAuthProfileStore(ctx context.Context, location authProfileStoreLocation
 	}
 	var raw string
 	if location.sharedState {
-		err = db.QueryRowContext(ctx, `SELECT value_json FROM config_machine_state WHERE state_key = ?`, sharedAuthStoreKey).Scan(&raw)
+		if location.sharedTable == "auth_profile_stores" {
+			err = db.QueryRowContext(ctx, `SELECT store_json FROM auth_profile_stores WHERE store_key = 'primary'`).Scan(&raw)
+		} else {
+			err = db.QueryRowContext(ctx, `SELECT value_json FROM config_machine_state WHERE state_key = ?`, sharedAuthStoreKey).Scan(&raw)
+		}
 	} else {
 		err = db.QueryRowContext(ctx, `SELECT store_json FROM auth_profile_store WHERE store_key = 'primary'`).Scan(&raw)
 	}
@@ -2070,9 +2108,15 @@ func writeAuthProfileStoreValue(ctx context.Context, location authProfileStoreLo
 	}
 	updatedAt := time.Now().UnixMilli()
 	if location.sharedState {
-		_, err = db.ExecContext(ctx, `INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)
+		if location.sharedTable == "auth_profile_stores" {
+			_, err = db.ExecContext(ctx, `INSERT INTO auth_profile_stores (store_key, store_json, updated_at)
+VALUES ('primary', ?, ?)
+ON CONFLICT(store_key) DO UPDATE SET store_json = excluded.store_json, updated_at = excluded.updated_at`, string(payload), updatedAt)
+		} else {
+			_, err = db.ExecContext(ctx, `INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)
 VALUES (?, ?, ?)
-ON CONFLICT(state_key) DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms`, sharedAuthStoreKey, string(payload), updatedAt)
+	ON CONFLICT(state_key) DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms`, sharedAuthStoreKey, string(payload), updatedAt)
+		}
 	} else {
 		_, err = db.ExecContext(ctx, `INSERT INTO auth_profile_store (store_key, store_json, updated_at)
 VALUES ('primary', ?, ?)
@@ -2717,7 +2761,7 @@ func (s *Service) SendAgentMessage(ctx context.Context, input AgentMessageInput)
 		return AgentMessageResult{}, ErrInvalidSource
 	}
 	for _, source := range input.Sources {
-		if source != "本地业务数据库" && source != "客户私有知识库" && source != "Agent 知识库" && source != "联网检索" {
+		if source != "本地业务数据库" && source != "客户私有知识库" && source != "Agent 知识库" && source != "联网检索" && source != "邮箱" {
 			return AgentMessageResult{}, ErrInvalidSource
 		}
 	}
@@ -2736,33 +2780,13 @@ func (s *Service) SendAgentMessage(ctx context.Context, input AgentMessageInput)
 	defer release()
 
 	contents := buildAgentMessage(input)
-	messageFile, err := os.CreateTemp("", "sta100-agent-message-*.txt")
-	if err != nil {
-		return AgentMessageResult{}, fmt.Errorf("create agent message file: %w", err)
-	}
-	messagePath := messageFile.Name()
-	defer os.Remove(messagePath)
-	if err := messageFile.Chmod(0o600); err != nil {
-		messageFile.Close()
-		return AgentMessageResult{}, fmt.Errorf("secure agent message file: %w", err)
-	}
-	if _, err := messageFile.WriteString(contents); err != nil {
-		messageFile.Close()
-		return AgentMessageResult{}, fmt.Errorf("write agent message file: %w", err)
-	}
-	if err := messageFile.Close(); err != nil {
-		return AgentMessageResult{}, fmt.Errorf("close agent message file: %w", err)
-	}
-
-	args := []string{"agent", "--agent", input.AgentID}
 	model := s.agentMessageModelOverride(input.Model)
 	if model != "" {
 		if !modelIDPattern.MatchString(model) {
 			return AgentMessageResult{}, ErrInvalidModel
 		}
-		args = append(args, "--model", model)
 	}
-	args = append(args, "--message-file", messagePath, "--session-key", input.SessionKey, "--json", "--timeout", strconv.Itoa(agentMessageTimeoutSeconds))
+	args := agentMessageArgs(input.AgentID, model, contents, input.SessionKey)
 	out, err := s.run(ctx, nil, args...)
 	if err != nil {
 		return AgentMessageResult{}, err
@@ -2774,6 +2798,16 @@ func (s *Service) SendAgentMessage(ctx context.Context, input AgentMessageInput)
 	result.AgentID = input.AgentID
 	result.SessionKey = input.SessionKey
 	return result, nil
+}
+
+func agentMessageArgs(agentID, model, contents, sessionKey string) []string {
+	args := []string{"agent", "--agent", agentID}
+	if model != "" {
+		args = append(args, "--model", model)
+	}
+	// OpenClaw 2026.6.8 accepts messages through -m/--message and does not
+	// implement the previously assumed --message-file option.
+	return append(args, "--message", contents, "--session-key", sessionKey, "--json", "--timeout", strconv.Itoa(agentMessageTimeoutSeconds))
 }
 
 func (s *Service) SendChannelMessage(ctx context.Context, input ChannelMessageInput) (map[string]any, error) {

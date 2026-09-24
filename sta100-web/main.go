@@ -159,6 +159,15 @@ func (s *openClawService) isOpenClawOperationPath(path, method string) bool {
 	if path == "assistant/query" || strings.HasPrefix(path, "assistant/query/") {
 		return method != http.MethodGet
 	}
+	if strings.HasPrefix(path, "mail-agent/") {
+		// A direct IMAP/SMTP connection test does not use OpenClaw. Keep it
+		// usable while the Gateway starts so users can validate credentials
+		// without waiting for an unrelated runtime restart.
+		if strings.HasPrefix(path, "mail-agent/accounts/") && strings.HasSuffix(path, "/test") {
+			return false
+		}
+		return method != http.MethodGet
+	}
 	// Mailbox mutations are mirrored into OpenClaw's native email config.
 	if path == "email" || strings.HasPrefix(path, "email/") {
 		return method != http.MethodGet
@@ -224,19 +233,32 @@ func (s *openClawService) dashboardHandler(w http.ResponseWriter, r *http.Reques
 	// Always return a valid 6.8 chat URL; the frontend does not navigate to it
 	// while ModelConfigurationRequired is true.
 	baseURL := firstNonEmptyString(dashboard.BrowserURL, dashboard.URL, dashboard.HTTPURL)
-	if dashboard.BrowserURL = dashboardEntryURL(baseURL); dashboard.BrowserURL != "" {
+	if dashboard.BrowserURL = dashboardEntryURL(baseURL, r.URL.Query().Get("lang")); dashboard.BrowserURL != "" {
 		dashboard.URL = dashboard.BrowserURL
 	}
 	dashboard.ModelConfigurationRequired = modelConfigurationRequired
 	writeJSON(w, http.StatusOK, dashboard)
 }
 
-func dashboardEntryURL(baseURL string) string {
+func dashboardEntryURL(baseURL string, langs ...string) string {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if baseURL == "" {
 		return ""
 	}
-	return baseURL + "/chat?agent=main"
+	lang := ""
+	if len(langs) > 0 {
+		lang = langs[0]
+	}
+	locale := ""
+	if strings.EqualFold(strings.TrimSpace(lang), "en") {
+		locale = "&lang=en"
+	} else if strings.EqualFold(strings.TrimSpace(lang), "zh") {
+		locale = "&lang=zh"
+	}
+	// OpenClaw 2026.06.08 selects the active chat from the session query.
+	// Use the canonical main session so a previously opened Mail Agent session
+	// cannot be restored when entering OpenClaw from the A100 application.
+	return baseURL + "/chat?session=agent%3Amain%3Amain" + locale
 }
 
 func (s *openClawService) providersHandler(w http.ResponseWriter, r *http.Request) {

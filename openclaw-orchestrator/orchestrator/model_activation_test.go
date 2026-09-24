@@ -282,6 +282,24 @@ func TestBeginConfiguredModelSyncReportsVerifiedReadyState(t *testing.T) {
 	}
 }
 
+func TestWaitForModelSyncBlocksUntilPreviousActivationFinishes(t *testing.T) {
+	service := New(Config{StateDir: t.TempDir()})
+	service.modelSyncMu.Lock()
+	service.modelSyncStatus = ModelSyncStatus{State: "syncing"}
+	service.modelSyncMu.Unlock()
+	go func() {
+		time.Sleep(60 * time.Millisecond)
+		service.modelSyncMu.Lock()
+		service.modelSyncStatus = ModelSyncStatus{State: "ready"}
+		service.modelSyncMu.Unlock()
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := service.WaitForModelSync(ctx); err != nil {
+		t.Fatalf("WaitForModelSync returned error: %v", err)
+	}
+}
+
 func TestDecorateModelSyncDoesNotClearPendingA100Target(t *testing.T) {
 	service := New(Config{StateDir: t.TempDir()})
 	service.modelSyncStatus = ModelSyncStatus{State: "syncing"}

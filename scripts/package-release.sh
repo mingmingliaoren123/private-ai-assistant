@@ -20,6 +20,7 @@ if [[ "$REBUILD_RELEASE" == "1" ]]; then
 fi
 
 require_file "$RELEASE_DIR/bin/sta100-web"
+require_file "$RELEASE_DIR/bin/himalaya"
 require_file "$RELEASE_DIR/openclaw/bin/openclaw"
 require_file "$RELEASE_DIR/scripts/sta100.sh"
 OPENCLAW_NODE_MODULES_DIR="$RELEASE_DIR/openclaw/node_modules" \

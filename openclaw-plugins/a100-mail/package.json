@@ -1,0 +1,7 @@
+{
+  "name": "@a100/openclaw-mail",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "index.js",
+  "openclaw": { "extensions": ["./index.js"] }
+}

@@ -18,7 +18,7 @@ func TestDisplayArchitecture(t *testing.T) {
 }
 
 func TestDashboardEntryURLUsesOpenClaw68ChatRoute(t *testing.T) {
-	if got, want := dashboardEntryURL("http://127.0.0.1:18789/"), "http://127.0.0.1:18789/chat?agent=main"; got != want {
+	if got, want := dashboardEntryURL("http://127.0.0.1:18789/"), "http://127.0.0.1:18789/chat?session=agent%3Amain%3Amain"; got != want {
 		t.Fatalf("dashboard entry = %q, want %q", got, want)
 	}
 }
@@ -31,5 +31,18 @@ func TestModelTestStateMessageNormalizesLegacyUnsavedSuccess(t *testing.T) {
 	}
 	if got := modelTestStateMessage(state); got != modelRealProbeSuccessMessage {
 		t.Fatalf("model test message = %q, want %q", got, modelRealProbeSuccessMessage)
+	}
+}
+
+func TestOpenClawOperationPathKeepsMailboxConnectionTestAvailable(t *testing.T) {
+	service := &openClawService{}
+	if service.isOpenClawOperationPath("mail-agent/accounts/example/test", "POST") {
+		t.Fatal("mail connection test should not require Gateway readiness")
+	}
+	if !service.isOpenClawOperationPath("mail-agent/accounts/example/test-save", "POST") {
+		t.Fatal("test-save must remain gated because it writes synchronized configuration")
+	}
+	if !service.isOpenClawOperationPath("mail-agent/chat", "POST") {
+		t.Fatal("Mail Agent chat must require Gateway readiness")
 	}
 }

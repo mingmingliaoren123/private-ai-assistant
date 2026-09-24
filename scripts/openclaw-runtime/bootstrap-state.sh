@@ -31,7 +31,7 @@ c.update.auto={...(c.update.auto||{}), enabled:false};
 const stateDir=path.resolve(process.argv[3]);
 const openclawRepo=process.env.OPENCLAW_REPO;
 const sta100Root=openclawRepo?path.resolve(path.dirname(openclawRepo)):'';
-const managedPluginIds=['feishu','openclaw-weixin','wecom-openclaw-plugin','whatsapp'];
+const managedPluginIds=['feishu','openclaw-weixin','wecom-openclaw-plugin','whatsapp','a100-mail'];
 c.plugins ??= {};
 c.plugins.load ??= {};
 c.plugins.entries ??= {};
@@ -81,6 +81,9 @@ if (!Array.isArray(c.agents.list)) {
 }
 if (!c.agents.list.some(a=>a && a.id==='main')) c.agents.list.unshift({id:'main'});
 if (!c.agents.list.some(a=>a && a.id==='mail_reader')) c.agents.list.push({id:'mail_reader',workspace:'~/.openclaw/workspace-mail-reader',name:'mail_reader',identity:{name:'Mail Reader',emoji:'mail'}});
+for (const agent of c.agents.list) {
+  if (agent && agent.id==='mail_reader') delete agent.tools;
+}
 for (const agent of c.agents.list) if (agent && agent.id==='main') delete agent.model;
 delete c.agents.entries;
 delete c.agents.ownership;
@@ -100,12 +103,11 @@ fs.writeFileSync(p,JSON.stringify(c,null,2)+'\n');
 NODE
 chmod 600 "$CONFIG_PATH"
 
-rm -rf "$STATE_DIR/skills/sta100-mail"
 if [[ -n "${OPENCLAW_REPO:-}" ]]; then
   STA100_ROOT="$(cd "$(dirname "$OPENCLAW_REPO")" && pwd)"
   changed=0
   registry_fingerprint=""
-  for plugin_id in feishu openclaw-weixin wecom-openclaw-plugin whatsapp; do
+  for plugin_id in feishu openclaw-weixin wecom-openclaw-plugin whatsapp a100-mail; do
     source_dir="$STA100_ROOT/preinstalled-channel-plugins/$plugin_id"
     target_dir="$STATE_DIR/extensions/$plugin_id"
     [[ -f "$source_dir/openclaw.plugin.json" ]] || continue

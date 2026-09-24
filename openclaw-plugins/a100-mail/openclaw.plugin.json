@@ -1,0 +1,17 @@
+{
+  "id": "a100-mail",
+  "name": "A100 Mail Adapter",
+  "description": "Restricted local IMAP/SMTP tools for the A100 Mail Agent",
+  "activation": { "onStartup": true },
+  "contracts": { "tools": ["a100_mail"] },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "accounts": {
+        "type": "object",
+        "additionalProperties": { "type": "object", "additionalProperties": true }
+      }
+    }
+  }
+}

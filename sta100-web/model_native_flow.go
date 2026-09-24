@@ -147,8 +147,13 @@ func (a *businessAPI) saveModelConfigurationNative(w http.ResponseWriter, r *htt
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), modelOperationTimeout)
 	defer cancel()
+	if err := a.openClaw.service.WaitForModelSync(ctx); err != nil {
+		writeOpenClawError(w, err)
+		return
+	}
 	pluginChanged := false
 	endpointMode, providerBaseURL := request.EndpointMode, ""
+	apiKeySaved := request.APIKey != ""
 	var selectedModels []string
 	selectionDefault := ""
 	syncStatus := orchestrator.ModelSyncStatus{}
@@ -216,7 +221,7 @@ func (a *businessAPI) saveModelConfigurationNative(w http.ResponseWriter, r *htt
 	}
 	a.store.audit(r.Context(), "update", "setting", "model", requestOperator(r), map[string]any{"model": request.Model, "provider": request.Provider, "apiKeyUpdated": request.APIKey != ""})
 	writeJSON(w, http.StatusOK, map[string]any{
-		"saved": true, "apiKeySaved": request.APIKey != "", "modelSet": len(selectedModels) > 0,
+		"saved": true, "apiKeySaved": apiKeySaved, "modelSet": len(selectedModels) > 0,
 		"modelCount": len(selectedModels), "model": request.Model, "defaultModel": selectionDefault,
 		"provider": request.Provider, "endpointMode": endpointMode, "providerBaseUrl": providerBaseURL,
 		"gatewayRestarted": pluginChanged, "gatewayReloaded": syncStatus.State == "ready" && !pluginChanged,

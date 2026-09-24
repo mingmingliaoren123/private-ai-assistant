@@ -32,8 +32,23 @@ check_no_portable_link_placeholders() {
 }
 
 check_file "$RELEASE_DIR/bin/sta100-web"
+check_file "$RELEASE_DIR/bin/himalaya"
+host_arch="$(uname -m)"
+case "$TARGET:$host_arch" in
+  amd64:x86_64|amd64:amd64|arm64:aarch64|arm64:arm64)
+    "$RELEASE_DIR/bin/himalaya" --version 2>/dev/null | grep -q '^himalaya v2\.1\.0 ' || {
+      echo "unexpected Himalaya version: $RELEASE_DIR/bin/himalaya" >&2
+      exit 1
+    }
+    ;;
+  *)
+    strings "$RELEASE_DIR/bin/himalaya" 2>/dev/null | grep -F 'v2.1.0' >/dev/null || {
+      echo "unexpected Himalaya version marker: $RELEASE_DIR/bin/himalaya" >&2
+      exit 1
+    }
+    ;;
+esac
 check_no_portable_link_placeholders "$RELEASE_DIR/openclaw/node_modules"
-check_no_portable_link_placeholders "$RELEASE_DIR/apps/claws-mail"
 for builtin_plugin in minimax deepseek telegram; do
   manifest="$RELEASE_DIR/openclaw/dist/extensions/$builtin_plugin/openclaw.plugin.json"
   [[ -f "$manifest" ]] || { echo "missing bundled OpenClaw plugin: $manifest" >&2; exit 1; }
@@ -49,9 +64,6 @@ for dependency in \
 done
 check_no_portable_link_placeholders "$RELEASE_DIR/preinstalled-channel-plugins/openclaw-weixin/node_modules"
 check_no_portable_link_placeholders "$RELEASE_DIR/preinstalled-channel-plugins/wecom-openclaw-plugin/node_modules"
-if [[ -f "$RELEASE_DIR/apps/claws-mail/3.17.5/usr/bin/claws-mail" ]]; then
-  check_file "$RELEASE_DIR/apps/claws-mail/3.17.5/usr/bin/claws-mail"
-fi
 
 modules="${OPENCLAW_NODE_MODULES_DIR:-$RELEASE_DIR/openclaw/node_modules}"
 [[ -d "$modules" ]] || { echo "missing OpenClaw node_modules: $modules" >&2; exit 1; }

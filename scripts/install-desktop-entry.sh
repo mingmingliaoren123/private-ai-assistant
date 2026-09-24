@@ -18,9 +18,9 @@ if [[ ! -x "$ROOT/bin/sta100-web" ]]; then
   fi
 fi
 APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/128x128/apps"
+ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps"
 DESKTOP="$APP_DIR/a100-private-ai-assistant.desktop"
-ICON="$ICON_DIR/a100-private-ai-assistant.jpeg"
+ICON="$ICON_DIR/a100-private-ai-assistant.png"
 DESKTOP_DIR="${XDG_DESKTOP_DIR:-}"
 if [[ -z "$DESKTOP_DIR" ]] && command -v xdg-user-dir >/dev/null 2>&1; then
   DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || true)"
@@ -45,11 +45,13 @@ Type=Application
 Categories=Office;Network;
 StartupNotify=true
 EOF
-if [[ -f "$ROOT/assets/logo.jpeg" ]]; then
-  cp "$ROOT/assets/logo.jpeg" "$ICON"
+if [[ -f "$ROOT/assets/a100-private-ai-assistant-icon.png" ]]; then
+	cp "$ROOT/assets/a100-private-ai-assistant-icon.png" "$ICON"
+elif [[ -f "$ROOT/a100-private-ai-assistant-icon.png" ]]; then
+	cp "$ROOT/a100-private-ai-assistant-icon.png" "$ICON"
 elif [[ -f "$ROOT/logo.jpeg" ]]; then
-  # Source-tree installs keep the canonical artwork at the repository root.
-  cp "$ROOT/logo.jpeg" "$ICON"
+	# Compatibility fallback for older source trees without the rounded icon.
+	cp "$ROOT/logo.jpeg" "$ICON"
 elif [[ -f "/home/soft/gitdir/private-ai-assistant/logo.jpeg" ]]; then
   # Compatibility for the current checkout layout requested by the operator.
   cp "/home/soft/gitdir/private-ai-assistant/logo.jpeg" "$ICON"

@@ -25,7 +25,7 @@
 RELEASE_DIR=release/sta100-dev-amd64 STA100_DEPLOY_START=1 ./scripts/dev-x86.sh
 ```
 
-开发发布目录使用 x86 Go 二进制和 x86 OpenClaw 原生模块。x86 开发包默认跳过 ARM64 Claws Mail；需要时安装 x86 版本或使用 mock。
+开发发布目录使用 x86 Go 二进制和 x86 OpenClaw 原生模块。Mail Agent 不再依赖桌面邮箱客户端。
 
 ## ARM64 构建
 

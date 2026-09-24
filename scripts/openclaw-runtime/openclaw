@@ -32,18 +32,44 @@ export OPENCLAW_NO_AUTO_UPDATE=1
 mkdir -p "$OPENCLAW_HOME" "$OPENCLAW_STATE_DIR"
 
 args=("$@")
+command_name=""
+command_index=-1
 for ((i=0; i<${#args[@]}; i++)); do
   case "${args[i]}" in
     --profile) ((i+=1)) ;;
     --profile=*|--dev|--no-color|--verbose) ;;
-    update)
-      echo "OpenClaw updates are disabled in this A100 release." >&2
+    --update|--upgrade|--self-update)
+      echo "OpenClaw upgrades are disabled in this A100 release." >&2
       exit 1
       ;;
     -*) ;;
-    *) break ;;
+    *) command_name="${args[i]}"; command_index=$i; break ;;
   esac
 done
+
+case "$command_name" in
+  update|upgrade|self-update)
+    if [[ "$command_name" == "update" ]]; then
+      update_subcommand=""
+      for ((j=command_index + 1; j<${#args[@]}; j++)); do
+        case "${args[j]}" in
+          --json|--no-color|--verbose|--help|-h) ;;
+          --*) ;;
+          *) update_subcommand="${args[j]}"; break ;;
+        esac
+      done
+      if [[ -z "$update_subcommand" && " ${args[*]} " == *" --help "* ]] || [[ "$update_subcommand" == "status" ]]; then
+        :
+      else
+        echo "OpenClaw upgrades are disabled in this A100 release." >&2
+        exit 1
+      fi
+    else
+      echo "OpenClaw upgrades are disabled in this A100 release." >&2
+      exit 1
+    fi
+    ;;
+esac
 
 if [[ "${1:-}" == "gateway" && -x "$ROOT/scripts/bootstrap-state.sh" ]]; then
   OPENCLAW_REPO="$ROOT" "$ROOT/scripts/bootstrap-state.sh"

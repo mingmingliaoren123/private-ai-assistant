@@ -25,7 +25,7 @@ trap cleanup EXIT
 
 require_path() { [[ -e "$1" ]] || { echo "missing required path: $1" >&2; exit 1; }; }
 
-mkdir -p "$STAGE/opt/$PKG_NAME" "$STAGE/var/lib/$PKG_NAME" "$STAGE/usr/share/applications" "$STAGE/usr/share/icons/hicolor/128x128/apps" "$OUT_DIR"
+mkdir -p "$STAGE/opt/$PKG_NAME" "$STAGE/var/lib/$PKG_NAME" "$STAGE/usr/share/applications" "$STAGE/usr/share/icons/hicolor/256x256/apps" "$OUT_DIR"
 
 echo "building latest repository code..."
 ARM_NODE_MODULES="${OPENCLAW_NODE_MODULES_DIR:-$ROOT/.deps/openclaw/linux-arm64}"
@@ -38,9 +38,9 @@ STA100_DEPLOY_START=0 STA100_OPEN_BROWSER=0 GOOS=linux GOARCH=arm64 \
 
 RELEASE="$WORK_DIR/release"
 require_path "$RELEASE/bin/sta100-web"
+require_path "$RELEASE/bin/himalaya"
 require_path "$RELEASE/openclaw/package.json"
 require_path "$RELEASE/openclaw/dist"
-require_path "$RELEASE/apps/claws-mail"
 OPENCLAW_NODE_MODULES_DIR="$RELEASE/openclaw/node_modules" \
   "$ROOT/scripts/verify-architecture.sh" arm64 "$RELEASE" >/dev/null
 
@@ -81,6 +81,7 @@ install -m 0755 "$ROOT/scripts/launch-a100.sh" "$STAGE/opt/$PKG_NAME/scripts/lau
 cp -a "$RELEASE/apps" "$STAGE/opt/$PKG_NAME/"
 install -m 0755 "$RELEASE/scripts/sta100.sh" "$STAGE/opt/$PKG_NAME/scripts/sta100.sh"
 cp "$ROOT/logo.jpeg" "$STAGE/opt/$PKG_NAME/assets/logo.jpeg"
+cp "$ROOT/a100-private-ai-assistant-icon.png" "$STAGE/opt/$PKG_NAME/assets/a100-private-ai-assistant-icon.png"
 
 cat > "$STAGE/usr/share/applications/a100-private-ai-assistant.desktop" <<EOF
 [Desktop Entry]
@@ -92,7 +93,7 @@ Terminal=false
 Type=Application
 Categories=Office;Network;
 EOF
-cp "$ROOT/logo.jpeg" "$STAGE/usr/share/icons/hicolor/128x128/apps/a100-private-ai-assistant.jpeg"
+cp "$ROOT/a100-private-ai-assistant-icon.png" "$STAGE/usr/share/icons/hicolor/256x256/apps/a100-private-ai-assistant.png"
 
 mkdir -p "$STAGE/DEBIAN"
 cat > "$STAGE/DEBIAN/control" <<EOF
@@ -104,7 +105,7 @@ Architecture: $ARCH
 Maintainer: A100
 Depends: nodejs (>= 22.22.3)
 Description: A100 Private AI Assistant
- Local A100 configuration UI with bundled OpenClaw and Claws Mail.
+ Local A100 configuration UI with bundled OpenClaw and Mail Agent.
  Node.js is provided by the target system and is not bundled.
 EOF
 # Do not list the state directory as a dpkg conffile.  conffiles must contain
@@ -165,7 +166,6 @@ fi
 
 install -d -m 0755 "$SERVICE_STATE_DIR"
 install -d -m 0755 "$APP_ROOT/data" "$APP_ROOT/logs" "$APP_ROOT/.run"
-install -d -m 0700 "$APP_ROOT/data/claws-mail" "$APP_ROOT/data/claws-mail/home"
 if is_human_user "$service_user"; then
   service_home=$(getent passwd "$service_user" | awk -F: '{print $6}')
   printf '%s\n' "$service_user" >"$SERVICE_USER_FILE"

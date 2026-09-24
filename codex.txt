@@ -55,7 +55,7 @@ cat ~/.codex/auth.json
 
 163邮箱配置测试
 15872372996@163.com
-AMeL932Tm74sFNsE
+BMQeqYrayRZzBKxZ
 
 2909807976@qq.com
 
@@ -68,7 +68,6 @@ sk-cp-wnRFk35f7vsK5SY6bcwYcRUrMRKgdjjsNdTzeQSFQXqWN_O8O40ue2oewAXzxx_pa29ToCs8Ic
 
 sk-bc370eb433a94d058f989a5e0519aa89
 
-MeL932Tm74sFNs
 当前 Receiving mail 页面要填的
 
 字段	163 的正确值
@@ -91,21 +90,6 @@ SMTP port	自动会变成 465（如果没自动变就手动填）
 
 sk-api-JKRbc_-BvjSoVLl21Tl2c1oZZSVACX-2PdUxf4eUHBsZVA2sPvvCGoMPycKY4P8meHCIdWhdQri0wpf_SniCsnpq3zaPdDt8ZZMX-K3KjVrAJeYsKjYUY7o
 
-在arm主机上面开机自启动时 ，应用和openclaw都没有启动起来报错如下，先只分析原因：
-sqlite/transaction SQLite transaction lock wait failed
-
-
-1.通道绑定过程中如果没有绑定成功，用户关闭扫码的弹窗时给一个提示，没有绑定成功提前关闭可能导致绑定失效的提示是否更好
-
-/opt/a100-private-ai-assistant/.claws-mail目录创建后，
-启动报错：Initialize Claws Mail preferences：/opt/a100-private-ai-assistant/.claws-mail/clawsrc: Permission denied
-先分析问题给出方案，不要修改代码，等我这边确认后再修改
-修复calws mail这块启动和使用这块，逻辑和流程不要修改，
-按上面方案修改，也不要修改其它功能，切记改动引发，补充说明本机x86和arm的现有calws mail版本不变
-
-实现一个脚本在arm上面进行排查邮箱问题，如下配置claws mail客户端是可以
-正常使用的，现在只是通过A100应用补全openclaw连接信息和授权码或始终无法通过
-，授权码也是正常的，实现一个脚本到arm上面进行排查的脚本，其它信息如下
 邮箱账号
 avwainfo@avwa.com.cn
 配置来源
@@ -114,3 +98,5 @@ IMAP
 p401.chinaemail.cn:143
 SMTP
 s401.chinaemail.cn:465
+授权码
+6621d2b5so398E0w

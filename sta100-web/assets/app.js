@@ -117,6 +117,9 @@ const state = {
   mailApp: null,
   mailAppLoading: false,
   mailAppError: '',
+  mailAccounts: [],
+  mailProviders: [],
+  mailAccountsLoading: false,
   applicationDetail: '',
   modelTestResult: null,
   modelSyncMonitorToken: 0,
@@ -137,6 +140,9 @@ const state = {
   activeAgentChatID: '',
   chatAttachmentsByAgent: {},
   chatAttachments: [],
+  mailAccountDraft: null,
+  mailCredentialDraft: {password: '', authorizationCode: ''},
+  mailAgentSetupDraft: null,
   tasksLoading: false,
   tasksLoaded: false,
   showApiKey: false,
@@ -262,11 +268,12 @@ const agents = [
   ['知识检索助手', 'RAGAgent', 'support', 'book-open-check', '融合通用知识库和客户私有数据检索', ['搜索本地资料', '对比本地与互联网', '列出引用来源']],
   ['产品设计助手', 'DesignAdvisor', 'support', 'pen-tool', '产品配色、几何、人体工学和规格建议', ['生成配色建议', '检查几何参数', '整理产品规格']],
   ['骑行路线助手', 'RouteFetcher', 'support', 'route', '路线、天气、补给点和骑行计划', ['规划骑行路线', '检查天气风险', '生成补给计划']],
+  ['邮箱智能体', 'mail_reader', 'support', 'mail', '通过受控邮箱能力查看、搜索、总结和发送邮件', ['查看未读邮件', '搜索并总结邮件', '写邮件并发送']],
 ];
 
-const agentEmojis = ['🛒','💱','🚢','🧾','🛡️','🌱','✉️','💰','📦','💸','🤝','🔄','🔧','⚙️','📈','🌍','🎪','🏆','🏭','💎','📏','🛍️','🎨','🛤️'];
-const agentIDs = ['export-agent','payment-advisor','shipping-eta','invoice-agent','sinosure-advisor','cbam-calculator','email-generator','price-tracker','inventory-agent','inventory-clearance-agent','b2b-marketplace-agent','used-bike-trading-agent','repair-qa','compatibility-agent','market-analyzer','country-advisor','exhibition-advisor','team-race-advisor','supplier-aggregator','brand-value-crawler','customer-measurement-agent','rag-agent','design-advisor','route-fetcher'];
-const agentFallbackIcons = ['briefcase-business','landmark','ship','file-spreadsheet','shield-check','scale','mail-plus','chart-no-axes-combined','warehouse','package-x','store','refresh-cw','wrench','combine','chart-spline','map','calendar-search','trophy','factory','badge-check','scan-search','book-open-check','pen-tool','route'];
+const agentEmojis = ['🛒','💱','🚢','🧾','🛡️','🌱','✉️','💰','📦','💸','🤝','🔄','🔧','⚙️','📈','🌍','🎪','🏆','🏭','💎','📏','🛍️','🎨','🛤️','✉️'];
+const agentIDs = ['export-agent','payment-advisor','shipping-eta','invoice-agent','sinosure-advisor','cbam-calculator','email-generator','price-tracker','inventory-agent','inventory-clearance-agent','b2b-marketplace-agent','used-bike-trading-agent','repair-qa','compatibility-agent','market-analyzer','country-advisor','exhibition-advisor','team-race-advisor','supplier-aggregator','brand-value-crawler','customer-measurement-agent','rag-agent','design-advisor','route-fetcher','mail_reader'];
+const agentFallbackIcons = ['briefcase-business','landmark','ship','file-spreadsheet','shield-check','scale','mail-plus','chart-no-axes-combined','warehouse','package-x','store','refresh-cw','wrench','combine','chart-spline','map','calendar-search','trophy','factory','badge-check','scan-search','book-open-check','pen-tool','route','mail'];
 const defaultInternetAllowlist = ['eur-lex.europa.eu','bike-eu.com','cyclingindustry.news','eurobike.com'];
 
 const customers = [];
@@ -750,7 +757,7 @@ const englishUITranslations = [
   ['邮箱连接已保存。', 'Mailbox connection saved.'], ['尚未配置邮箱。', 'No mailbox is configured.'], ['SMTP 连通性测试成功', 'SMTP connectivity test passed'], ['SMTP 连通性测试失败', 'SMTP connectivity test failed'], ['测试 IMAP 登录', 'Test IMAP login'], ['发送邮件', 'Send email'],
   ['邮箱凭据无法解密，请重新授权邮箱', 'Mailbox credentials could not be decrypted. Authorize the mailbox again.'], ['邮箱凭据密钥不存在，请重新授权邮箱', 'The mailbox credential key is missing. Authorize the mailbox again.'],
   ['邮箱凭据密钥格式无效，请重新授权邮箱', 'The mailbox credential key is invalid. Authorize the mailbox again.'], ['该邮箱尚未完成 OpenClaw 安全授权', 'This mailbox has not completed secure OpenClaw authorization.'],
-  ['Claws Mail 账号不存在，请先在 Claws Mail 中保存账号', 'The Claws Mail account was not found. Save it in Claws Mail first.'], ['Claws Mail 账号已不存在', 'The Claws Mail account no longer exists.'],
+  ['邮箱智能体账号不存在，请先配置账号', 'The Mail Agent account was not found. Configure it first.'], ['邮箱智能体账号已不存在', 'The Mail Agent account no longer exists.'],
   ['请填写收件和发件授权码；如果两者相同，可选择共用授权码', 'Enter incoming and outgoing credentials, or choose to share one credential.'], ['邮箱地址格式无效', 'The email address is invalid.'],
   ['请完整填写 IMAP 和 SMTP 服务器及账号', 'Complete the IMAP and SMTP server and account fields.'], ['邮箱服务器端口无效', 'The mail server port is invalid.'],
   ['邮箱账号标识无效', 'The mailbox identifier is invalid.'], ['OpenClaw 邮箱授权不存在', 'The OpenClaw mailbox authorization does not exist.'], ['不支持的邮箱凭据文件版本', 'The mailbox credential file version is not supported.'],
@@ -890,7 +897,7 @@ async function openOpenClawDashboard() {
   }
   let url = '';
   try {
-    const dashboard = await apiFetch('/api/v1/openclaw/dashboard');
+    const dashboard = await apiFetch(`/api/v1/openclaw/dashboard?lang=${encodeURIComponent(state.lang==='en'?'en':'zh')}`);
     if (dashboard?.modelConfigurationRequired) {
 	  if (popup) popup.close();
 	  setPage('model');
@@ -1226,6 +1233,7 @@ async function loadOpenClawStatus(force = false) {
 
 async function loadOpenClawOperationState(force = false) {
 	if (state.openClawOperationStateLoading) return state.openClawOperationState;
+	const previousKey = `${state.openClawOperationState?.gateway?.state || ''}|${state.openClawOperationState?.gateway?.ready ? 'ready' : 'not-ready'}|${state.openClawOperationState?.operation?.id || ''}|${state.openClawOperationState?.operation?.phase || ''}`;
 	state.openClawOperationStateLoading = true;
 	try {
 		state.openClawOperationState = await apiFetch('/api/v1/openclaw/operation-state');
@@ -1237,7 +1245,8 @@ async function loadOpenClawOperationState(force = false) {
 	} finally {
 		state.openClawOperationStateLoading = false;
 		syncOpenClawGatePrompt();
-		if (isSettingsPage('channels') || isSettingsPage('model') || isSettingsPage('system')) renderPage();
+		const currentKey = `${state.openClawOperationState?.gateway?.state || ''}|${state.openClawOperationState?.gateway?.ready ? 'ready' : 'not-ready'}|${state.openClawOperationState?.operation?.id || ''}|${state.openClawOperationState?.operation?.phase || ''}`;
+		if (previousKey !== currentKey && (isSettingsPage('channels') || isSettingsPage('model') || isSettingsPage('system'))) renderPage();
 	}
 	const gatewayState = String(state.openClawOperationState?.gateway?.state || '');
 	if (state.openClawOperationState?.operation || Object.keys(state.channelActionLoading || {}).length > 0 || ['starting', 'restarting', 'failed'].includes(gatewayState)) {
@@ -1252,7 +1261,7 @@ function monitorOpenClawOperationState() {
 	if (state.openClawOperationMonitor) return;
 	state.openClawOperationMonitor = window.setInterval(() => {
 		void loadOpenClawOperationState(true);
-	}, 1800);
+	}, 3500);
 }
 
 function stopOpenClawOperationMonitor() {
@@ -1261,36 +1270,92 @@ function stopOpenClawOperationMonitor() {
 	state.openClawOperationMonitor = null;
 }
 
-function isOpenClawControlPage() {
-  if (['model', 'channels', 'agents', 'email'].includes(state.page)) return true;
-  return state.page === 'settings' && ['model', 'channels', 'email'].includes(state.settingsTab);
+function openClawCapabilityBlockReason(capability) {
+  const operationState = state.openClawOperationState || {};
+  const gatewayState = String(operationState.gateway?.state || '').toLowerCase();
+  const operation = operationState.operation;
+  const modelSyncing = String(state.openClawModels?.gatewaySyncState || '').toLowerCase() === 'syncing';
+  const dependent = new Set(['chat', 'model-write', 'channel-write', 'mail-chat', 'mail-config-write', 'dashboard']);
+  if (['starting', 'restarting', 'failed'].includes(gatewayState) && dependent.has(capability)) {
+    return {
+      title: gatewayState === 'failed' ? text('OpenClaw 启动失败', 'OpenClaw failed to start') : gatewayState === 'restarting' ? text('OpenClaw 正在重启', 'OpenClaw is restarting') : text('OpenClaw 正在启动', 'OpenClaw is starting'),
+      message: gatewayState === 'failed'
+        ? text('本地功能仍可使用；请在系统页面恢复 Gateway 后再执行此操作。', 'Local features remain available. Recover the Gateway from System before performing this action.')
+        : text('当前操作依赖 Gateway，请等待它恢复后再试。', 'This action depends on the Gateway. Wait for it to recover and try again.'),
+    };
+  }
+  if (modelSyncing && ['chat', 'model-write', 'channel-write', 'mail-chat'].includes(capability)) {
+    return {
+      title: text('OpenClaw 正在同步模型', 'OpenClaw is applying the model configuration'),
+      message: text('模型配置尚未应用完成，当前操作会在同步结束后可用。', 'The model configuration is still being applied. This action will be available after synchronization completes.'),
+    };
+  }
+  if (operation?.kind === 'gateway-restart' && dependent.has(capability)) {
+    return {
+      title: text('OpenClaw 正在重启', 'OpenClaw is restarting'),
+      message: text('请等待 Gateway 恢复后再执行此操作。', 'Wait for the Gateway to recover before performing this action.'),
+    };
+  }
+  if (operation && capability === 'model-write' && operation.kind !== 'model-config') {
+    return {
+      title: text('OpenClaw 正在处理操作', 'OpenClaw operation in progress'),
+      message: text('已有 OpenClaw 操作正在处理，请完成后再修改模型。', 'Another OpenClaw operation is in progress. Wait for it to finish before changing models.'),
+    };
+  }
+  if (operation && capability === 'channel-write' && operation.kind !== 'channel-config') {
+    return {
+      title: text('OpenClaw 正在处理操作', 'OpenClaw operation in progress'),
+      message: text('已有 OpenClaw 操作正在处理，请完成后再修改通道。', 'Another OpenClaw operation is in progress. Wait for it to finish before changing channels.'),
+    };
+  }
+  return null;
+}
+
+function blockOpenClawCapability(capability) {
+  const reason = openClawCapabilityBlockReason(capability);
+  if (!reason) return false;
+  toast(reason.title, reason.message, 'warning');
+  return true;
 }
 
 function syncOpenClawGatePrompt() {
   const backdrop = document.getElementById('gatewayBlockBackdrop');
-  if (!backdrop) return;
+  const banner = document.getElementById('openClawStatusBanner');
+  if (!backdrop && !banner) return;
   const gatewayState = String(state.openClawOperationState?.gateway?.state || '').toLowerCase();
-  const shouldShow = isOpenClawControlPage() && ['starting', 'restarting', 'failed'].includes(gatewayState);
+  const modelSyncing = String(state.openClawModels?.gatewaySyncState || '').toLowerCase() === 'syncing';
+  const gatewayBlocked = ['starting', 'restarting', 'failed'].includes(gatewayState);
+  const shouldShow = gatewayBlocked || modelSyncing;
+  const gateState = gatewayBlocked ? gatewayState : modelSyncing ? 'model-syncing' : '';
   const previous = state.openClawGatePromptState;
-  state.openClawGatePromptState = shouldShow ? gatewayState : '';
-  backdrop.hidden = !shouldShow;
-  if (!shouldShow) return;
-  const title = document.getElementById('gatewayBlockTitle');
-  const message = document.getElementById('gatewayBlockMessage');
-  const iconSlot = document.getElementById('gatewayBlockIcon');
-  const actions = document.getElementById('gatewayBlockActions');
+  state.openClawGatePromptState = shouldShow ? gateState : '';
   const restarting = gatewayState === 'restarting';
   const failed = gatewayState === 'failed';
-  if (title) title.textContent = failed
-    ? text('OpenClaw 启动失败', 'OpenClaw failed to start')
-    : restarting ? text('OpenClaw 正在重启', 'OpenClaw is restarting') : text('OpenClaw 正在启动', 'OpenClaw is starting');
-  if (message) message.textContent = failed
-    ? text('Gateway 未能就绪，请前往系统页面查看状态或重启。恢复后此提示会自动关闭。', 'The Gateway is not ready. Check its status or restart it from System; this prompt closes automatically after recovery.')
-    : restarting ? text('Gateway 重启期间暂不能操作模型、通道或聊天，完成后此提示会自动关闭。', 'Model, channel, and chat actions are paused while the Gateway restarts. This prompt closes automatically when it is ready.')
-      : text('Gateway 启动期间暂不能操作模型、通道或聊天，完成后此提示会自动关闭。', 'Model, channel, and chat actions are paused while the Gateway starts. This prompt closes automatically when it is ready.');
-  if (iconSlot) iconSlot.innerHTML = icon(failed ? 'triangle-alert' : restarting ? 'refresh-cw' : 'loader-circle');
-  if (actions) actions.innerHTML = failed ? `<button class="button small" data-action="gateway-open-system">${icon('settings-2')}${text('打开系统页面', 'Open System')}</button>` : '';
-  if (previous !== gatewayState || shouldShow) applyIcons();
+  const syncing = modelSyncing && !gatewayBlocked;
+  // Keep the legacy backdrop permanently closed. Runtime failures are
+  // reported without trapping the user on a page; individual actions use
+  // capability guards before they submit a request.
+  if (backdrop) backdrop.hidden = true;
+  if (!banner) return;
+  banner.hidden = !shouldShow;
+  banner.dataset.state = gateState;
+  const copy = document.getElementById('openClawStatusCopy');
+  const iconSlot = document.getElementById('openClawStatusIcon');
+  const action = document.getElementById('openClawStatusAction');
+  if (!shouldShow) return;
+  if (copy) copy.textContent = syncing
+    ? text('OpenClaw 正在应用模型配置；模型写入和依赖新配置的聊天暂时暂停。', 'OpenClaw is applying the model configuration; model writes and chats that depend on it are temporarily paused.')
+    : failed
+      ? text('OpenClaw 启动失败；本地功能仍可使用，模型、通道和聊天操作需要恢复 Gateway。', 'OpenClaw failed to start; local features remain available, while model, channel, and chat actions need the Gateway to recover.')
+      : restarting
+        ? text('OpenClaw 正在重启；本地功能仍可使用，相关 AI 操作会在恢复后自动可用。', 'OpenClaw is restarting; local features remain available and dependent AI actions will return when it recovers.')
+        : text('OpenClaw 正在启动；本地功能仍可使用，相关 AI 操作会在恢复后自动可用。', 'OpenClaw is starting; local features remain available and dependent AI actions will return when it recovers.');
+  if (iconSlot) iconSlot.innerHTML = icon(failed ? 'triangle-alert' : syncing ? 'settings-2' : restarting ? 'refresh-cw' : 'loader-circle');
+  if (action) {
+    action.hidden = !failed;
+    action.innerHTML = failed ? `${icon('settings-2')}${text('打开系统页面', 'Open System')}` : '';
+  }
+  if (previous !== gateState || shouldShow) applyIcons();
 }
 
 async function loadOpenClawModels(force = false) {
@@ -1307,6 +1372,7 @@ async function loadOpenClawModels(force = false) {
     state.openClawModelsLoading = false;
     if (isSettingsPage('model') || isSettingsPage('channels')) renderPage();
     syncOpenClawTopbarEntry();
+    syncOpenClawGatePrompt();
   }
   return state.openClawModels;
 }
@@ -1315,12 +1381,14 @@ function monitorModelGatewaySync(syncState) {
   if (syncState !== 'syncing') return;
   const token = ++state.modelSyncMonitorToken;
   const startedAt = Date.now();
+  syncOpenClawGatePrompt();
   void (async () => {
     let delay = 2000;
     while (token === state.modelSyncMonitorToken && Date.now() - startedAt < 3 * 60 * 1000) {
       await new Promise(resolve => window.setTimeout(resolve, delay));
       if (token !== state.modelSyncMonitorToken) return;
       const models = await loadOpenClawModels(true);
+      await loadOpenClawOperationState(true).catch(() => null);
       const current = models?.gatewaySyncState || '';
       if (current === 'ready') {
         toast(text('OpenClaw 模型同步完成', 'OpenClaw model sync complete'), text('Gateway 已应用最新模型配置。', 'The Gateway has applied the latest model configuration.'), 'success');
@@ -1684,7 +1752,7 @@ function overviewContentStatusLabel(item={}) {
 }
 
 function businessOpenClawAgents() {
-  return (state.openClawAgents || []).filter(agent => !agent.isDefault && agent.visibility !== 'system');
+  return (state.openClawAgents || []).filter(agent => !agent.isDefault && agent.visibility !== 'system' && agent.id !== 'mail_reader');
 }
 
 function humanDateTime(value, fallback = '暂无记录') {
@@ -2488,8 +2556,7 @@ function renderSettingsContent(tab) {
     const health = state.systemHealth;
     const version = health?.build?.version || '1.0.0';
     const architecture = health?.runtime?.archLabel || text('读取中', 'Loading');
-    const buildTime = health?.build?.time ? formatLocalizedDateTime(health.build.time) : text('读取中', 'Loading');
-    return `<section class="panel"><header class="panel-head"><div><h3>${text('升级', 'Upgrade')}</h3><p>${text('支持手动导入离线升级包，不启用在线热升级。', 'Supports manual offline upgrade packages; online hot upgrades are disabled.')}</p></div><span class="badge neutral">${text('离线升级', 'Offline')}</span></header><div class="setting-row"><span class="setting-icon">${icon('package-check')}</span><div class="setting-copy"><strong>${text('当前版本', 'Current version')}</strong><span>${escapeHTML(version)} · ${escapeHTML(architecture)} · Build ${escapeHTML(buildTime)}</span></div><span class="setting-value">${text('运行正常', 'Running')}</span></div><div class="setting-row"><span class="setting-icon">${icon('shield-check')}</span><div class="setting-copy"><strong>${text('升级保护', 'Upgrade safety')}</strong><span>${text('安装前校验签名、版本、架构和磁盘空间，并自动创建快照。', 'Verifies signature, version, architecture and disk space, then creates a snapshot before installing.')}</span></div>${badge('Active')}</div><div class="setting-row"><span class="setting-icon">${icon('upload')}</span><div class="setting-copy"><strong>${text('导入离线升级包', 'Import offline package')}</strong><span>${text('选择本机 .zip 包，校验通过并确认后安装。', 'Choose a local .zip package, verify it, then confirm installation.')}</span></div><button class="button primary small" data-action="offline-upgrade">${icon('upload')}${text('选择升级包', 'Choose package')}</button></div></section>`;
+    return `<section class="panel"><header class="panel-head"><div><h3>${text('升级', 'Upgrade')}</h3><p>${text('支持手动导入离线升级包，不启用在线热升级。', 'Supports manual offline upgrade packages; online hot upgrades are disabled.')}</p></div><span class="badge neutral">${text('离线升级', 'Offline')}</span></header><div class="setting-row"><span class="setting-icon">${icon('package-check')}</span><div class="setting-copy"><strong>${text('当前版本', 'Current version')}</strong><span>${escapeHTML(version)} · ${escapeHTML(architecture)}</span></div><span class="setting-value">${text('运行正常', 'Running')}</span></div><div class="setting-row"><span class="setting-icon">${icon('shield-check')}</span><div class="setting-copy"><strong>${text('升级保护', 'Upgrade safety')}</strong><span>${text('安装前校验签名、版本、架构和磁盘空间，并自动创建快照。', 'Verifies signature, version, architecture and disk space, then creates a snapshot before installing.')}</span></div>${badge('Active')}</div><div class="setting-row"><span class="setting-icon">${icon('upload')}</span><div class="setting-copy"><strong>${text('导入离线升级包', 'Import offline package')}</strong><span>${text('选择本机 .zip 包，校验通过并确认后安装。', 'Choose a local .zip package, verify it, then confirm installation.')}</span></div><button class="button primary small" data-action="offline-upgrade">${icon('upload')}${text('选择升级包', 'Choose package')}</button></div></section>`;
   };
   switch (state.settingsTab) {
     case 'channels': return renderChannelSettings();
@@ -2551,46 +2618,12 @@ function renderMemoryPage() {
 }
 
 function renderEmailSettings() {
-  return renderMailboxAuthorizationPanel();
+  const diag = state.emailDiagnostics || {};
+  return `<section class="panel email-panel"><header class="panel-head"><div><h3>${icon('mail')}${text('邮箱智能体','Mail Agent email')}</h3><p>${text(`已配置 ${diag.mailAccounts || 0} 个账号；凭据请通过邮箱智能体的独立安全弹窗保存。`,` ${diag.mailAccounts || 0} account(s) configured; save credentials through the Mail Agent secure dialog.`)}</p>${!state.modelConfigured?`<small class="model-inline-hint">${text('请先配置并测试可用模型，再打开邮箱智能体。','Configure and test an available model before opening Mail Agent.')}</small>`:''}</div><button class="button primary small" data-action="open-mail-agent">${icon('message-circle')}${text('打开邮箱智能体','Open Mail Agent')}</button></header></section>`;
 }
 
 function mailboxAccounts() {
-  return Array.isArray(state.emailDiagnostics?.clawsAccountList) ? state.emailDiagnostics.clawsAccountList.filter(account=>account.source === 'claws-mail') : [];
-}
-
-function renderMailboxAuthorizationPanel(options = {}) {
-  const diag = state.emailDiagnostics || {};
-  const accounts = mailboxAccounts();
-  const loading = state.emailDiagnosticsLoading;
-  const applicationDetail = options.context === 'application-detail';
-  const rows = accounts.map(account => {
-    const ready = Boolean(account.ready);
-    const statusLabel = ready ? text('可作为预填信息', 'Available as prefill') : text('需要在聊天中补充', 'Complete in chat');
-    const statusClass = ready ? 'green' : 'amber';
-    const sourceHint = text('仅读取 Claws Mail 的非敏感账号和服务器信息；邮箱操作始终由 OpenClaw 原生功能执行。', 'Only non-sensitive account and server details are read from Claws Mail; OpenClaw native email handles every mailbox operation.');
-    const incomingProtocol = String(account.protocol || 'imap').toUpperCase();
-    const serverEndpoint = (host, port) => {
-      const value = String(host || '').trim();
-      if (!value) return '-';
-      // Claws Mail may persist the port in receive_server/smtp_server and in
-      // the separate port field. Do not render an invalid host:port:port.
-      if (/:\d+$/.test(value)) return value;
-      return `${value}:${port || '-'}`;
-    };
-    const server = `${incomingProtocol} ${serverEndpoint(account.imapHost, account.imapPort)} · SMTP ${serverEndpoint(account.smtpHost, account.smtpPort)}`;
-    const confirmHint = text('选择此账号后，OpenClaw 会先向你确认，再使用这些非敏感信息初始化原生邮箱配置。缺少授权码或密码时请在聊天中提供。', 'After you choose this account, OpenClaw asks for confirmation before using these non-sensitive details to initialize its native mail setup. Provide any missing password or authorization code in chat.');
-    return `<div class="setting-row mailbox-account-row"><span class="setting-icon">${icon(ready ? 'mail-check' : 'mail-warning')}</span><div class="setting-copy"><div class="mailbox-title-line"><strong>${escapeHTML(account.label || account.address || account.id)}</strong><span class="badge neutral">Claws Mail</span></div><span>${escapeHTML(account.address || '')}</span><span>${escapeHTML(server)}</span><span>${sourceHint}</span><span>${confirmHint}</span></div><div class="mailbox-account-actions"><span class="badge ${statusClass}">${statusLabel}</span></div></div>`;
-  }).join('');
-  const empty = `<div class="mailbox-empty"><span class="setting-icon">${icon('mail-plus')}</span><div><strong>${text('尚未发现 Claws Mail 邮箱账号', 'No Claws Mail account was found')}</strong><p>${text('请先启动 Claws Mail 并保存邮箱账号。也可以直接在 OpenClaw 聊天中按原生流程配置新邮箱。', 'Start Claws Mail and save an account, or configure a new mailbox through OpenClaw native chat setup.')}</p></div></div>`;
-  const heading = text('A100 Claws Mail 邮箱', 'A100 Claws Mail');
-  const description = applicationDetail
-    ? text('A100 只管理 Claws Mail 应用；OpenClaw 使用原生邮箱功能。', 'A100 manages the Claws Mail app only; OpenClaw uses native email.')
-    : accounts.length ? text('可读取 Claws Mail 的非敏感账号信息作为 OpenClaw 原生配置预填，需用户确认后使用。', 'Non-sensitive Claws Mail account details can prefill OpenClaw native setup after user confirmation.') : text('配置 Claws Mail 后可在此发现账号，也可以在 OpenClaw 聊天中配置新邮箱。', 'Save an account in Claws Mail to discover it here, or configure a new mailbox through OpenClaw chat.');
-  return `<section class="panel email-panel${applicationDetail ? ' application-integration-panel' : ''}"><header class="panel-head"><div><h3>${icon(accounts.length ? 'mail-check' : 'mail')}${heading}</h3><p>${description}</p></div><div class="inline-actions"><button class="button small" data-action="refresh-mailboxes">${icon('refresh-cw')}${text('重新扫描', 'Rescan')}</button></div></header>
-    <div class="chip-row email-diag-row"><span class="badge green">${icon('workflow')}${text('OpenClaw 原生邮箱', 'OpenClaw native email')}</span><span class="badge ${accounts.length ? 'green' : 'neutral'}">${icon('mail')}${text(`发现 ${accounts.length} 个 Claws Mail 账号`, `${accounts.length} Claws Mail account(s) found`)}</span><span class="badge neutral">${icon('shield-check')}${text('A100 不保存邮箱凭据', 'A100 stores no mailbox credentials')}</span></div>
-    ${loading && !accounts.length ? `<div class="empty-state"><p>${text('正在读取邮箱账号...', 'Loading mailbox accounts...')}</p></div>` : rows || empty}
-    <div class="mailbox-empty"><span class="setting-icon">${icon('message-circle')}</span><div><strong>${text('需要授权码、密码或新账号？请在 OpenClaw 聊天中完成。', 'Need a password, authorization code, or a new account? Complete it in OpenClaw chat.')}</strong><p>${text('选择 Claws Mail 账号时，OpenClaw 会先向你确认；选择新账号时按原生询问流程配置。', 'OpenClaw confirms before using a Claws Mail account; new accounts follow the native setup flow.')}</p></div></div>
-  </section>`;
+  return Array.isArray(state.mailAccounts) ? state.mailAccounts : [];
 }
 
 function maybeOpenMailboxDeepLink() {
@@ -2602,39 +2635,105 @@ function maybeOpenMailboxDeepLink() {
   url.searchParams.delete('authorize');
   url.searchParams.delete('mailbox');
   history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
-  toast(text('邮箱账号来源已更新', 'Mailbox source updated'), text('请在 OpenClaw 聊天中确认 Claws Mail 账号并完成原生邮箱配置。', 'Confirm the Claws Mail account in OpenClaw chat and complete native mail setup.'), 'info');
+  toast(text('邮箱账号来源已更新', 'Mailbox source updated'), text('请在邮箱智能体聊天中确认账号并完成配置。', 'Confirm the Mail Agent account and complete setup in chat.'), 'info');
 }
 
 async function loadMailApp() {
   if (state.mailAppLoading) return;
   state.mailAppLoading = true; state.mailAppError = '';
-  try { state.mailApp = await apiFetch('/api/v1/apps/mail'); }
+  try {
+    const [app, accountData, providerData] = await Promise.all([
+      apiFetch('/api/v1/apps/mail'),
+      apiFetch('/api/v1/mail-agent/accounts'),
+      apiFetch('/api/v1/mail-agent/providers'),
+    ]);
+    state.mailApp = app;
+    state.mailAccounts = accountData.accounts || [];
+    state.mailProviders = providerData.providers || [];
+  }
   catch (e) { state.mailAppError = e.message || 'Failed to load application status'; }
   finally { state.mailAppLoading = false; if (state.page === 'apps') renderPage(); }
 }
-async function mailAppAction(action) {
-  try { state.mailApp = await apiFetch(`/api/v1/apps/mail/${action}`, { method:'POST', body:'{}' }); renderPage(); toast(text('操作完成','Operation completed'), text(`Claws Mail ${action} 已更新`,`Claws Mail ${action} updated`), 'success'); }
-  catch (e) { toast(text('操作失败','Operation failed'), e.message, 'warning'); }
-}
 function renderAppsPage() {
   const a = state.mailApp || {};
-  const status = state.mailAppLoading ? text('正在读取状态','Loading status') : state.mailAppError || (a.running ? text('运行中','Running') : a.installed ? text('已安装，未启动','Installed, stopped') : text('未安装','Not installed'));
-  const runtimeHint = !a.installed ? `<div class="model-warning"><span>${icon('triangle-alert')}${text('当前主机未安装 Claws Mail。安装桌面包后可从此处启动。','Claws Mail is not installed on this host. Install the desktop package to start it here.')}</span></div>` : '';
-  if (state.applicationDetail === 'claws-mail') return renderClawsMailDetail(a, runtimeHint);
-  return `<section class="panel application-list-panel"><header class="panel-head"><div><h2>${text('应用','Application')}</h2><p>${text('管理随包应用的安装、运行和应用内功能。','Manage bundled applications, runtime status, and app-specific features.')}</p></div><button class="button small" data-action="refresh-mail-app">${icon('refresh-cw')}${text('刷新','Refresh')}</button></header>${runtimeHint}
-  <article class="app-card setting-row"><span class="setting-icon application-icon">${icon('mail')}</span><div class="setting-copy"><div class="application-title-line"><strong>Claws Mail</strong><span class="badge ${a.running ? 'green' : a.installed ? 'neutral' : 'amber'}">${escapeHTML(status)}</span></div><span>${text('轻量级桌面邮箱客户端，支持 IMAP、POP3、SMTP 和多账户。','Lightweight desktop mail client with IMAP, POP3, SMTP and multi-account support.')}</span></div><div class="inline-actions application-list-actions">
-  ${a.running ? `<button class="button small" data-action="stop-mail-app">${icon('square')}${text('停止','Stop')}</button>` : `<button class="button primary small" data-action="start-mail-app">${icon('play')}${text('启动','Start')}</button>`}
-  ${a.installed ? '' : `<button class="button small" data-action="install-mail-app">${icon('download')}${text('安装','Install')}</button>`}
-  </div></article></section>`;
+  const status = state.mailAppLoading ? text('正在读取状态','Loading status') : state.mailAppError || (state.modelConfigured ? text('可用','Ready') : text('请先配置模型','Model required'));
+  return `<section class="panel application-list-panel"><header class="panel-head"><div><h2>${text('应用','Application')}</h2><p>${text('使用 A100 内置智能体处理本地邮箱。','Use the built-in A100 agent to work with local mail accounts.')}</p></div><button class="button small" data-action="refresh-mail-app">${icon('refresh-cw')}${text('刷新','Refresh')}</button></header>
+  <article class="app-card setting-row"><span class="setting-icon application-icon">${icon('mail')}</span><div class="setting-copy"><div class="application-title-line"><strong>${text('邮箱智能体','Mail Agent')}</strong><span class="badge ${state.modelConfigured ? 'green' : 'amber'}">${escapeHTML(status)}</span></div><span>${text('通过 mail_reader Agent 查看、搜索、总结和发送多账号邮件。','Use the mail_reader Agent to read, search, summarize, and send mail across accounts.')}</span><small>${text(`已配置 ${state.mailAccounts.length} 个邮箱账号`,`${state.mailAccounts.length} mail account(s) configured`)}</small><small id="mailAgentModelHint" class="model-inline-hint" ${state.modelConfigured?'hidden':''}>${text('请先配置并测试可用模型，然后即可使用邮箱智能体。','Configure and test an available model before using Mail Agent.')}</small></div><div class="inline-actions application-list-actions"><button class="button" data-action="manage-mail-accounts">${icon('settings-2')}${text('邮箱账号','Mail accounts')}</button><button class="button primary" data-action="open-mail-agent">${icon('message-circle')}${text('打开邮箱智能体','Open Mail Agent')}</button></div></article></section>`;
 }
 
-function renderClawsMailDetail(app, runtimeHint) {
-  const installedLabel = app.installed ? text('已安装', 'Installed') : text('未安装', 'Not installed');
-  const runningLabel = app.running ? text('运行中', 'Running') : text('未运行', 'Stopped');
-  const actions = `${app.running ? `<button class="button small" data-action="stop-mail-app">${icon('square')}${text('停止','Stop')}</button>` : `<button class="button primary small" data-action="start-mail-app">${icon('play')}${text('启动','Start')}</button>`}${app.installed ? '' : `<button class="button small" data-action="install-mail-app">${icon('download')}${text('安装','Install')}</button>`}`;
-  return `<div class="application-detail-page"><div class="application-breadcrumb"><button class="button ghost small" data-action="back-app-list">${icon('arrow-left')}${text('返回应用列表','Back to applications')}</button><span>${text('应用','Application')} / <strong>Claws Mail</strong></span></div><section class="panel application-detail-header"><div class="application-detail-summary"><span class="setting-icon application-detail-icon">${icon('mail')}</span><div><h2>Claws Mail</h2><p>${text('轻量级桌面邮箱客户端，支持 IMAP、POP3、SMTP 和多账户。','Lightweight desktop mail client with IMAP, POP3, SMTP and multi-account support.')}</p><div class="application-meta"><span class="badge ${app.installed ? 'green' : 'amber'}">${installedLabel}</span><span class="badge ${app.running ? 'green' : 'neutral'}">${runningLabel}</span><span class="badge neutral">3.17.5</span></div></div><div class="inline-actions application-detail-actions"><button class="button small" data-action="refresh-mail-app">${icon('refresh-cw')}${text('刷新','Refresh')}</button>${actions}</div></div></section>${runtimeHint}</div>`;
+function openMailAgent() { if(!state.modelConfigured){const hint=document.getElementById('mailAgentModelHint');if(hint)hint.hidden=false;toast(text('请先配置模型','Configure a model first'),text('邮箱智能体需要可用模型；邮箱账号仍可管理。','Mail Agent needs an available model. Mail accounts can still be managed.'),'warning');return}state.activeAgentChatID='mail_reader';openModal({title:text('邮箱智能体','Mail Agent'),eyebrow:'OPENCLAW / MAIL_READER',wide:true,body:renderMailAgentChatBody(),footer:`<div class="ai-disclaimer">${icon('triangle-alert')}<span>${text('当前应用内容由 AI 生成，请仔细甄别。','Some content in this application is AI-generated. Please review it carefully.')}</span></div>`});wireMailAgentChat();void loadMailAgentHistory();void loadOpenClawOperationState();if(!state.openClawModels&&!state.openClawModelsLoading)void loadOpenClawModels(true).then(refreshMailAgentChat)}
+
+function renderMailAccountRows() {
+  if (!state.mailAccounts.length) return `<div class="empty-state compact-empty"><p>${text('尚未配置邮箱账号。可在邮箱智能体聊天中用自然语言开始配置。','No mail account configured. Start setup in the Mail Agent chat.')}</p></div>`;
+  const statusLabel=value=>({ready:text('可用','Ready'),secret_required:text('需要安全凭据','Secure credential required'),disabled:text('已停用','Disabled')}[value]||value);
+  return state.mailAccounts.map(account => `<div class="setting-row mailbox-account-row"><span class="setting-icon">${icon(account.hasSecret ? 'mail-check' : 'mail-warning')}</span><div class="setting-copy"><strong>${escapeHTML(account.label || account.address)}</strong><span>${escapeHTML(account.address)} · ${escapeHTML(account.provider || 'generic')} · ${escapeHTML(account.imapHost)}:${account.imapPort}</span><span>${escapeHTML(statusLabel(account.status || (account.hasSecret ? 'ready' : 'secret_required')))}</span></div><div class="inline-actions"><button class="button small" data-action="edit-mail-account" data-id="${escapeAttr(account.id)}">${icon('pencil')}${text('编辑','Edit')}</button><button class="button small" data-action="test-mail-account" data-id="${escapeAttr(account.id)}" ${account.hasSecret?'':'disabled'}>${icon('plug-zap')}${text('测试','Test')}</button><button class="icon-button" title="${text('删除账号','Delete account')}" aria-label="${text('删除账号','Delete account')}" data-action="delete-mail-account" data-id="${escapeAttr(account.id)}">${icon('trash-2')}</button></div></div>`).join('');
 }
 
+function openMailAccountsModal() {
+  openModal({title:text('邮箱智能体账号','Mail Agent accounts'),eyebrow:'MAIL AGENT / ACCOUNTS',wide:true,body:`<div class="mailbox-security-note">${icon('shield-check')}<div><strong>${text('凭据独立保护','Credentials are isolated')}</strong><p>${text('密码和授权码只进入独立安全存储，不会写入聊天记录、模型上下文或日志。','Passwords and authorization codes use isolated secure storage and never enter chat history, model context, or logs.')}</p></div></div><div class="section-head"><h3>${text('邮箱账号','Mail accounts')}</h3><button class="button primary small" data-action="new-mail-account">${icon('plus')} ${text('新增账号','New account')}</button></div><div class="mail-account-list">${renderMailAccountRows()}</div>`,footer:`<button class="button" data-action="close-modal">${text('关闭','Close')}</button>`});
+}
+
+async function prepareMailAccountChange(id, action){
+  const account=state.mailAccounts.find(item=>item.id===id);if(!account)return;
+  try{
+    const activity=await apiFetch(`/api/v1/mail-agent/accounts/${encodeURIComponent(id)}/activity`);
+    if(activity.active){toast(text('账号仍在使用','Account is in use'),text('该账号存在正在运行的邮件任务。请等待任务完成后再编辑或删除。','A mail task is running for this account. Wait for it to finish before editing or deleting.'),'warning');return}
+    const label=account.label||account.address;
+    const prompt=action==='delete'?text(`确认删除邮箱账号“${label}”？请确认没有需要保留的邮件任务。`,`Delete “${label}”? Confirm there are no mail tasks that need to be preserved.`):text(`确认编辑邮箱账号“${label}”？请确认没有正在运行或依赖该账号配置的任务。`,`Edit “${label}”? Confirm no task is running or depends on this account configuration.`);
+    if(!window.confirm(prompt))return;
+    if(action==='edit')openMailAccountForm(account);
+    else {await apiFetch(`/api/v1/mail-agent/accounts/${encodeURIComponent(id)}`,{method:'DELETE'});await loadMailApp();openMailAccountsModal();toast(text('账号已删除','Account deleted'),text('邮箱账号及其安全凭据已从本机移除。','The mail account and its secure credential were removed from this device.'),'success')}
+  }catch(e){toast(action==='delete'?text('删除失败','Delete failed'):text('无法编辑账号','Unable to edit account'),e.message,'warning')}
+}
+
+function openMailAccountForm(account = {}, options = {}) {
+  if (!options.preserveDraft) {
+    state.mailAccountDraft = {...account};
+    state.mailCredentialDraft = {password: '', authorizationCode: ''};
+  } else {
+    account = state.mailAccountDraft || account;
+  }
+  const providers=state.mailProviders.length?state.mailProviders:[{id:'custom',name:text('自定义邮箱','Custom mail')}];
+  const editing=Boolean(account.id), providerLabel=v=>state.lang==='en'?(v.nameEn||v.name):(v.name||v.nameEn);
+  const draftCredentialReady = Boolean(state.mailCredentialDraft.password || state.mailCredentialDraft.authorizationCode);
+  const existingCredential = Boolean(account.hasSecret);
+  const draft=state.mailCredentialDraft||{};
+  const credentialNote=existingCredential&&!draftCredentialReady
+    ? text('已有凭据已安全保存，不显示原文；留空表示保持当前凭据。','A saved credential is never shown; leave both fields blank to keep it.')
+    : text('密码和授权码二选一即可；凭据不会写入聊天记录、模型上下文或日志。','Enter either a password or an authorization code. Credentials never enter chat history, model context, or logs.');
+  const body=`<div class="mail-account-form"><div id="mailAccountTestError" class="mail-account-test-error" role="status" hidden></div><input id="mailAccountId" value="${escapeAttr(account.id || '')}" hidden><section class="mail-account-section"><h3>${text('基础信息','Basic information')}</h3><div class="mail-account-grid mail-account-basic-grid">${inputField(text('账号名称','Account label'),account.label||'',true,false,'text','mailLabel')}${inputField(text('邮箱地址','Email address'),account.address||'',true,false,'email','mailAddress')}${inputField(text('用户名','Username'),account.username||account.address||'',true,false,'text','mailUsername')}${selectField(text('服务商','Provider'),providers.map(v=>({value:v.id,label:providerLabel(v)})),false,'mailProvider',account.provider||'custom')}</div></section><section class="mail-account-section"><h3>${text('接收邮件（IMAP）','Incoming mail (IMAP)')}</h3><div class="mail-account-grid mail-account-endpoint-grid">${inputField(text('IMAP 主机','IMAP host'),account.imapHost||'',true,false,'text','mailIMAPHost')}${inputField(text('端口','Port'),String(account.imapPort||993),true,false,'number','mailIMAPPort')}${selectField(text('安全方式','Security'),[{value:'tls',label:'TLS'},{value:'starttls',label:'STARTTLS'},{value:'none',label:text('无加密','None')}],false,'mailIMAPSecurity',account.imapSecurity||'tls')}</div></section><section class="mail-account-section"><h3>${text('发送邮件（SMTP）','Outgoing mail (SMTP)')}</h3><div class="mail-account-grid mail-account-endpoint-grid">${inputField(text('SMTP 主机','SMTP host'),account.smtpHost||'',true,false,'text','mailSMTPHost')}${inputField(text('端口','Port'),String(account.smtpPort||465),true,false,'number','mailSMTPPort')}${selectField(text('安全方式','Security'),[{value:'tls',label:'TLS'},{value:'starttls',label:'STARTTLS'},{value:'none',label:text('无加密','None')}],false,'mailSMTPSecurity',account.smtpSecurity||'tls')}</div></section><section class="mail-account-section"><div class="mail-account-section-head"><h3>${text('认证','Authentication')}</h3><p class="mail-account-credential-note">${icon('info')}<span>${credentialNote}</span></p></div><div class="mail-account-grid mail-account-auth-grid">${selectField(text('认证方式','Authentication method'),[{value:'password',label:text('密码','Password')},{value:'app-password',label:text('应用专用密码','App password')},{value:'authorization-code',label:text('授权码','Authorization code')}],false,'mailAuthMethod',account.authMethod||'password')}${secretInputField(text('密码','Password'),'mailCredentialPassword',draft.password||'')}${secretInputField(text('授权码','Authorization code'),'mailCredentialCode',draft.authorizationCode||'')}</div></section></div>`;
+  openModal({title:editing?text('编辑邮箱账号','Edit mail account'):text('新增邮箱账号','New mail account'),eyebrow:'MAIL AGENT / ACCOUNT',wide:true,body,footer:`<button class="button" data-action="close-modal">${text('取消','Cancel')}</button><button class="button" data-action="save-mail-account-anyway">${icon('save')} ${text('保存账号','Save account')}</button><button class="button primary" data-action="test-save-mail-account">${icon('plug-zap')} ${text('测试并保存','Test and save')}</button>`});
+  document.getElementById('mailProvider')?.addEventListener('change',event=>{const p=providers.find(x=>x.id===event.target.value);if(!p)return;const set=(id,v)=>{const e=document.getElementById(id);if(e&&v!==undefined&&v!=='')e.value=v};set('mailIMAPHost',p.imapHost);set('mailIMAPPort',p.imapPort);set('mailIMAPSecurity',p.imapSecurity);set('mailSMTPHost',p.smtpHost);set('mailSMTPPort',p.smtpPort);set('mailSMTPSecurity',p.smtpSecurity);if(['app-password','authorization-code'].includes(p.auth))set('mailAuthMethod',p.auth)});
+}
+
+function mailAccountFormPayload(){const value=id=>document.getElementById(id)?.value?.trim()||'';const passwordInput=document.getElementById('mailCredentialPassword');const codeInput=document.getElementById('mailCredentialCode');if(passwordInput||codeInput)state.mailCredentialDraft={password:passwordInput?.value||'',authorizationCode:codeInput?.value||''};const credentials=state.mailCredentialDraft||{};return {id:value('mailAccountId')||`mail-${Date.now()}`,label:value('mailLabel'),address:value('mailAddress'),username:value('mailUsername'),provider:value('mailProvider'),protocol:'imap',imapHost:value('mailIMAPHost'),imapPort:Number(value('mailIMAPPort')),imapSecurity:value('mailIMAPSecurity'),smtpHost:value('mailSMTPHost'),smtpPort:Number(value('mailSMTPPort')),smtpSecurity:value('mailSMTPSecurity'),authMethod:value('mailAuthMethod'),mailbox:'INBOX',enabled:true,password:credentials.password||'',authorizationCode:credentials.authorizationCode||''}}
+async function persistMailAccountPayload(payload){await apiFetch(`/api/v1/mail-agent/accounts/${encodeURIComponent(payload.id)}`,{method:'PUT',body:JSON.stringify(payload)});state.mailAccountDraft=null;state.mailAgentSetupDraft=null;state.mailCredentialDraft={password:'',authorizationCode:''};closeModal();await loadMailApp();toast(text('账号已保存','Account saved'),text(payload.password||payload.authorizationCode?'账号和凭据已安全保存。':'账号已保存；使用前需补充密码或授权码。',payload.password||payload.authorizationCode?'The account and credential were saved securely.':'Account saved; add a password or authorization code before using it.'),'success')}
+async function saveMailAccount(){try{await persistMailAccountPayload(mailAccountFormPayload())}catch(e){toast(text('账号保存失败','Account save failed'),e.message,'warning')}}
+async function testAndSaveMailAccount(){
+  const payload=mailAccountFormPayload();
+  try {
+    const result=await apiFetch(`/api/v1/mail-agent/accounts/${encodeURIComponent(payload.id)}/test-save`,{method:'POST',body:JSON.stringify(payload)});
+    state.mailAccountDraft=null;
+    state.mailAgentSetupDraft=null;
+    state.mailCredentialDraft={password:'',authorizationCode:''};
+    closeModal();
+    await loadMailApp();
+    if(result?.tested && result.testPassed===false){
+      toast(text('账号已保存，连接测试未通过','Account saved, connection test failed'),result.testError||text('请检查服务器、端口和凭据。','Check the server, port, and credential.'),'warning');
+      return;
+    }
+    toast(text('连接测试成功','Connection test passed'),text('IMAP 和 SMTP 已验证，邮箱账号已保存。','IMAP and SMTP were verified and the account was saved.'),'success');
+  } catch(e) {
+    const box=document.getElementById('mailAccountTestError');
+    if(box){
+      box.hidden=false;
+      box.textContent=`${text('连接测试失败','Connection test failed')}: ${e.message}`;
+      box.scrollIntoView({block:'nearest',behavior:'smooth'});
+    }
+    toast(text('连接测试失败','Connection test failed'),text('账号尚未保存；可修正信息后重试，或选择“不测试，仍保存”。','The account was not saved. Correct the details and retry, or choose “Save without test”.'),'warning');
+  }
+}
+async function saveMailAccountAnyway(){const payload=mailAccountFormPayload();if(!window.confirm(text('连接测试尚未通过或未执行。仍要保存邮箱账号吗？没有填写新凭据时，已有凭据会保留；新账号需要在使用前补充凭据。','The connection has not passed a test. Save this account anyway? Existing credentials are retained if left blank; a new account needs credentials before use.')))return;try{await persistMailAccountPayload(payload)}catch(e){toast(text('账号保存失败','Account save failed'),e.message,'warning')}}
 function openSMTPSettings() {
   const settings = state.emailSettings || {};
   openModal({
@@ -3620,6 +3719,7 @@ function blockModelOperation() {
   const operationState = state.openClawOperationState;
   const operation = operationState?.operation;
   const gatewayState = String(operationState?.gateway?.state || '').toLowerCase();
+  const modelSyncing = String(state.openClawModels?.gatewaySyncState || '').toLowerCase() === 'syncing';
   if (operation) {
     toast(text('OpenClaw 正在处理操作', 'OpenClaw operation in progress'), operation.kind === 'gateway-restart'
       ? text('OpenClaw 正在重启，请等待网关恢复后再操作模型。', 'OpenClaw is restarting. Wait for the gateway to recover before using models.')
@@ -3628,6 +3728,10 @@ function blockModelOperation() {
   }
   if (gatewayState && gatewayState !== 'ready') {
     toast(gatewayState === 'failed' ? text('OpenClaw 启动失败', 'OpenClaw failed to start') : text('OpenClaw 正在启动', 'OpenClaw is starting'), text('请等待 Gateway 就绪后再操作模型。', 'Wait for the Gateway to become ready before using models.'), 'warning');
+    return true;
+  }
+  if (modelSyncing) {
+    toast(text('OpenClaw 正在同步模型', 'OpenClaw is syncing models'), text('模型配置尚未应用完成，请等待同步结束后再操作。', 'The model configuration is still being applied. Wait for synchronization to finish before continuing.'), 'warning');
     return true;
   }
   return false;
@@ -4048,9 +4152,9 @@ async function deleteChannelBinding(channel, account) {
 function renderSystemSettings() {
   const status = state.openClawStatus;
   const health = state.systemHealth;
-  const openClawConnectionLabel = status?.rpcOK ? text('RPC 正常', 'RPC OK') : status?.available ? text('Control UI 可访问', 'Control UI OK') : text('未连接', 'Not connected');
   const openClawValue = state.openClawStatusLoading ? text('正在读取服务状态', 'Loading service status')
-    : status?.available || status?.version || status?.port ? `${status.version || 'OpenClaw'} · ${status.serviceStatus || (status.rpcOK ? 'running' : 'stopped')} · ${openClawConnectionLabel}${status.dashboardUrl ? ` · ${status.dashboardUrl}` : ''}`
+    : status?.version ? `${text('版本', 'Version')} ${status.version}`
+    : status?.available ? 'OpenClaw'
     : status?.error || text('暂未读取', 'Not loaded yet');
   const rows = [
     [text('运行环境', 'Runtime'),health?.runtime?`${health.runtime.os} / ${health.runtime.archLabel || String(health.runtime.arch || '').replace(/64$/i, '').toUpperCase()}`:text('正在读取', 'Loading'),'cpu',Boolean(health?.runtime)],
@@ -4322,6 +4426,7 @@ function closeModal() {
   state.channelQR = null;
   state.channelQRStartedAt = 0;
   state.activeAgentChatID='';
+  state.mailAgentSetupDraft=null;
   document.getElementById('modalBackdrop').hidden = true;
   syncOverlayScroll();
   if (closedQRChannel) void loadOpenClawChannels(true).catch(()=>null);
@@ -4339,6 +4444,7 @@ function closeDrawer() { document.getElementById('drawerBackdrop').hidden = true
 
 function formFooter(primary='保存', action='save-form') { return `<button class="button ghost" data-action="close-modal">取消</button><button class="button primary" data-action="${action}">${icon('check')}${primary}</button>`; }
 function inputField(label, value='', required=false, full=false, type='text', id='') { return `<div class="form-field ${full?'full':''}"><label>${label}${required?' <span class="required">*</span>':''}</label><input class="input" ${id?`id="${id}"`:''} type="${type}" value="${escapeAttr(value)}"></div>`; }
+function secretInputField(label, id, value='') { return `<div class="form-field"><label>${label}</label><div class="mailbox-password-input"><input class="input" id="${escapeAttr(id)}" type="password" autocomplete="new-password" value="${escapeAttr(value)}"><button type="button" class="mailbox-password-toggle" data-action="toggle-mail-secret" data-target="${escapeAttr(id)}" title="${text('显示原文','Show plaintext')}" aria-label="${text('显示原文','Show plaintext')}">${icon('eye')}</button></div></div>`; }
 function selectField(label, options, full=false, id='', selected='') {
   return `<div class="form-field ${full?'full':''}"><label>${label}</label><select class="select" ${id?`id="${id}"`:''}>${options.map(option => {
     const value = typeof option === 'object' ? option.value : option;
@@ -4616,9 +4722,58 @@ function renderAgentChatBody(index) {
         ? '<div class="chat-model-loading"><span class="secondary-text">当前默认模型尚未测试通过，请选择已测试模型或到设置中重新测试。</span></div>'
         : '';
   const busy = Boolean(state.agentChatPending[agentID]);
-  const quickPrompts = a[5].slice(0,3).map(v=>`<button ${busy?'disabled':''} data-action="chat-quick-prompt" data-agent="${index}" data-prompt="${escapeAttr(v)}">${escapeHTML(v)}</button>`).join('');
+  const quickPrompts = (agentID === 'mail_reader' ? ['查看未读邮件','搜索并总结邮件','写邮件并发送'] : a[5].slice(0,3)).map(v=>`<button ${busy?'disabled':''} data-action="chat-quick-prompt" data-agent="${index}" data-prompt="${escapeAttr(v)}">${escapeHTML(v)}</button>`).join('');
   return `<div class="chat-layout"><aside class="chat-side"><div class="chat-side-head"><h3>统一智能处理</h3><span>系统编排</span></div><div class="chat-source policy-fixed"><span class="agent-icon">${icon('workflow')}</span><span><strong>本地证据 → 协调器 → 领域 Agent</strong><small>页面不区分本地或联网结果，系统按规则自动整合。</small></span></div><button class="button ghost small source-settings-button" data-action="agent-allowlist" data-agent="${index}">${icon('shield-check')}联网白名单</button><p class="chat-source-note">白名单属于后台安全配置，不是本次聊天的来源选择。冲突数据会全部保留并标记。</p></aside><section class="chat-main"><header class="chat-head"><div><strong>${agentEmojis[index]} ${escapeHTML(a[0])}</strong><span>${escapeHTML(agentID)}</span></div><span>${badge(state.modelConfigured?'Active':'Review')}</span></header><div class="chat-messages" id="chatMessages"><div class="message-row"><div class="message"><strong>${escapeHTML(a[0])}</strong><br>已连接 A100 Private AI Assistant 统一任务协调器，消息将按页面规则分发给专业智能体。<time>当前会话</time></div></div>${historyLoading ? `<div class="chat-history-loading">${icon('loader-circle')}正在从 OpenClaw 读取历史消息...</div>` : ''}${messages.map((m,messageIndex)=>renderAgentMessage(m,index,messageIndex)).join('')}</div><div class="chat-status" id="chatStatus" data-agent="${escapeAttr(agentID)}" aria-live="polite">${renderAgentChatProgress(agentID)}</div><div class="chat-composer"><div id="chatAttachmentList" class="chat-attachments composer-attachments">${attachments}</div><div class="chat-compose-tools"><div class="chat-attachment-tools"><button class="icon-button" data-action="choose-chat-image" title="上传图片" aria-label="上传图片">${icon('image-up')}</button><button class="icon-button" data-action="choose-chat-file" title="上传文件" aria-label="上传文件">${icon('file-up')}</button></div><span class="chat-compose-spacer"></span><label class="chat-model-picker"><span>模型</span><select class="select" id="chatModelSelect"><option value="">使用默认模型${defaultModel?`（${escapeHTML(defaultModel)}）`:''}</option>${modelOptions}</select></label><input id="chatImageInput" type="file" accept="image/*" hidden><input id="chatFileInput" type="file" hidden></div>${modelHint}<div class="chat-input-row"><textarea class="textarea" id="chatInput" maxlength="32768" rows="2" placeholder="${busy?'当前消息处理中，可点击右侧停止':'向 '+escapeAttr(a[0])+' 发送消息，Enter 发送，Shift+Enter 换行'}"></textarea><button class="icon-button chat-send ${busy?'chat-stop':''}" data-action="${busy?'stop-chat':'send-chat'}" data-agent="${index}" title="${busy?'停止当前 Agent 调用':'发送消息'}" aria-label="${busy?'停止当前 Agent 调用':'发送消息'}">${icon(busy?'square':'send')}</button></div><div class="chat-quick-prompts inline">${quickPrompts}</div></div></section></div>`;
 }
+
+function renderMailMessage(message) { const user=message.role==='user'; return `<div class="message-row ${user?'user':''}"><div class="message ${user?'user':message.error?'error':''}">${escapeHTML(message.text||'').replace(/\n/g,'<br>')}${renderMessageAttachments(message)}<time>${escapeHTML(message.time||'')}</time></div></div>`; }
+function renderMailAgentChatBody() {
+  const id='mail_reader', messages=state.agentChats[id]||[], busy=Boolean(state.agentChatPending[id]), selected=agentSelectedModel(id), defaultModel=currentDefaultModelKey();
+  const attachments=(state.chatAttachmentsByAgent?.[id]||[]).map((attachment,index)=>`<span class="composer-attachment-item">${isImageAttachment(attachment)&&attachment.previewUrl?`<img src="${escapeAttr(attachment.previewUrl)}" alt="${escapeAttr(attachment.name||'image')}">`:icon('paperclip')}<strong>${escapeHTML(attachment.name||'attachment')}</strong><small>${escapeHTML(attachment.status||text('待发送','Ready to send'))}</small><button class="table-icon" data-action="remove-mail-chat-attachment" data-index="${index}" title="${text('移除附件','Remove attachment')}">${icon('x')}</button></span>`).join('');
+  const options=chatModelOptions(defaultModel).map(m=>`<option value="${escapeAttr(m.key)}" ${selected===m.key?'selected':''}>${escapeHTML(m.name)} · ${escapeHTML(m.key)}</option>`).join('');
+  const hint=state.openClawModelsLoading?`<div class="chat-model-loading"><span class="secondary-text">${text('正在读取 OpenClaw 已配置模型...','Loading configured OpenClaw models...')}</span></div>`:(!isCurrentDefaultModelUsable()&&!options?`<div class="chat-model-loading"><span class="secondary-text">${text('暂无可用模型，请先到模型设置配置并测试。','No model is available. Configure and test one in Model settings first.')}</span></div>`:'');
+  const quick=[text('查看未读邮件','View unread mail'),text('搜索并总结邮件','Search and summarize mail'),text('写邮件并发送','Write and send email')].map(v=>`<button ${busy?'disabled':''} data-action="mail-chat-quick" data-prompt="${escapeAttr(v)}">${escapeHTML(v)}</button>`).join('');
+  return `<section class="chat-main mail-agent-chat"><header class="chat-head"><div><strong>${text('✉️ 邮箱智能体','✉️ Mail Agent')}</strong><span>OpenClaw / mail_reader</span></div><span>${badge(state.modelConfigured?'Active':'Review')}</span></header><div class="chat-messages" id="mailChatMessages"><div class="message-row"><div class="message"><strong>${text('邮箱智能体','Mail Agent')}</strong><br>${text('已连接 OpenClaw mail_reader。可以用自然语言查看、搜索、总结和准备邮件；发送前会要求明确确认。','Connected to OpenClaw mail_reader. You can view, search, summarize, and prepare email in natural language; sending always requires explicit confirmation.')}<time>${text('当前会话','Current session')}</time></div></div>${messages.map(renderMailMessage).join('')}</div><div class="chat-status" aria-live="polite">${busy?text('正在处理邮件请求…','Processing mail request…'):''}</div><div class="chat-composer"><div id="mailChatAttachmentList" class="chat-attachments composer-attachments">${attachments}</div><div class="chat-compose-tools"><div class="chat-attachment-tools"><button class="icon-button" data-action="choose-mail-chat-image" title="${text('上传图片','Upload image')}" aria-label="${text('上传图片','Upload image')}">${icon('image-up')}</button><button class="icon-button" data-action="choose-mail-chat-file" title="${text('上传文件','Upload file')}" aria-label="${text('上传文件','Upload file')}">${icon('file-up')}</button></div><span class="chat-compose-spacer"></span><label class="chat-model-picker"><span>${text('模型','Model')}</span><select class="select" id="mailChatModelSelect"><option value="">${text('使用默认模型','Use default model')}${defaultModel?`（${escapeHTML(defaultModel)}）`:''}</option>${options}</select></label><input id="mailChatImageInput" type="file" accept="image/*" hidden><input id="mailChatFileInput" type="file" hidden></div>${hint}<div class="chat-input-row"><textarea class="textarea" id="mailChatInput" maxlength="32768" rows="2" placeholder="${text('向邮箱智能体发送消息，Enter 发送，Shift+Enter 换行','Message Mail Agent, Enter to send, Shift+Enter for a new line')}"></textarea><button class="icon-button chat-send ${busy?'chat-stop':''}" data-action="${busy?'stop-mail-chat':'send-mail-chat'}" title="${busy?text('停止当前请求','Stop request'):text('发送消息','Send message')}" aria-label="${busy?text('停止当前请求','Stop request'):text('发送消息','Send message')}">${icon(busy?'square':'send')}</button></div><div class="chat-quick-prompts inline">${quick}</div></div></section>`;
+}
+function wireMailAgentChat(){const input=document.getElementById('mailChatInput');input?.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();void sendMailAgentMessage()}});input?.addEventListener('paste',e=>{const items=[...(e.clipboardData?.items||[])];const imageItem=items.find(item=>item.kind==='file'&&item.type.startsWith('image/'));const image=imageItem?.getAsFile()||[...(e.clipboardData?.files||[])].find(file=>file.type.startsWith('image/'));if(image){e.preventDefault();void uploadMailChatAttachment(image)}});document.getElementById('mailChatModelSelect')?.addEventListener('change',e=>{const v=normalizeAgentMessageModel(e.target.value);if(v)state.agentModelSelections.mail_reader=v;else delete state.agentModelSelections.mail_reader;void savePreferences()});document.getElementById('mailChatImageInput')?.addEventListener('change',e=>void uploadMailChatAttachment(e.target.files?.[0]));document.getElementById('mailChatFileInput')?.addEventListener('change',e=>void uploadMailChatAttachment(e.target.files?.[0]));input?.focus();const box=document.getElementById('mailChatMessages');if(box)box.scrollTop=box.scrollHeight}
+async function uploadMailChatAttachment(file){if(!file)return;if(file.size>25*1024*1024){toast(text('附件过大','Attachment too large'),text('单个附件不能超过 25 MB。','Each attachment must be 25 MB or smaller.'),'warning');return}const form=new FormData();form.append('file',file);try{const data=await apiFetch('/api/v1/assistant/attachments',{method:'POST',body:form}),attachment=data.attachment||{};attachment.localId=`att-${Date.now()}-${Math.random().toString(16).slice(2)}`;attachment.previewUrl=file.type.startsWith('image/')?URL.createObjectURL(file):'';attachment.status=text('已上传到 A100，待随消息发送','Uploaded to A100, ready to send');if(!state.chatAttachmentsByAgent.mail_reader)state.chatAttachmentsByAgent.mail_reader=[];state.chatAttachmentsByAgent.mail_reader.push(attachment);refreshMailAgentChat()}catch(error){toast(text('附件上传失败','Attachment upload failed'),error.message,'warning')}}
+function refreshMailAgentChat(){if(!document.getElementById('modalBody'))return;document.getElementById('modalBody').innerHTML=renderMailAgentChatBody();applyIcons();wireMailAgentChat()}
+async function loadMailAgentHistory(){try{const d=await apiFetch('/api/v1/mail-agent/history');state.agentChats.mail_reader=(d.messages||[]).map(m=>({role:m.role==='user'?'user':'agent',text:m.text||'',time:formatLocalizedTime(m.createdAt||new Date().toISOString())}));refreshMailAgentChat()}catch{}}
+async function sendMailAgentMessage(provided=''){const input=document.getElementById('mailChatInput'),id='mail_reader';if(state.agentChatPending[id])return;const message=String(provided||input?.value||'').trim();if(!message){toast(text('请输入消息','Enter a message'),text('消息不能为空。','Message cannot be empty.'),'warning');return}if(!state.modelConfigured){toast(text('请先配置模型','Configure a model first'),text('邮箱智能体需要先在模型设置中配置并测试可用模型。','Configure and test an available model in Model settings first.'),'warning');return}const attachments=state.chatAttachmentsByAgent[id]||[],payloadAttachments=payloadChatAttachments(attachments),displayAttachments=cloneChatAttachments(attachments),h=state.agentChats[id]||(state.agentChats[id]=[]);state.chatAttachmentsByAgent[id]=[];h.push({role:'user',text:message,attachments:displayAttachments,attachmentStatus:displayAttachments.length?text('正在提交给 OpenClaw','Submitting to OpenClaw'):'',time:formatLocalizedTime(new Date().toISOString())});if(input&&!provided)input.value='';const c=new AbortController();state.agentChatControllers[id]=c;state.agentChatPending[id]=true;refreshMailAgentChat();try{const model=normalizeAgentMessageModel(agentSelectedModel(id)),body={message,attachments:payloadAttachments,sessionKey:'a100-mail-reader',lang:state.lang};if(model)body.model=model;const result=await apiFetch('/api/v1/mail-agent/chat',{method:'POST',signal:c.signal,body:JSON.stringify(body)});h[h.length-1].attachmentStatus=displayAttachments.length?text('已随消息提交给 OpenClaw','Attachments submitted to OpenClaw'):'';h.push({role:'agent',text:result.text||text('OpenClaw 未返回文本内容。','OpenClaw returned no text.'),time:formatLocalizedTime(new Date().toISOString())});if(result.accountSetup?.account){setTimeout(()=>openMailAccountForm(result.accountSetup.account),0)}}catch(e){if(displayAttachments.length)h[h.length-1].attachmentStatus=text('发送失败','Failed');h.push({role:'agent',text:`${text('调用失败','Request failed')}: ${e.message}`,error:true,time:formatLocalizedTime(new Date().toISOString())})}finally{state.agentChatPending[id]=false;delete state.agentChatControllers[id];refreshMailAgentChat()}}
+// Keep the current non-secret account draft attached to follow-up setup
+// messages. The backend merges it with newly recognized fields and returns
+// the updated draft for the same account.
+function redactMailAgentCredentialMessage(value){return String(value||'').replace(/((?:密码|授权码|password|passcode|authorization\s+code)\s*(?:是|为|[:：=])\s*)[^\s,，。；;]+/gi,'$1[已隐藏]')}
+async function sendMailAgentMessage(provided=''){
+  const input=document.getElementById('mailChatInput'),id='mail_reader';
+  if(state.agentChatPending[id])return;
+  const message=String(provided||input?.value||'').trim();
+  if(!message){toast(text('请输入消息','Enter a message'),text('消息不能为空。','Message cannot be empty.'),'warning');return}
+  if(!state.modelConfigured){toast(text('请先配置模型','Configure a model first'),text('邮箱智能体需要先在模型设置中配置并测试可用模型。','Configure and test an available model in Model settings first.'),'warning');return}
+  if(blockOpenClawCapability('mail-chat')){input?.focus();return}
+  const safeMessage=redactMailAgentCredentialMessage(message),credentialRedacted=safeMessage!==message;
+  const attachments=state.chatAttachmentsByAgent[id]||[],payloadAttachments=payloadChatAttachments(attachments),displayAttachments=cloneChatAttachments(attachments),h=state.agentChats[id]||(state.agentChats[id]=[]);
+  state.chatAttachmentsByAgent[id]=[];
+  h.push({role:'user',text:safeMessage,attachments:displayAttachments,attachmentStatus:displayAttachments.length?text('正在提交给 OpenClaw','Submitting to OpenClaw'):'',time:formatLocalizedTime(new Date().toISOString())});
+  if(input&&!provided)input.value='';
+  const c=new AbortController();state.agentChatControllers[id]=c;state.agentChatPending[id]=true;refreshMailAgentChat();
+  try{
+    const model=normalizeAgentMessageModel(agentSelectedModel(id));
+    const body={message:safeMessage,attachments:payloadAttachments,sessionKey:'a100-mail-reader',lang:state.lang};
+    if(state.mailAgentSetupDraft?.id)body.accountDraft={...state.mailAgentSetupDraft};
+    if(model)body.model=model;
+    const result=await apiFetch('/api/v1/mail-agent/chat',{method:'POST',signal:c.signal,body:JSON.stringify(body)});
+    h[h.length-1].attachmentStatus=displayAttachments.length?text('已随消息提交给 OpenClaw','Attachments submitted to OpenClaw'):'';
+    h.push({role:'agent',text:result.text||text('OpenClaw 未返回文本内容。','OpenClaw returned no text.'),time:formatLocalizedTime(new Date().toISOString())});
+    if(result.accountSetup?.account){state.mailAgentSetupDraft={...result.accountSetup.account};setTimeout(()=>openMailAccountForm(result.accountSetup.account),0)}
+    if(credentialRedacted){h.push({role:'agent',text:text('检测到聊天中包含密码或授权码，内容已隐藏。请在邮箱账号配置框的安全凭据区域填写，不要在聊天中发送。','A password or authorization code was detected and hidden. Enter it in the secure credential area of the mail account form instead of sending it in chat.'),time:formatLocalizedTime(new Date().toISOString())})}
+  }catch(e){
+    if(displayAttachments.length)h[h.length-1].attachmentStatus=text('发送失败','Failed');
+    h.push({role:'agent',text:`${text('调用失败','Request failed')}: ${e.message}`,error:true,time:formatLocalizedTime(new Date().toISOString())});
+  }finally{state.agentChatPending[id]=false;delete state.agentChatControllers[id];refreshMailAgentChat()}
+}
+function removeMailChatAttachment(index){const list=state.chatAttachmentsByAgent.mail_reader||[],[attachment]=list.splice(Number(index),1);if(attachment?.previewUrl)URL.revokeObjectURL(attachment.previewUrl);refreshMailAgentChat()}
+function stopMailAgentMessage(){state.agentChatControllers.mail_reader?.abort()}
 
 function wireChatInput(index) {
   const input = document.getElementById('chatInput');
@@ -4891,6 +5046,10 @@ async function sendAgentMessage(index, providedMessage='') {
   }
   if (message.length > 32768) {
     toast('消息过长','单次消息最多 32,768 个字符。','warning');
+    return;
+  }
+  if (blockOpenClawCapability('chat')) {
+    input?.focus();
     return;
   }
   const queueNotice = await assistantQueueNotice(index);
@@ -5977,7 +6136,7 @@ function documentDetail(id) {
   if(!d)return;
   const sourceOrder=orders.find(order=>order.id===d.order); const lines=d.lines?.length?d.lines:businessLines(sourceOrder||{});
   const previewRows=lines.map(line=>`<tr><td style="padding:9px 7px">${escapeHTML(line.productName||lineProduct(line)?.name||line.productId)}</td><td style="text-align:center">${Number(line.quantity)}</td><td style="text-align:center">${formatMoney(line.unitPrice)}</td><td style="text-align:right">${formatMoney(line.amount??lineSubtotal(line))}</td></tr>`).join('');
-  openDrawer({title:d.id,eyebrow:`${d.type} / 单据预览`,body:`<div class="spread"><span>${badge(d.status)}</span><div class="inline-actions"><button class="button small" data-action="edit-document" data-id="${escapeAttr(d.id)}">${icon('pencil')}编辑</button><button class="button danger small" data-action="delete-document" data-id="${escapeAttr(d.id)}">${icon('trash-2')}删除</button><button class="button primary small" data-action="download-document" data-id="${escapeAttr(d.id)}">${icon('file-down')}下载文件</button></div></div><div class="panel document-preview-paper" style="margin-top:15px;background:#edf1f5;color:#1b2634;min-height:520px;padding:28px"><div style="border-bottom:2px solid #29394b;padding-bottom:14px"><strong style="font-size:18px">STA-100</strong><span style="float:right;font-size:18px">${escapeHTML(d.type)}</span></div><div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:20px;font-size:10px"><div><strong>Bill To</strong><p>${escapeHTML(d.customer)}<br>Customer address snapshot</p></div><div><strong>Document</strong><p>${escapeHTML(d.id)}<br>Order ${escapeHTML(d.order)}</p></div></div><table style="width:100%;border-collapse:collapse;margin-top:22px;font-size:9px"><tr style="border-bottom:1px solid #8793a1"><th style="text-align:left;padding:7px">Item</th><th>Qty</th><th>Rate</th><th>Amount</th></tr>${previewRows}</table><div style="margin-top:18px;text-align:right"><strong>Total ${escapeHTML(d.value||sourceOrder?.value||formatMoney(lines.reduce((sum,line)=>sum+lineSubtotal(line),0)))}</strong></div></div>`});
+  openDrawer({title:d.id,eyebrow:`${d.type} / 单据预览`,body:`<div class="spread"><span>${badge(d.status)}</span><div class="inline-actions"><button class="button small" data-action="edit-document" data-id="${escapeAttr(d.id)}">${icon('pencil')}编辑</button><button class="button danger small" data-action="delete-document" data-id="${escapeAttr(d.id)}">${icon('trash-2')}删除</button><button class="button primary small" data-action="download-document" data-id="${escapeAttr(d.id)}">${icon('file-down')}下载文件</button></div></div><div class="panel document-preview-paper" style="margin-top:15px;background:#edf1f5;color:#1b2634;min-height:520px;padding:28px"><div style="border-bottom:2px solid #29394b;padding-bottom:14px"><strong style="font-size:19.8px">STA-100</strong><span style="float:right;font-size:19.8px">${escapeHTML(d.type)}</span></div><div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:20px;font-size:11px"><div><strong>Bill To</strong><p>${escapeHTML(d.customer)}<br>Customer address snapshot</p></div><div><strong>Document</strong><p>${escapeHTML(d.id)}<br>Order ${escapeHTML(d.order)}</p></div></div><table style="width:100%;border-collapse:collapse;margin-top:22px;font-size:9.9px"><tr style="border-bottom:1px solid #8793a1"><th style="text-align:left;padding:7px">Item</th><th>Qty</th><th>Rate</th><th>Amount</th></tr>${previewRows}</table><div style="margin-top:18px;text-align:right"><strong>Total ${escapeHTML(d.value||sourceOrder?.value||formatMoney(lines.reduce((sum,line)=>sum+lineSubtotal(line),0)))}</strong></div></div>`});
 }
 
 function newProductForm(product) {
@@ -6550,11 +6709,6 @@ async function saveModelConfiguration(button, options = {}) {
   try {
     const saved = await apiFetch('/api/v1/settings/model', { method: 'PATCH', body: JSON.stringify(configuration) });
     state.modelTestResult=null;
-    await Promise.all([
-      loadOpenClawModels(true),
-      loadOpenClawStatus(true).catch(() => null),
-      loadSystemHealth(true).catch(() => null),
-    ]);
     if (options.keepModalOpen) {
       state.modelDraftMode='edit';
       state.modelDraftOriginalKey=configuration.model;
@@ -6580,6 +6734,13 @@ async function saveModelConfiguration(button, options = {}) {
         : text('配置已保存。连通性和模型权限请点击“测试连通性”单独验证。', 'Configuration saved. Test connectivity separately to verify connectivity and model permissions.'),
       activationWarning ? 'warning' : 'success',
     );
+    void Promise.all([
+      loadOpenClawModels(true),
+      loadOpenClawStatus(true).catch(() => null),
+      loadSystemHealth(true).catch(() => null),
+    ]).then(() => {
+      if (isSettingsPage('model')) renderPage();
+    }).catch(() => {});
   } catch (error) {
     button.disabled = false;
     button.innerHTML = originalHTML || `${icon('save')}${text('保存','Save')}`;
@@ -6604,10 +6765,12 @@ async function validateCurrentModelConfiguration(button) {
 }
 
 function startNewModelConfiguration() {
+  if (blockModelOperation()) return;
   void openModelConfigurationFormWithProviders('create', '');
 }
 
 function editModelConfiguration(model) {
+  if (blockModelOperation()) return;
   void openModelConfigurationFormWithProviders('edit', model);
 }
 
@@ -7125,7 +7288,7 @@ document.addEventListener('click', e => {
     'quote-metric-filter':()=>{state.quoteStatus=el.dataset.status||'all';renderPage();},
     'new-order':()=>newOrderForm(),'edit-order':()=>newOrderForm(orders.find(o=>o.id===el.dataset.id)),'delete-order':()=>deleteOrder(el.dataset.id),'order-detail':()=>orderDetail(el.dataset.id),'download-order':()=>void downloadOrder(el.dataset.id),'send-order-email':()=>openBusinessEmail('order',el.dataset.id),
     'open-smtp-settings':()=>openSMTPSettings(),'save-smtp-settings':()=>void saveSMTPSettings(el),'refresh-email-settings':()=>void loadEmailSettings(true),'test-email-settings':()=>void testEmailSettings(el),'send-email-message':()=>void sendEmailMessage(el),'confirm-business-email':()=>void submitBusinessEmail(el.dataset.kind,el.dataset.id,el),
-    'refresh-mail-app':()=>void Promise.all([loadMailApp(),loadEmailDiagnostics(true)]),'start-mail-app':()=>void mailAppAction('start'),'stop-mail-app':()=>void mailAppAction('stop'),'install-mail-app':()=>void mailAppAction('install'),'uninstall-mail-app':()=>void mailAppAction('uninstall'),'open-app-detail':()=>{state.applicationDetail=el.dataset.app||'';renderPage();},'back-app-list':()=>{state.applicationDetail='';renderPage();},
+    'refresh-mail-app':()=>void Promise.all([loadMailApp(),loadEmailDiagnostics(true)]),'open-mail-agent':()=>openMailAgent(),'manage-mail-accounts':()=>openMailAccountsModal(),'new-mail-account':()=>openMailAccountForm(),'edit-mail-account':()=>void prepareMailAccountChange(el.dataset.id,'edit'),'toggle-mail-secret':()=>{const input=document.getElementById(el.dataset.target);if(input){input.type=input.type==='password'?'text':'password';el.innerHTML=icon(input.type==='password'?'eye':'eye-off');el.title=input.type==='password'?text('显示原文','Show plaintext'):text('隐藏原文','Hide plaintext');el.setAttribute('aria-label',el.title);applyIcons();}},'save-mail-account':()=>void saveMailAccount(),'test-save-mail-account':()=>void testAndSaveMailAccount(),'save-mail-account-anyway':()=>void saveMailAccountAnyway(),'test-mail-account':async()=>{try{toast(text('正在测试邮箱连接','Testing mail connection'),text('正在验证 IMAP 和 SMTP。','Validating IMAP and SMTP.'),'info');await apiFetch(`/api/v1/mail-agent/accounts/${encodeURIComponent(el.dataset.id)}/test`,{method:'POST',body:'{}'});toast(text('邮箱连接正常','Mail connection is ready'),text('IMAP 和 SMTP 均已通过验证。','IMAP and SMTP both passed.'),'success');}catch(e){toast(text('邮箱连接失败','Mail connection failed'),e.message,'warning');}},'delete-mail-account':()=>void prepareMailAccountChange(el.dataset.id,'delete'),'open-app-detail':()=>{state.applicationDetail=el.dataset.app||'';renderPage();},'back-app-list':()=>{state.applicationDetail='';renderPage();},
     'refresh-mailboxes':()=>void loadEmailDiagnostics(true),
     'generate-docs':()=>generateDocs(el.dataset.id),'new-document':()=>generateDocs(''),'edit-document':()=>generateDocs('',documents.find(d=>d.id===el.dataset.id)),'delete-document':()=>deleteDocument(el.dataset.id),'download-document':()=>void downloadDocument(el.dataset.id),'download-document-format':()=>void downloadDocument(el.dataset.id,el.dataset.format),'template-center':()=>void templateCenter(el.dataset.kind),'document-detail':()=>documentDetail(el.dataset.id),
     'clear-document-filters':()=>{state.documentSearch='';state.documentType='all';state.documentStatus='all';renderPage();},
@@ -7192,6 +7355,12 @@ document.addEventListener('click', e => {
     'template-page-current':()=>toast('当前页',`第 ${state.templatePage} 页。`),
     'quote-date-filter':()=>dateFilterForm('quote'),'order-date-filter':()=>dateFilterForm('order'),'apply-date-filter':()=>applyDateFilter(el.dataset.module,el.dataset.clear==='true'),
     'send-chat':()=>void sendAgentMessage(Number(el.dataset.agent)),
+    'send-mail-chat':()=>void sendMailAgentMessage(),
+    'stop-mail-chat':()=>stopMailAgentMessage(),
+    'mail-chat-quick':()=>void sendMailAgentMessage(el.dataset.prompt||''),
+    'choose-mail-chat-image':()=>document.getElementById('mailChatImageInput')?.click(),
+    'choose-mail-chat-file':()=>document.getElementById('mailChatFileInput')?.click(),
+    'remove-mail-chat-attachment':()=>removeMailChatAttachment(el.dataset.index),
     'stop-chat':()=>stopAgentMessage(Number(el.dataset.agent)),
     'choose-chat-image':()=>document.getElementById('chatImageInput')?.click(),
     'choose-chat-file':()=>document.getElementById('chatFileInput')?.click(),

@@ -1,9 +1,11 @@
 package orchestrator
 
 import (
+	"errors"
 	"reflect"
 	"sort"
 	"testing"
+	"time"
 )
 
 func TestApplyModelMutationAddsFirstModelAndNativeCredential(t *testing.T) {
@@ -69,6 +71,71 @@ func TestApplyModelMutationAddsSecondModelWithoutChangingDefault(t *testing.T) {
 	minimax := findConfiguredProviderModelForTest(providers, "minimax", "MiniMax-M3")
 	if minimax == nil || positiveInt(minimax["maxTokens"]) != 131072 {
 		t.Fatalf("MiniMax model must have its native maxTokens value: %#v", minimax)
+	}
+}
+
+func TestModelMutationMatchesConfigIgnoresRedactedAuthProfileAfterRestart(t *testing.T) {
+	config := modelMutationTestConfig()
+	mutation := ModelConfigMutation{
+		Provider:           "minimax",
+		APIKeyProvided:     true,
+		APIKey:             "test-api-key-123456",
+		DefaultModel:       "minimax/MiniMax-M3",
+		SelectedModels:     []string{"minimax/MiniMax-M3"},
+		ConfigureWebSearch: true,
+	}
+	applyModelMutationToConfig(config, mutation)
+	// config.get may redact auth profiles and still be authoritative for the
+	// model configuration fields that prove the patch was committed.
+	delete(nestedObject(t, nestedObject(t, config, "auth"), "profiles"), "minimax:default")
+	if !modelMutationMatchesConfig(config, mutation) {
+		t.Fatal("committed model mutation was not recognized after Gateway restart")
+	}
+}
+
+func TestGatewayRestartDisconnectRecognizesSlowARMDisconnects(t *testing.T) {
+	for _, message := range []string{
+		"OpenClaw Gateway response failed: websocket: close 1012 (service restart)",
+		"OpenClaw Gateway response failed: websocket: close 1006 (abnormal closure): unexpected EOF",
+		"OpenClaw Gateway response failed: read tcp: connection reset by peer",
+	} {
+		if !isGatewayRestartDisconnect(errors.New(message)) {
+			t.Fatalf("restart disconnect was not recognized: %s", message)
+		}
+	}
+	if isGatewayRestartDisconnect(errors.New("OpenClaw Gateway INVALID_REQUEST: unknown model")) {
+		t.Fatal("ordinary config error was treated as a restart disconnect")
+	}
+}
+
+func TestModelRestartProbeIntervalBacksOffAndCaps(t *testing.T) {
+	if got := modelRestartProbeInterval(0); got != 300*time.Millisecond {
+		t.Fatalf("initial probe interval = %s", got)
+	}
+	if got := modelRestartProbeInterval(2); got != 900*time.Millisecond {
+		t.Fatalf("third probe interval = %s", got)
+	}
+	if got := modelRestartProbeInterval(20); got != 2*time.Second {
+		t.Fatalf("probe interval cap = %s", got)
+	}
+}
+
+func TestModelMutationMatchRequiresExactCommittedSelection(t *testing.T) {
+	config := modelMutationTestConfig()
+	mutation := ModelConfigMutation{
+		DefaultModel:   "minimax/MiniMax-M3",
+		SelectedModels: []string{"minimax/MiniMax-M3", "deepseek/deepseek-v4-pro"},
+	}
+	if !modelMutationMatchesConfig(config, mutation) {
+		t.Fatal("matching model selection was rejected")
+	}
+	mutation.SelectedModels = []string{"minimax/MiniMax-M3", "deepseek/deepseek-v4-pro", "openai/gpt-5.6-sol"}
+	if modelMutationMatchesConfig(config, mutation) {
+		t.Fatal("missing newly added model was accepted as committed")
+	}
+	mutation.SelectedModels = []string{"minimax/MiniMax-M3"}
+	if modelMutationMatchesConfig(config, mutation) {
+		t.Fatal("stale extra model was accepted after a deletion")
 	}
 }
 

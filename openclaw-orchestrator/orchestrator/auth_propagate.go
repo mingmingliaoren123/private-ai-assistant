@@ -38,8 +38,12 @@ func readPortableAuthProfiles(databasePath string) (map[string]map[string]any, e
 	if err := json.Unmarshal([]byte(raw), &envelope); err != nil {
 		return nil, fmt.Errorf("parse auth profile store: %w", err)
 	}
+	return portableAuthProfiles(envelope.Profiles), nil
+}
+
+func portableAuthProfiles(input map[string]map[string]any) map[string]map[string]any {
 	result := map[string]map[string]any{}
-	for profileID, profile := range envelope.Profiles {
+	for profileID, profile := range input {
 		if profile == nil {
 			continue
 		}
@@ -63,7 +67,7 @@ func readPortableAuthProfiles(databasePath string) (map[string]map[string]any, e
 			"key":      key,
 		}
 	}
-	return result, nil
+	return result
 }
 
 // writePortableAuthProfiles creates or updates an openclaw-agent.sqlite at

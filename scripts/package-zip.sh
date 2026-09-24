@@ -16,6 +16,7 @@ if [[ "$REBUILD_RELEASE" == "1" ]]; then
 fi
 
 [[ -x "$RELEASE_DIR/bin/sta100-web" ]] || { echo "missing deployed release: $RELEASE_DIR" >&2; exit 1; }
+[[ -x "$RELEASE_DIR/bin/himalaya" ]] || { echo "missing bundled Himalaya CLI: $RELEASE_DIR/bin/himalaya" >&2; exit 1; }
 OPENCLAW_NODE_MODULES_DIR="$RELEASE_DIR/openclaw/node_modules" \
   "$ROOT/scripts/verify-architecture.sh" arm64 "$RELEASE_DIR" >/dev/null
 [[ -x "$RELEASE_DIR/scripts/launch-a100.sh" ]] || install -m 0755 "$ROOT/scripts/launch-a100.sh" "$RELEASE_DIR/scripts/launch-a100.sh"
@@ -42,7 +43,6 @@ find "$NAME/bin" "$NAME/assets" "$NAME/apps" "$NAME/runtime" "$NAME/scripts" \
   -path "$NAME/data" -prune -o \
   -path "$NAME/logs" -prune -o \
   -path "$NAME/.run" -prune -o \
-  -path "$NAME/.claws-mail" -prune -o \
   -path "$NAME/Mail" -prune -o \
   -print | zip -0 -y -q -@ "$ARCHIVE_PATH"
 echo "$ARCHIVE_PATH"

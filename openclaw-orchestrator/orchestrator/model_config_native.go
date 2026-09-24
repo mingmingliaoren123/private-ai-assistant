@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"time"
 )
 
 // ModelConfigMutation describes one application-owned model configuration
@@ -49,7 +50,13 @@ func (s *Service) ApplyModelConfigMutation(ctx context.Context, mutation ModelCo
 	for attempt := 0; attempt < 2; attempt++ {
 		err := s.applyModelConfigMutationOnce(ctx, mutation)
 		if err == nil {
-			if mutation.APIKeyProvided || mutation.ClearProviderCredentials {
+			if mutation.APIKeyProvided {
+				// config.patch may trigger a Gateway restart that briefly locks
+				// the shared credential database. The model provider API key is
+				// already committed in config.patch, so clean the matching legacy
+				// profile asynchronously without delaying or failing this save.
+				s.deferLegacyProviderCredentialCleanup(mutation.Provider, mutation.APIKey)
+			} else if mutation.ClearProviderCredentials {
 				if err := s.removeProviderAPIKeyFromLegacyStore(ctx, mutation.Provider); err != nil {
 					return fmt.Errorf("OpenClaw 模型配置已更新，但旧凭据清理失败: %w", err)
 				}
@@ -176,9 +183,97 @@ func (s *Service) applyModelConfigMutationOnce(ctx context.Context, mutation Mod
 		params["replacePaths"] = replacePaths
 	}
 	if _, err := s.gatewayCall(ctx, "config.patch", params); err != nil {
+		// OpenClaw may commit the patch and immediately restart the Gateway
+		// before the WebSocket response reaches us. Confirm the committed patch
+		// after reconnecting instead of reporting a false save failure.
+		if isGatewayRestartDisconnect(err) && s.modelMutationAppliedAfterRestart(ctx, mutation) {
+			return nil
+		}
 		return err
 	}
 	return nil
+}
+
+func isGatewayRestartDisconnect(err error) bool {
+	message := strings.ToLower(errString(err))
+	for _, marker := range []string{
+		"service restart", "close 1001", "close 1006", "close 1012",
+		"connection reset", "unexpected eof", "use of closed network connection",
+	} {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) modelMutationAppliedAfterRestart(ctx context.Context, mutation ModelConfigMutation) bool {
+	for attempt := 0; ; attempt++ {
+		probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		raw, err := s.gatewayCall(probeCtx, "config.get", map[string]any{})
+		cancel()
+		if err == nil {
+			var snapshot nativeConfigSnapshot
+			if json.Unmarshal(raw, &snapshot) == nil && snapshot.Config != nil && modelMutationMatchesConfig(snapshot.Config, mutation) {
+				return true
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(modelRestartProbeInterval(attempt)):
+		}
+	}
+}
+
+func modelRestartProbeInterval(attempt int) time.Duration {
+	interval := time.Duration(attempt+1) * 300 * time.Millisecond
+	if interval > 2*time.Second {
+		return 2 * time.Second
+	}
+	return interval
+}
+
+func modelMutationMatchesConfig(config map[string]any, mutation ModelConfigMutation) bool {
+	agents, _ := config["agents"].(map[string]any)
+	defaults, _ := agents["defaults"].(map[string]any)
+	model, _ := defaults["model"].(map[string]any)
+	if stringValue(model["primary"]) != strings.TrimSpace(mutation.DefaultModel) {
+		return false
+	}
+	selected := map[string]bool{}
+	if models, ok := defaults["models"].(map[string]any); ok {
+		for id := range models {
+			selected[id] = true
+		}
+	}
+	expected := normalizedModelIDs(mutation.SelectedModels)
+	if len(selected) != len(expected) {
+		return false
+	}
+	for _, id := range expected {
+		if !selected[id] {
+			return false
+		}
+	}
+	if mutation.BaseURLProvided {
+		models, _ := config["models"].(map[string]any)
+		providers, _ := models["providers"].(map[string]any)
+		provider, _ := providers[strings.TrimSpace(strings.ToLower(mutation.Provider))].(map[string]any)
+		if stringValue(provider["baseUrl"]) != strings.TrimSpace(mutation.BaseURL) {
+			return false
+		}
+	}
+	// config.get may redact provider API keys, so confirmation intentionally
+	// relies on the non-secret model/default fields only.
+	return true
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 func applyModelMutationToConfig(config map[string]any, mutation ModelConfigMutation) {
@@ -381,7 +476,12 @@ func isJSONArray(value any) bool {
 }
 
 func (s *Service) removeProviderAPIKeyFromLegacyStore(ctx context.Context, provider string) error {
+	return s.removeProviderAPIKeyFromLegacyStoreMatching(ctx, provider, "")
+}
+
+func (s *Service) removeProviderAPIKeyFromLegacyStoreMatching(ctx context.Context, provider, expectedAPIKey string) error {
 	provider = strings.TrimSpace(strings.ToLower(provider))
+	expectedAPIKey = strings.TrimSpace(expectedAPIKey)
 	if !providerPattern.MatchString(provider) {
 		return ErrInvalidProvider
 	}
@@ -405,6 +505,9 @@ func (s *Service) removeProviderAPIKeyFromLegacyStore(ctx context.Context, provi
 	for profileID, profile := range store.Profiles {
 		profileProvider := strings.TrimSpace(strings.ToLower(stringValue(profile["provider"])))
 		if profileProvider == provider || strings.HasPrefix(strings.ToLower(profileID), provider+":") {
+			if expectedAPIKey != "" && strings.TrimSpace(stringValue(profile["key"])) != expectedAPIKey {
+				continue
+			}
 			delete(store.Profiles, profileID)
 			changed = true
 		}
@@ -413,4 +516,25 @@ func (s *Service) removeProviderAPIKeyFromLegacyStore(ctx context.Context, provi
 		return nil
 	}
 	return writeAuthProfileStoreValue(ctx, storeTarget, store)
+}
+
+func (s *Service) deferLegacyProviderCredentialCleanup(provider, apiKey string) {
+	provider = strings.TrimSpace(provider)
+	apiKey = strings.TrimSpace(apiKey)
+	if provider == "" || apiKey == "" {
+		return
+	}
+	go func() {
+		for attempt := 0; attempt < 5; attempt++ {
+			if attempt > 0 {
+				time.Sleep(time.Duration(attempt) * time.Second)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err := s.removeProviderAPIKeyFromLegacyStoreMatching(ctx, provider, apiKey)
+			cancel()
+			if err == nil {
+				return
+			}
+		}
+	}()
 }
