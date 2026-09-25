@@ -49,7 +49,11 @@ if (sta100Root) {
   ];
   for (const id of available) {
     const old=c.plugins.entries[id];
-    c.plugins.entries[id]={...(old && typeof old==='object' && !Array.isArray(old)?old:{}), enabled:true};
+    const entry={...(old && typeof old==='object' && !Array.isArray(old)?old:{})};
+    // Preserve an explicit user choice. Only an absent enabled field gets
+    // the managed-plugin default so startup cannot re-enable a disabled channel.
+    if (!Object.prototype.hasOwnProperty.call(entry,'enabled')) entry.enabled=true;
+    c.plugins.entries[id]=entry;
   }
 
   // OpenClaw 6.8 does not activate the Weixin runtime from plugins.entries
@@ -62,7 +66,9 @@ if (sta100Root) {
     if (accounts.length>0 && available.includes('openclaw-weixin')) {
       c.channels ??= {};
       const old=c.channels['openclaw-weixin'];
-      c.channels['openclaw-weixin']={...(old && typeof old==='object' && !Array.isArray(old)?old:{}), enabled:true};
+      const weixin={...(old && typeof old==='object' && !Array.isArray(old)?old:{})};
+      if (!Object.prototype.hasOwnProperty.call(weixin,'enabled')) weixin.enabled=true;
+      c.channels['openclaw-weixin']=weixin;
       if (typeof c.channels['openclaw-weixin'].channelConfigUpdatedAt!=='string' || !c.channels['openclaw-weixin'].channelConfigUpdatedAt.trim()) {
         c.channels['openclaw-weixin'].channelConfigUpdatedAt=new Date().toISOString();
       }
