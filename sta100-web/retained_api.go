@@ -271,8 +271,8 @@ func probeModelProvider(ctx context.Context, modelID, apiKey, endpointMode strin
 				lastErr = err
 				continue
 			}
-		case "anthropic-bearer":
-			if err := probeAnthropicBearerModel(ctx, request, baseURL); err != nil {
+		case "minimax-anthropic":
+			if err := probeMiniMaxAnthropicModel(ctx, request, baseURL); err != nil {
 				lastErr = err
 				continue
 			}
@@ -296,7 +296,7 @@ func modelProbeTarget(provider, modelName, apiKey, endpointMode string, provider
 	request := modelProbeRequest{provider: provider, model: modelName, apiKey: apiKey, kind: "openai"}
 	if baseURL := strings.TrimSpace(providerBaseURLs[provider]); baseURL != "" {
 		if provider == "minimax" {
-			request.kind = "anthropic-bearer"
+			request.kind = "minimax-anthropic"
 			baseURL = normalizeMinimaxAnthropicBaseURL(baseURL)
 		}
 		request.baseURLs = []string{strings.TrimRight(baseURL, "/")}
@@ -306,7 +306,7 @@ func modelProbeTarget(provider, modelName, apiKey, endpointMode string, provider
 	case "deepseek":
 		request.baseURLs = []string{"https://api.deepseek.com", "https://api.deepseek.com/v1"}
 	case "minimax":
-		request.kind = "anthropic-bearer"
+		request.kind = "minimax-anthropic"
 		request.baseURLs = minimaxProbeBaseURLs(apiKey, endpointMode)
 	case "mistral":
 		request.baseURLs = []string{"https://api.mistral.ai/v1"}
@@ -395,7 +395,7 @@ func probeAnthropicModel(ctx context.Context, request modelProbeRequest, baseURL
 	})
 }
 
-func probeAnthropicBearerModel(ctx context.Context, request modelProbeRequest, baseURL string) error {
+func probeMiniMaxAnthropicModel(ctx context.Context, request modelProbeRequest, baseURL string) error {
 	payload := map[string]any{
 		"model":      request.model,
 		"max_tokens": 1,
@@ -406,7 +406,7 @@ func probeAnthropicBearerModel(ctx context.Context, request modelProbeRequest, b
 		return err
 	}
 	return postModelProbe(ctx, baseURL, "/v1/messages", data, map[string]string{
-		"Authorization":     "Bearer " + request.apiKey,
+		"X-Api-Key":         request.apiKey,
 		"anthropic-version": "2023-06-01",
 	})
 }

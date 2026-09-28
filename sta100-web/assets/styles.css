@@ -240,8 +240,8 @@ svg { width: 18px; height: 18px; stroke-width: 1.8; flex: none; }
 .auth-card { width: min(430px, 100%); overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow); }
 .auth-head { padding: 28px 28px 20px; border-bottom: 1px solid var(--line-soft); }
 .auth-brand { display: flex; align-items: center; gap: 12px; }
-.auth-brand-icon { width: 48px; height: 48px; display: block; overflow: hidden; flex: 0 0 48px; border-radius: 8px; }
-.auth-brand-icon img { width: 100%; height: 100%; display: block; object-fit: cover; transform: scale(1.22); }
+.auth-brand-icon { width: 64px; height: 48px; display: block; overflow: hidden; flex: 0 0 64px; border-radius: 10px; background: #fff; }
+.auth-brand-icon img { width: 100%; height: 100%; display: block; object-fit: contain; object-position: center; }
 .auth-brand strong { display: block; font-size: 19.8px; }
 .auth-brand > div > span { display: block; margin-top: 3px; color: var(--muted); font-size: 12.1px; }
 .auth-head h1 { margin: 24px 0 7px; font-size: 24.2px; }
@@ -273,8 +273,8 @@ svg { width: 18px; height: 18px; stroke-width: 1.8; flex: none; }
   z-index: 40;
 }
 .brand { width: 480px; height: 76px; padding: 0 14px; display: flex; align-items: center; justify-content: flex-start; gap: 10px; border-bottom: 1px solid var(--line-soft); background: rgba(249,250,252,.98); }
-.brand-logo-frame { width: 76px; height: 52px; display: block; overflow: hidden; flex: 0 0 76px; border-radius: 8px; background: #fff; }
-.brand-logo { width: 100%; height: 100%; display: block; object-fit: cover; object-position: center; }
+.brand-logo-frame { width: 112px; height: 56px; display: block; overflow: hidden; flex: 0 0 112px; border-radius: 12px; background: #fff; }
+.brand-logo { width: 100%; height: 100%; display: block; object-fit: contain; object-position: center; }
 .brand-title { min-width: 0; height: 52px; display: flex; align-items: center; font-size: 25px; font-weight: 700; line-height: 1.25; white-space: nowrap; }
 .language-select select { border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: var(--text); padding: 7px 28px 7px 10px; font-size: 13.2px; }
 .brand .brand-app-icon { width: 48px; height: 48px; display: flex; align-items: center; justify-content: center; font-size: 35.2px; line-height: 1; border-radius: 8px; }
@@ -330,7 +330,7 @@ svg { width: 18px; height: 18px; stroke-width: 1.8; flex: none; }
 .menu-button { display: none !important; }
 .page-heading { min-width: 230px; display: flex; align-items: center; }
 .page-brand { display: flex; align-items: center; min-width: 0; }
-.topbar-brand-logo { width: 34px; height: 34px; display: block; flex: 0 0 34px; object-fit: cover; border-radius: 7px; }
+.topbar-brand-logo { width: 42px; height: 34px; display: block; flex: 0 0 42px; object-fit: contain; object-position: center; border-radius: 8px; }
 .topbar-brand-copy { min-width: 0; margin-left: 9px; line-height: 1.15; }
 .topbar-brand-copy strong, .topbar-brand-copy span { display: block; white-space: nowrap; }
 .topbar-brand-copy strong { font-size: 14.3px; }
@@ -1309,11 +1309,11 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
   .sidebar.open { transform: translateX(0); }
   .sidebar-close, .menu-button { display: inline-grid !important; }
   .brand { width: 100%; justify-content: flex-start; padding: 0 12px; gap: 8px; }
-  .brand-logo-frame { width: 56px; height: 44px; flex-basis: 56px; }
+  .brand-logo-frame { width: 84px; height: 44px; flex-basis: 84px; }
   .brand-title { height: 44px; font-size: 14px; }
   .workspace { min-width: 0; }
   .global-search { display: none; }
-  .topbar-brand-logo { width: 34px; }
+  .topbar-brand-logo { width: 42px; }
   .content-grid { grid-template-columns: 1fr; }
   .agent-grid, .product-grid { grid-template-columns: repeat(2, minmax(200px, 1fr)); }
   .settings-layout { grid-template-columns: 1fr; }
@@ -1325,7 +1325,7 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 }
 
 @media (min-width: 981px) and (max-width: 1240px) {
-  .topbar-brand-logo { width: 34px; }
+  .topbar-brand-logo { width: 42px; }
   .global-search { width: min(260px, 25vw); }
 }
 
@@ -1338,7 +1338,7 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
   .model-config-actions .button { width: 100%; }
   .topbar { height: 66px; padding: 0 12px; gap: 9px; }
   .page-heading { min-width: 0; }
-  .topbar-brand-logo { width: 30px; height: 30px; flex-basis: 30px; }
+  .topbar-brand-logo { width: 38px; height: 30px; flex-basis: 38px; }
   .topbar-brand-copy { display: none; }
   .topbar-actions { gap: 5px; }
   .topbar-actions > .icon-button:first-of-type { display: none; }

@@ -223,6 +223,7 @@ func (s *Service) ensureWhatsAppAccountConfigWithContext(ctx context.Context, ac
 		channels := ensureObject(root, "channels")
 		whatsapp := ensureObject(channels, "whatsapp")
 		whatsapp["enabled"] = true
+		whatsapp["selfChatMode"] = true
 		if account != "default" {
 			accounts := ensureObject(whatsapp, "accounts")
 			ensureObject(accounts, account)["enabled"] = true
@@ -238,7 +239,10 @@ func (s *Service) startWhatsAppQRBridge() (*whatsAppQRBridge, error) {
 		return nil, ErrUnavailable
 	}
 	root := filepath.Clean(filepath.Join(filepath.Dir(s.bin), ".."))
-	pluginRoot := filepath.Join(s.stateDirPath, "extensions", "whatsapp")
+	// QR login must use the same trusted bundled plugin that the Gateway runs.
+	// Loading the state-directory copy would make OpenClaw classify it as an
+	// untrusted config plugin and reject its persistent state store.
+	pluginRoot := filepath.Join(root, "dist", "extensions", "whatsapp")
 	apiPath, err := findWhatsAppQRAPI(root, pluginRoot)
 	if err != nil {
 		return nil, err

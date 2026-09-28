@@ -10,6 +10,8 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -42,6 +44,20 @@ type healthResponse struct {
 	Time      string `json:"time"`
 }
 
+type brandingResponse struct {
+	Profile        string `json:"profile"`
+	LogoAsset      string `json:"logoAsset"`
+	SupportEmail   string `json:"supportEmail"`
+	SupportWebsite string `json:"supportWebsite"`
+}
+
+var defaultBranding = brandingResponse{
+	Profile:        "anfu",
+	LogoAsset:      "assets/logo.jpeg",
+	SupportEmail:   "support@avwainfo.com",
+	SupportWebsite: "https://www.avwainfo.com",
+}
+
 // openClawService is the STA-100 HTTP adapter. OpenClaw discovery, CLI calls,
 // model validation and manifest synchronization live in the reusable package.
 type openClawService struct {
@@ -70,10 +86,14 @@ func main() {
 		// The UI is embedded and changes are deployed by restarting this local
 		// service, so stale browser assets must not survive a refresh.
 		w.Header().Set("Cache-Control", "no-store, max-age=0")
+		if serveExternalAsset(w, r) {
+			return
+		}
 		files.ServeHTTP(w, r)
 	})
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", healthHandler)
+	mux.HandleFunc("/api/branding", brandingHandler)
 	protectedAPI := http.NewServeMux()
 	protectedAPI.HandleFunc("/api/v1/openclaw/status", openClaw.statusHandler)
 	protectedAPI.HandleFunc("/api/v1/openclaw/operation-state", openClaw.operationStateHandler)
@@ -96,6 +116,72 @@ func main() {
 	log.Printf("OpenClaw CLI: %s", valueOrUnavailable(openClaw.service.BinaryPath()))
 	log.Printf("A100 Private AI Assistant database: %s", store.path)
 	log.Fatal(http.ListenAndServe(*addr, requestLog(securityHeaders(mux))))
+}
+
+func brandingHandler(w http.ResponseWriter, r *http.Request) {
+	if !allowMethod(w, r, http.MethodGet) {
+		return
+	}
+	branding := defaultBranding
+	brandingFile := strings.TrimSpace(os.Getenv("STA100_BRANDING_FILE"))
+	if brandingFile == "" {
+		if assetDir := strings.TrimSpace(os.Getenv("STA100_ASSET_DIR")); assetDir != "" {
+			brandingFile = filepath.Join(assetDir, "branding.json")
+		}
+	}
+	if brandingFile != "" {
+		if data, err := os.ReadFile(brandingFile); err == nil {
+			var candidate brandingResponse
+			if json.Unmarshal(data, &candidate) == nil {
+				if strings.TrimSpace(candidate.Profile) != "" {
+					branding.Profile = strings.TrimSpace(candidate.Profile)
+				}
+				if strings.TrimSpace(candidate.LogoAsset) != "" {
+					branding.LogoAsset = strings.TrimSpace(candidate.LogoAsset)
+				}
+				if candidate.SupportEmail != "" || candidate.SupportWebsite != "" {
+					branding.SupportEmail = strings.TrimSpace(candidate.SupportEmail)
+					branding.SupportWebsite = strings.TrimSpace(candidate.SupportWebsite)
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, branding)
+}
+
+// serveExternalAsset lets a packaged release replace branding assets without
+// rebuilding the embedded UI. Only regular files below STA100_ASSET_DIR are
+// eligible; all other static files continue to come from the embedded FS.
+func serveExternalAsset(w http.ResponseWriter, r *http.Request) bool {
+	if !strings.HasPrefix(r.URL.Path, "/assets/") {
+		return false
+	}
+	assetDir := strings.TrimSpace(os.Getenv("STA100_ASSET_DIR"))
+	if assetDir == "" {
+		return false
+	}
+	rel := strings.TrimPrefix(r.URL.Path, "/assets/")
+	if rel == "" || filepath.IsAbs(rel) {
+		return false
+	}
+	root, err := filepath.Abs(assetDir)
+	if err != nil {
+		return false
+	}
+	candidate, err := filepath.Abs(filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil {
+		return false
+	}
+	inside, err := filepath.Rel(root, candidate)
+	if err != nil || inside == ".." || strings.HasPrefix(inside, ".."+string(filepath.Separator)) {
+		return false
+	}
+	info, err := os.Stat(candidate)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	http.ServeFile(w, r, candidate)
+	return true
 }
 
 func (s *openClawService) restartHandler(w http.ResponseWriter, r *http.Request) {

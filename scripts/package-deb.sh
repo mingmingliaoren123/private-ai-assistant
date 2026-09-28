@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build an installable ARM64 Debian package from the current repository.
+# Build an installable Debian package from the current repository.
 # Node.js is intentionally not bundled; the generated package declares the
 # supported Node.js runtime as a Debian dependency.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="${A100_VERSION:-1.0.0}"
 ARCH="${A100_DEB_ARCH:-arm64}"
+case "$ARCH" in
+  arm64) TARGET_GOARCH="arm64" ;;
+  amd64) TARGET_GOARCH="amd64" ;;
+  *) echo "unsupported Debian architecture: $ARCH (use arm64 or amd64)" >&2; exit 2 ;;
+esac
 PKG_NAME="a100-private-ai-assistant"
 OUT_DIR="${A100_DEB_OUT_DIR:-$ROOT/release}"
 WORK_DIR="${A100_DEB_WORK_DIR:-$(mktemp -d "$ROOT/.tmp/deb.XXXXXX")}"
@@ -28,11 +33,11 @@ require_path() { [[ -e "$1" ]] || { echo "missing required path: $1" >&2; exit 1
 mkdir -p "$STAGE/opt/$PKG_NAME" "$STAGE/var/lib/$PKG_NAME" "$STAGE/usr/share/applications" "$STAGE/usr/share/icons/hicolor/256x256/apps" "$OUT_DIR"
 
 echo "building latest repository code..."
-ARM_NODE_MODULES="${OPENCLAW_NODE_MODULES_DIR:-$ROOT/.deps/openclaw/linux-arm64}"
-[[ -d "$ARM_NODE_MODULES" ]] || "$ROOT/scripts/prepare-openclaw-deps.sh" arm64
-STA100_DEPLOY_START=0 STA100_OPEN_BROWSER=0 GOOS=linux GOARCH=arm64 \
+TARGET_NODE_MODULES="${OPENCLAW_NODE_MODULES_DIR:-$ROOT/.deps/openclaw/linux-$TARGET_GOARCH}"
+[[ -d "$TARGET_NODE_MODULES" ]] || "$ROOT/scripts/prepare-openclaw-deps.sh" "$TARGET_GOARCH"
+STA100_DEPLOY_START=0 STA100_OPEN_BROWSER=0 GOOS=linux GOARCH="$TARGET_GOARCH" \
   A100_VERSION="$VERSION" \
-  OPENCLAW_NODE_MODULES_DIR="$ARM_NODE_MODULES" \
+  OPENCLAW_NODE_MODULES_DIR="$TARGET_NODE_MODULES" \
   RELEASE_DIR="$WORK_DIR/release" \
   "$ROOT/scripts/deploy-local-release.sh" >/dev/null
 
@@ -42,7 +47,7 @@ require_path "$RELEASE/bin/himalaya"
 require_path "$RELEASE/openclaw/package.json"
 require_path "$RELEASE/openclaw/dist"
 OPENCLAW_NODE_MODULES_DIR="$RELEASE/openclaw/node_modules" \
-  "$ROOT/scripts/verify-architecture.sh" arm64 "$RELEASE" >/dev/null
+  "$ROOT/scripts/verify-architecture.sh" "$TARGET_GOARCH" "$RELEASE" >/dev/null
 
 echo "staging OpenClaw production files..."
 STAGE_OPENCLAW="$STAGE/opt/$PKG_NAME/openclaw"
@@ -80,8 +85,14 @@ cp -al "$RELEASE/preinstalled-channel-plugins" "$STAGE/opt/$PKG_NAME/"
 install -m 0755 "$ROOT/scripts/launch-a100.sh" "$STAGE/opt/$PKG_NAME/scripts/launch-a100.sh"
 cp -a "$RELEASE/apps" "$STAGE/opt/$PKG_NAME/"
 install -m 0755 "$RELEASE/scripts/sta100.sh" "$STAGE/opt/$PKG_NAME/scripts/sta100.sh"
-cp "$ROOT/logo.jpeg" "$STAGE/opt/$PKG_NAME/assets/logo.jpeg"
-cp "$ROOT/a100-private-ai-assistant-icon.png" "$STAGE/opt/$PKG_NAME/assets/a100-private-ai-assistant-icon.png"
+# Branding assets are selected by deploy-local-release.sh from the customer
+# profile. Keep these fallbacks only for older releases that lack them.
+if [[ ! -f "$STAGE/opt/$PKG_NAME/assets/branding.json" ]]; then
+  cp "$ROOT/logo.jpeg" "$STAGE/opt/$PKG_NAME/assets/logo.jpeg"
+fi
+if [[ ! -f "$STAGE/opt/$PKG_NAME/assets/a100-private-ai-assistant-icon.png" ]]; then
+  cp "$ROOT/a100-private-ai-assistant-icon.png" "$STAGE/opt/$PKG_NAME/assets/a100-private-ai-assistant-icon.png"
+fi
 
 cat > "$STAGE/usr/share/applications/a100-private-ai-assistant.desktop" <<EOF
 [Desktop Entry]
@@ -93,7 +104,11 @@ Terminal=false
 Type=Application
 Categories=Office;Network;
 EOF
-cp "$ROOT/a100-private-ai-assistant-icon.png" "$STAGE/usr/share/icons/hicolor/256x256/apps/a100-private-ai-assistant.png"
+if [[ -f "$RELEASE/assets/a100-private-ai-assistant-icon.png" ]]; then
+  cp "$RELEASE/assets/a100-private-ai-assistant-icon.png" "$STAGE/usr/share/icons/hicolor/256x256/apps/a100-private-ai-assistant.png"
+else
+  cp "$ROOT/a100-private-ai-assistant-icon.png" "$STAGE/usr/share/icons/hicolor/256x256/apps/a100-private-ai-assistant.png"
+fi
 
 mkdir -p "$STAGE/DEBIAN"
 cat > "$STAGE/DEBIAN/control" <<EOF

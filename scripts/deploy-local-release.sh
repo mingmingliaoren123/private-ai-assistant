@@ -5,6 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RELEASE_DIR="${RELEASE_DIR:-$ROOT/release/sta100-release}"
 GOOS="${GOOS:-linux}"
 GOARCH="${GOARCH:-arm64}"
+CUSTOMER_PROFILE="${A100_CUSTOMER_PROFILE:-anfu}"
 
 STA100_WEB_DIR="$ROOT/sta100-web"
 ORCH_DIR="$ROOT/openclaw-orchestrator"
@@ -31,6 +32,30 @@ fi
 
 require_file() {
   [[ -e "$1" ]] || { echo "missing required path: $1" >&2; exit 1; }
+}
+
+customer_profile_field() {
+  local field="$1"
+  node - "$ROOT/config/customer-profiles.json" "$CUSTOMER_PROFILE" "$field" <<'NODE'
+const fs = require('fs');
+const [file, id, field] = process.argv.slice(2);
+const profiles = JSON.parse(fs.readFileSync(file, 'utf8'));
+const profile = profiles[id];
+if (!profile || typeof profile[field] !== 'string') process.exit(2);
+process.stdout.write(profile[field]);
+NODE
+}
+
+validate_customer_profile() {
+  [[ -f "$ROOT/config/customer-profiles.json" ]] || { echo "missing customer profile catalog" >&2; exit 1; }
+  local logo_source desktop_source
+  logo_source="$(customer_profile_field logoSource)" || {
+    echo "unknown customer profile: $CUSTOMER_PROFILE" >&2
+    exit 2
+  }
+  desktop_source="$(customer_profile_field desktopIconSource)"
+  require_file "$ROOT/$logo_source"
+  require_file "$ROOT/$desktop_source"
 }
 
 # Immutable release dependencies can share inodes with the project cache. This
@@ -122,6 +147,8 @@ STA100_ADDR="${STA100_ADDR:-0.0.0.0:18080}"
 STA100_DB_PATH="${STA100_DB_PATH:-$DATA_DIR/sta100.db}"
 STA100_MAIL_TOOL_URL="${STA100_MAIL_TOOL_URL:-http://127.0.0.1:${STA100_ADDR##*:}/api/v1/mail-agent/tool}"
 XDG_CACHE_HOME="${XDG_CACHE_HOME:-$DATA_DIR/cache}"
+STA100_ASSET_DIR="${STA100_ASSET_DIR:-$ROOT/assets}"
+STA100_BRANDING_FILE="${STA100_BRANDING_FILE:-$ROOT/assets/branding.json}"
 # Make local helper commands shipped under $ROOT/bin available to the gateway
 # and the desktop-started web process.
 export PATH="$ROOT/bin:$PATH"
@@ -140,7 +167,7 @@ CRON_MARKER="# STA100_AUTOSTART"
 mkdir -p "$RUN_DIR" "$LOG_DIR" "$DATA_DIR" "$OPENCLAW_HOME" "$OPENCLAW_STATE_DIR" "$ROOT/openclaw/workspace"
 mkdir -p "$ROOT/openclaw/workspace"
 
-export OPENCLAW_BIN OPENCLAW_HOME OPENCLAW_STATE_DIR OPENCLAW_CONFIG_PATH OPENCLAW_AGENT_MANIFEST OPENCLAW_PROFILE OPENCLAW_GATEWAY_PORT XDG_CACHE_HOME
+export OPENCLAW_BIN OPENCLAW_HOME OPENCLAW_STATE_DIR OPENCLAW_CONFIG_PATH OPENCLAW_AGENT_MANIFEST OPENCLAW_PROFILE OPENCLAW_GATEWAY_PORT XDG_CACHE_HOME STA100_ASSET_DIR STA100_BRANDING_FILE
 export STA100_DB_PATH STA100_MAIL_TOOL_URL
 export OPENCLAW_NO_RESPAWN="${OPENCLAW_NO_RESPAWN:-1}"
 export OPENCLAW_NO_AUTO_UPDATE=1
@@ -888,16 +915,15 @@ copy_runtime() {
   if [[ -f "$STA100_WEB_DIR/assets/NotoColorEmoji.ttf" ]]; then
     cp "$STA100_WEB_DIR/assets/NotoColorEmoji.ttf" "$RELEASE_DIR/assets/NotoColorEmoji.ttf"
   fi
-	if [[ -f "$ROOT/logo.jpeg" ]]; then
-		cp "$ROOT/logo.jpeg" "$RELEASE_DIR/assets/logo.jpeg"
-	else
-		echo "warning: logo.jpeg not found at $ROOT/logo.jpeg" >&2
-	fi
-	if [[ -f "$ROOT/a100-private-ai-assistant-icon.png" ]]; then
-		cp "$ROOT/a100-private-ai-assistant-icon.png" "$RELEASE_DIR/assets/a100-private-ai-assistant-icon.png"
-	else
-		echo "warning: desktop icon not found at $ROOT/a100-private-ai-assistant-icon.png" >&2
-	fi
+	local profile_logo_source profile_icon_source profile_logo_asset profile_json
+	profile_logo_source="$(customer_profile_field logoSource)"
+	profile_icon_source="$(customer_profile_field desktopIconSource)"
+	profile_logo_asset="$(customer_profile_field logoAsset)"
+	mkdir -p "$RELEASE_DIR/$(dirname "$profile_logo_asset")"
+	cp "$ROOT/$profile_logo_source" "$RELEASE_DIR/$profile_logo_asset"
+	cp "$ROOT/$profile_icon_source" "$RELEASE_DIR/assets/a100-private-ai-assistant-icon.png"
+	profile_json="$(node "$ROOT/scripts/customer-profile.mjs" "$CUSTOMER_PROFILE" --branding)"
+	printf '%s\n' "$profile_json" > "$RELEASE_DIR/assets/branding.json"
   # Mailbox operations use OpenClaw's native capability. Remove artifacts from
   # reused release directories that were created by the retired mail bridge.
   local package_source="$ROOT/.deps/openclaw/package-linux-$GOARCH"
@@ -989,6 +1015,18 @@ copy_runtime() {
 	printf '%s\n' "$channel_cache_key" > "$channel_cache_key_file"
 	done
 	rm -rf "$channel_staging_dir"
+  # WhatsApp 2026.06.08 declares its persisted-auth probe relative to the
+  # package root although the published module lives under dist/.
+  if [[ -f "$preinstalled_channel_dir/whatsapp/dist/auth-presence.js" && ! -f "$preinstalled_channel_dir/whatsapp/auth-presence.js" ]]; then
+    printf '%s\n' 'export { hasAnyWhatsAppAuth } from "./dist/auth-presence.js";' > "$preinstalled_channel_dir/whatsapp/auth-presence.js"
+  fi
+  # WhatsApp must be discovered by OpenClaw as a bundled extension. Materialize
+  # the validated package in the immutable distribution tree during publish so
+  # an installed package never needs the unprivileged Gateway user to create a
+  # temporary directory below /opt at startup.
+  require_file "$preinstalled_channel_dir/whatsapp/openclaw.plugin.json"
+  mkdir -p "$RELEASE_DIR/openclaw/dist/extensions"
+  copy_tree_fast "$preinstalled_channel_dir/whatsapp" "$RELEASE_DIR/openclaw/dist/extensions/whatsapp"
   rm -rf "$RELEASE_DIR/offline-provider-plugins"
   require_file "$RELEASE_DIR/openclaw/dist/extensions/minimax/openclaw.plugin.json"
   require_file "$RELEASE_DIR/openclaw/dist/extensions/deepseek/openclaw.plugin.json"
@@ -1090,6 +1128,7 @@ start_deployed() {
 
 require_file "$STA100_WEB_DIR/go.mod"
 require_file "$ROOT/scripts/openclaw-runtime/openclaw"
+validate_customer_profile
 
 # Seed immutable channel packages before a fresh deployment removes the
 # previous release tree. Only fixed package artifacts are retained; runtime

@@ -1,5 +1,6 @@
 const state = {
   page: 'model',
+  branding: { profile: 'anfu', logoAsset: 'assets/logo.jpeg', supportEmail: 'support@avwainfo.com', supportWebsite: 'https://www.avwainfo.com' },
   lang: localStorage.getItem('a100-lang') || 'en',
   theme: localStorage.getItem('a100-theme') || 'light',
   subscription: true,
@@ -481,13 +482,14 @@ function clearToasts() {
 function renderAuthScreen() {
   const screen = document.getElementById('authScreen');
   if (!screen) return;
+  const logoAsset = String(state.branding?.logoAsset || 'assets/logo.jpeg');
   const loginView = authState.mode === 'login';
   const masterView = authState.mode === 'master';
   const resetView = authState.mode === 'reset';
   const body = loginView ? `<form class="auth-form" id="loginForm"><div class="form-field"><label for="loginUsername">登录用户名</label><input class="input" id="loginUsername" value="${escapeAttr(authState.username)}" readonly></div><div class="form-field"><label for="loginPassword">密码</label><input class="input" id="loginPassword" type="password" autocomplete="current-password" autofocus required></div><div id="authMessage" class="auth-message">${escapeHTML(authState.message)}</div><button class="button primary" type="submit">${icon('log-in')}登录</button><div class="auth-actions"><span class="secondary-text">本机账户</span><button class="auth-link" type="button" id="forgotPassword">忘记密码？</button></div></form>`
     : masterView ? `<form class="auth-form" id="masterForm"><div class="auth-back"><button class="auth-link" type="button" id="backToLogin">${icon('arrow-left')}返回登录</button></div><div class="form-field"><label for="masterPassword">万能密码</label><input class="input" id="masterPassword" type="password" autocomplete="off" autofocus required></div><div id="authMessage" class="auth-message">${escapeHTML(authState.message)}</div><button class="button primary" type="submit">${icon('shield-check')}验证并重置</button><p class="auth-note">仅用于设备维护。验证通过后可重新设置当前本机账户的用户名和密码。</p></form>`
     : `<form class="auth-form" id="resetForm"><div class="auth-back"><button class="auth-link" type="button" id="backToMaster">${icon('arrow-left')}返回上一步</button></div><div class="form-field"><label for="resetUsername">新用户名</label><input class="input" id="resetUsername" value="${escapeAttr(authState.username)}" autocomplete="username" required></div><div class="form-field"><label for="resetPassword">新密码</label><input class="input" id="resetPassword" type="password" autocomplete="new-password" minlength="4" required></div><div class="form-field"><label for="resetPasswordConfirm">确认新密码</label><input class="input" id="resetPasswordConfirm" type="password" autocomplete="new-password" minlength="4" required></div><div id="authMessage" class="auth-message">${escapeHTML(authState.message)}</div><button class="button primary" type="submit">${icon('key-round')}保存并进入工作台</button></form>`;
-  screen.innerHTML = `<section class="auth-card"><header class="auth-head"><div class="auth-brand"><span class="auth-brand-icon"><img src="assets/logo.jpeg" alt="A100-Private AI Assistant"></span><div><strong>A100</strong><span>Private AI Assistant</span></div></div><h1 id="authTitle">${loginView ? '登录工作台' : resetView ? '重置本机账户' : '账户恢复'}</h1><p>${loginView ? `请输入 ${escapeHTML(authState.username)} 的密码继续使用。` : resetView ? '请设置新的用户名和登录密码。' : '请输入设备维护万能密码进入重置流程。'}</p></header><div class="auth-body">${body}</div></section>`;
+  screen.innerHTML = `<section class="auth-card"><header class="auth-head"><div class="auth-brand"><span class="auth-brand-icon"><img data-brand-logo src="${escapeAttr(logoAsset)}" alt="A100-Private AI Assistant"></span><div><strong>A100</strong><span>Private AI Assistant</span></div></div><h1 id="authTitle">${loginView ? '登录工作台' : resetView ? '重置本机账户' : '账户恢复'}</h1><p>${loginView ? `请输入 ${escapeHTML(authState.username)} 的密码继续使用。` : resetView ? '请设置新的用户名和登录密码。' : '请输入设备维护万能密码进入重置流程。'}</p></header><div class="auth-body">${body}</div></section>`;
   applyEnglishUI(screen);
   applyIcons();
   document.getElementById('loginForm')?.addEventListener('submit', event => { event.preventDefault(); void loginUser(); });
@@ -969,6 +971,34 @@ async function apiFetch(path, options = {}) {
 	throw error;
   }
   return data;
+}
+
+async function initBranding() {
+  try {
+    const response = await fetch('/api/branding', { headers: { Accept: 'application/json' } });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const branding = await response.json();
+    state.branding = {
+      ...state.branding,
+      ...(branding && typeof branding === 'object' ? branding : {}),
+    };
+    applyBranding();
+    if (!document.getElementById('appShell')?.hidden && state.page === 'system') renderPage();
+  } catch (error) {
+    console.warn('branding load failed', error);
+  }
+}
+
+function applyBranding() {
+  const logoAsset = String(state.branding?.logoAsset || 'assets/logo.jpeg');
+  document.querySelectorAll('[data-brand-logo]').forEach(image => {
+    image.src = logoAsset;
+  });
+  const favicon = document.getElementById('brandFavicon');
+  if (favicon) {
+    favicon.href = logoAsset;
+    favicon.type = /\.png$/i.test(logoAsset) ? 'image/png' : 'image/jpeg';
+  }
 }
 
 function replaceRecords(target, records) {
@@ -4245,11 +4275,13 @@ function renderSystemSettings() {
     }
     return `<div class="setting-row"><span class="setting-icon">${icon(iconName)}</span><div class="setting-copy"><strong>${name}</strong><span>${escapeHTML(value)}</span></div>${badge(ok?'Active':'Review')}</div>`;
   }).join('');
-  const website = 'https://www.avwainfo.com';
-  const email = 'support@avwainfo.com';
+  const website = String(state.branding?.supportWebsite || '').trim();
+  const email = String(state.branding?.supportEmail || '').trim();
   const copyTitle = text('复制', 'Copy');
   const hoverHint = text('悬浮后可复制', 'Hover to copy');
-  const contactRows = `<div class="support-contact" title="${escapeAttr(hoverHint)}"><span>${text('网站','Website')}：</span><a href="${website}" target="_blank" rel="noopener">${website}</a><button class="table-icon support-copy" data-action="copy-support-contact" data-value="${website}" data-label="${text('网站','Website')}" title="${escapeAttr(copyTitle)}" aria-label="${escapeAttr(copyTitle)}">${icon('copy')}</button></div><div class="support-contact" title="${escapeAttr(hoverHint)}"><span>${text('邮箱','Email')}：</span><span>${email}</span><button class="table-icon support-copy" data-action="copy-support-contact" data-value="${email}" data-label="${text('邮箱','Email')}" title="${escapeAttr(copyTitle)}" aria-label="${escapeAttr(copyTitle)}">${icon('copy')}</button></div>`;
+  const websiteRow = website ? `<div class="support-contact" title="${escapeAttr(hoverHint)}"><span>${text('网站','Website')}：</span><a href="${escapeAttr(website)}" target="_blank" rel="noopener">${escapeHTML(website)}</a><button class="table-icon support-copy" data-action="copy-support-contact" data-value="${escapeAttr(website)}" data-label="${text('网站','Website')}" title="${escapeAttr(copyTitle)}" aria-label="${escapeAttr(copyTitle)}">${icon('copy')}</button></div>` : '';
+  const emailRow = email ? `<div class="support-contact" title="${escapeAttr(hoverHint)}"><span>${text('邮箱','Email')}：</span><span>${escapeHTML(email)}</span><button class="table-icon support-copy" data-action="copy-support-contact" data-value="${escapeAttr(email)}" data-label="${text('邮箱','Email')}" title="${escapeAttr(copyTitle)}" aria-label="${escapeAttr(copyTitle)}">${icon('copy')}</button></div>` : '';
+  const contactRows = `${websiteRow}${emailRow}`;
   return `<section class="panel"><header class="panel-head"><div><h3>⚙️ ${text('系统信息', 'System Info')}</h3><p>${text('只展示运行环境、服务健康和 OpenClaw 信息，并尽量快速返回诊断结果。', 'Shows runtime, service health and OpenClaw diagnostics.')}</p></div><button class="button small" data-action="refresh-openclaw-system">${icon('refresh-cw')}${text('刷新', 'Refresh')}</button></header>${detail}${renderedRows}<div class="setting-row"><span class="setting-icon">${icon('phone')}</span><div class="setting-copy"><strong>${text('联系我们','Contact us')}</strong>${contactRows}</div></div><div class="ai-disclaimer">${icon('triangle-alert')}<span>${text('当前应用内容由 AI 生成，请仔细甄别。','Some content in this application is AI-generated. Please review it carefully.')}</span></div></section>`;
 }
 
@@ -7483,4 +7515,5 @@ try {
 applyTheme();
 applyTranslations();
 applyEmojiRenderingMode();
+void initBranding();
 void initAuth();

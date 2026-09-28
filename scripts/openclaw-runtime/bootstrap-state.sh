@@ -4,6 +4,35 @@ set -euo pipefail
 STATE_DIR="${OPENCLAW_STATE_DIR:-${OPENCLAW_HOME:-$HOME/.openclaw}}"
 CONFIG_PATH="${OPENCLAW_CONFIG_PATH:-$STATE_DIR/openclaw.json}"
 mkdir -p "$STATE_DIR"
+
+# WhatsApp needs OpenClaw's trusted bundled-plugin state APIs. Materialize the
+# packaged channel under the OpenClaw distribution tree before the config is
+# indexed, so it is discovered as origin=bundled instead of origin=config.
+if [[ -n "${OPENCLAW_REPO:-}" ]]; then
+  STA100_ROOT="$(cd "$(dirname "$OPENCLAW_REPO")" && pwd)"
+  whatsapp_source="$STA100_ROOT/preinstalled-channel-plugins/whatsapp"
+  whatsapp_target="$OPENCLAW_REPO/dist/extensions/whatsapp"
+  if [[ -f "$whatsapp_source/openclaw.plugin.json" ]]; then
+    source_fingerprint="$(cat "$whatsapp_source/.sta100-package-fingerprint" 2>/dev/null || true)"
+    target_fingerprint="$(cat "$whatsapp_target/.sta100-package-fingerprint" 2>/dev/null || true)"
+    if [[ ! -f "$whatsapp_target/openclaw.plugin.json" || "$source_fingerprint" != "$target_fingerprint" ]]; then
+      temp_target="$OPENCLAW_REPO/dist/extensions/.whatsapp.sta100-new.$$"
+      rm -rf "$temp_target"
+      mkdir -p "$(dirname "$temp_target")"
+      cp -a "$whatsapp_source/." "$temp_target/"
+      rm -rf "$whatsapp_target"
+      mv "$temp_target" "$whatsapp_target"
+    fi
+    # OpenClaw 2026.06.08 reads persistedAuthState relative to the package
+    # root, while the published WhatsApp bundle keeps the implementation in
+    # dist/. Provide the package-root compatibility entry without changing
+    # the plugin implementation or any other channel.
+    if [[ ! -f "$whatsapp_target/auth-presence.js" && -f "$whatsapp_target/dist/auth-presence.js" ]]; then
+      printf '%s\n' 'export { hasAnyWhatsAppAuth } from "./dist/auth-presence.js";' > "$whatsapp_target/auth-presence.js"
+    fi
+  fi
+fi
+
 if [[ ! -f "$CONFIG_PATH" ]]; then
   umask 077
   cat >"$CONFIG_PATH" <<'JSON'
@@ -41,7 +70,7 @@ if (!Object.prototype.hasOwnProperty.call(c.plugins.entries,'telegram')) {
 }
 if (sta100Root) {
   const available=managedPluginIds.filter(id=>fs.existsSync(path.join(sta100Root,'preinstalled-channel-plugins',id,'openclaw.plugin.json')));
-  const targets=available.map(id=>path.join(stateDir,'extensions',id));
+  const targets=available.filter(id=>id!=='whatsapp').map(id=>path.join(stateDir,'extensions',id));
   const existing=Array.isArray(c.plugins.load.paths)?c.plugins.load.paths:[];
   c.plugins.load.paths=[
     ...existing.filter(item=>typeof item==='string' && !managedPluginIds.includes(path.basename(path.resolve(item)))),
@@ -113,7 +142,7 @@ if [[ -n "${OPENCLAW_REPO:-}" ]]; then
   STA100_ROOT="$(cd "$(dirname "$OPENCLAW_REPO")" && pwd)"
   changed=0
   registry_fingerprint=""
-  for plugin_id in feishu openclaw-weixin wecom-openclaw-plugin whatsapp a100-mail; do
+  for plugin_id in feishu openclaw-weixin wecom-openclaw-plugin a100-mail; do
     source_dir="$STA100_ROOT/preinstalled-channel-plugins/$plugin_id"
     target_dir="$STATE_DIR/extensions/$plugin_id"
     [[ -f "$source_dir/openclaw.plugin.json" ]] || continue

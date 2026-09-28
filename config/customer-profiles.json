@@ -1,0 +1,20 @@
+{
+  "anfu": {
+    "label": "安富华",
+    "description": "Default A100 Private AI Assistant branding.",
+    "logoSource": "logo.jpeg",
+    "desktopIconSource": "a100-private-ai-assistant-icon.png",
+    "logoAsset": "assets/logo.jpeg",
+    "supportEmail": "support@avwainfo.com",
+    "supportWebsite": "https://www.avwainfo.com"
+  },
+  "huafu": {
+    "label": "华富",
+    "description": "Huafu Electronics branding: custom logo and support email; website is hidden.",
+    "logoSource": "info/huafu/华富电子logo.png",
+    "desktopIconSource": "info/huafu/华富电子icon.png",
+    "logoAsset": "assets/huafu-logo.png",
+    "supportEmail": "wangxl@dg-huafu.cn",
+    "supportWebsite": ""
+  }
+}
