@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -125,6 +126,49 @@ export const weixinPlugin = { gateway: {
 	}
 }
 
+func TestStartWeixinQRDoesNotForceReloadWhenWeixinIsAlreadyEnabled(t *testing.T) {
+	service := newWeixinBridgeTestService(t, `
+export const weixinPlugin = { gateway: {
+  loginWithQrStart: async () => ({message:"network unavailable", sessionKey:"session-1"}),
+  loginWithQrWait: async () => ({connected:false}),
+}};
+`)
+	if err := os.WriteFile(service.configPath, []byte(`{"plugins":{"entries":{"openclaw-weixin":{"enabled":true}}},"channels":{"openclaw-weixin":{"enabled":true}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := service.StartWeixinQR(t.Context(), "default")
+	if err == nil || !strings.Contains(err.Error(), "network unavailable") {
+		t.Fatalf("error = %v, want plugin failure", err)
+	}
+	raw, err := os.ReadFile(service.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(raw, &root); err != nil {
+		t.Fatal(err)
+	}
+	channels, _ := root["channels"].(map[string]any)
+	weixin, _ := channels["openclaw-weixin"].(map[string]any)
+	if _, exists := weixin["channelConfigUpdatedAt"]; exists {
+		t.Fatalf("already enabled Weixin channel received an unnecessary reload marker: %#v", weixin)
+	}
+}
+
+func TestChannelAccountAlreadyRunning(t *testing.T) {
+	for _, message := range []string{
+		"OpenClaw Gateway: account is already running",
+		"channel is already started",
+	} {
+		if !channelAccountAlreadyRunning(errors.New(message)) {
+			t.Fatalf("message %q was not recognized as already running", message)
+		}
+	}
+	if channelAccountAlreadyRunning(errors.New("account failed to start")) {
+		t.Fatal("generic start failure was treated as already running")
+	}
+}
+
 func TestWeixinQRBridgeUsesStructuredPluginAPI(t *testing.T) {
 	service := newWeixinBridgeTestService(t, `
 export const weixinPlugin = { gateway: {
@@ -156,6 +200,30 @@ export const weixinPlugin = { gateway: {
 	}
 	if completed.Type != "complete" || !completed.Connected || completed.AccountID != "wx-account" {
 		t.Fatalf("completion reply = %#v", completed)
+	}
+}
+
+func TestWeixinQRBridgeReportsScanVerificationProgress(t *testing.T) {
+	service := newWeixinBridgeTestService(t, `
+export const weixinPlugin = { gateway: {
+  loginWithQrStart: async () => ({qrDataUrl:"https://wx.example/first", message:"ready", sessionKey:"session-1"}),
+  loginWithQrWait: async () => {
+    process.stdout.write("\\n正在验证\\n");
+    return {connected:true, accountId:"wx-account", message:"connected"};
+  },
+}};
+`)
+	bridge, _, err := service.startWeixinQRBridge(context.Background(), "test-session", "default", 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.close()
+	progress, err := bridge.next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if progress.Type != "progress" || progress.Message != "微信扫码已确认，正在验证微信登录" {
+		t.Fatalf("progress reply = %#v", progress)
 	}
 }
 

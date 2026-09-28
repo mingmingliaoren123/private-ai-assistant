@@ -905,6 +905,9 @@ copy_runtime() {
     "$ROOT/scripts/prepare-openclaw-deps.sh" "$GOARCH"
   fi
   require_file "$package_source/openclaw.mjs"
+  # Apply the health policy to cached OpenClaw packages as well as freshly
+  # prepared dependencies, so an existing x86/ARM cache cannot bypass it.
+  "$ROOT/scripts/patch-openclaw-optional-channel-health.sh" "$package_source"
   copy_tree_fast "$package_source" "$RELEASE_DIR/openclaw"
   mkdir -p "$RELEASE_DIR/openclaw/bin" "$RELEASE_DIR/openclaw/scripts"
   install -m 0755 "$ROOT/scripts/openclaw-runtime/openclaw" "$RELEASE_DIR/openclaw/bin/openclaw"

@@ -238,16 +238,24 @@ func (s *Service) startWhatsAppQRBridge() (*whatsAppQRBridge, error) {
 		return nil, ErrUnavailable
 	}
 	root := filepath.Clean(filepath.Join(filepath.Dir(s.bin), ".."))
-	apiPath := filepath.Join(root, "extensions", "whatsapp", "login-qr-api.ts")
-	if _, err := os.Stat(apiPath); err != nil {
-		return nil, fmt.Errorf("WhatsApp QR API is unavailable in this OpenClaw installation: %w", err)
+	pluginRoot := filepath.Join(s.stateDirPath, "extensions", "whatsapp")
+	apiPath, err := findWhatsAppQRAPI(root, pluginRoot)
+	if err != nil {
+		return nil, err
+	}
+	if err := ensurePluginOpenClawResolution(pluginRoot, root); err != nil {
+		return nil, fmt.Errorf("prepare WhatsApp plugin runtime: %w", err)
 	}
 	bridgePath := filepath.Join(s.stateDirPath, "tmp", "sta100-whatsapp-qr-bridge.mjs")
 	if err := writeFileAtomic(bridgePath, whatsAppQRBridgeSource, 0o700); err != nil {
 		return nil, err
 	}
 	stderr := &bytes.Buffer{}
-	command := exec.Command("node", "--import", "tsx", bridgePath)
+	args := []string{bridgePath}
+	if strings.HasSuffix(strings.ToLower(apiPath), ".ts") {
+		args = []string{"--import", "tsx", bridgePath}
+	}
+	command := exec.Command("node", args...)
 	command.Dir = root
 	command.Env = append(s.commandEnv(), "OPENCLAW_WHATSAPP_LOGIN_API="+"file://"+apiPath)
 	stdin, err := command.StdinPipe()
@@ -265,6 +273,24 @@ func (s *Service) startWhatsAppQRBridge() (*whatsAppQRBridge, error) {
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 4096), 128*1024)
 	return &whatsAppQRBridge{cmd: command, input: stdin, output: scanner}, nil
+}
+
+// OpenClaw 2026.06.08 ships the WhatsApp QR API as compiled JavaScript in
+// the deployed plugin. Keep the source TypeScript path as a development
+// fallback, but resolve the packaged dist entry first so QR login works in
+// release installations as well.
+func findWhatsAppQRAPI(openClawRoot, pluginRoot string) (string, error) {
+	candidates := []string{
+		filepath.Join(pluginRoot, "dist", "login-qr-api.js"),
+		filepath.Join(pluginRoot, "login-qr-api.ts"),
+		filepath.Join(openClawRoot, "dist", "extensions", "whatsapp", "dist", "login-qr-api.js"),
+	}
+	for _, candidate := range candidates {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("WhatsApp QR API is unavailable in this OpenClaw installation (expected packaged dist/login-qr-api.js)")
 }
 
 func (b *whatsAppQRBridge) request(request map[string]any) (whatsAppQRBridgeReply, error) {

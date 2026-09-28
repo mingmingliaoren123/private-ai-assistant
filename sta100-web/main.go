@@ -709,7 +709,7 @@ func (s *openClawService) channelHandler(w http.ResponseWriter, r *http.Request)
 				return operationErr
 			})
 			if err != nil {
-				writeOpenClawError(w, err)
+				writeWhatsAppQRError(w, err)
 				return
 			}
 			writeJSON(w, http.StatusOK, result)
@@ -1028,6 +1028,31 @@ func writeOpenClawError(w http.ResponseWriter, err error) {
 	default:
 		writeAPIError(w, http.StatusBadGateway, "OPENCLAW_COMMAND_FAILED", "OpenClaw 调用失败，请检查 Gateway、模型配置或账户额度")
 	}
+}
+
+// WhatsApp QR login has its own bridge and plugin dependencies. Keep its
+// failure response channel-specific so a missing QR API is not misreported as
+// a model quota or Gateway request failure. Gateway readiness errors still use
+// the shared, actionable messages.
+func writeWhatsAppQRError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, orchestrator.ErrGatewayRestarting),
+		errors.Is(err, orchestrator.ErrGatewayStarting),
+		errors.Is(err, orchestrator.ErrGatewayFailed),
+		errors.Is(err, orchestrator.ErrChannelOperationBusy),
+		errors.Is(err, context.DeadlineExceeded),
+		errors.Is(err, context.Canceled):
+		writeOpenClawError(w, err)
+		return
+	case errors.Is(err, orchestrator.ErrUnavailable):
+		writeAPIError(w, http.StatusServiceUnavailable, "WHATSAPP_QR_UNAVAILABLE", "WhatsApp 二维码服务不可用，请检查 OpenClaw WhatsApp 插件和安装包")
+		return
+	}
+	message := strings.TrimSpace(err.Error())
+	if message == "" {
+		message = "WhatsApp 二维码服务未返回具体错误"
+	}
+	writeAPIError(w, http.StatusBadGateway, "WHATSAPP_QR_FAILED", "WhatsApp 二维码生成失败："+message)
 }
 
 func writeAPIErrorDetails(w http.ResponseWriter, status int, code, message string, details map[string]any) {

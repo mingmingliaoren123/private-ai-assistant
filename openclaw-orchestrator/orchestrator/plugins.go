@@ -800,12 +800,18 @@ func (s *Service) SetPluginEnabled(ctx context.Context, pluginID string, enabled
 	if enabled {
 		command = "enable"
 	}
-	if _, err := s.run(ctx, nil, "plugins", command, pluginID); err != nil {
-		return err
-	}
-	s.invalidatePluginInventory()
-	s.refreshGatewayPluginMetadata(ctx)
-	return nil
+	return s.WithOpenClawOperation(ctx, "plugin-lifecycle", pluginID, func() error {
+		err := s.WithConfigMutation(func() error {
+			_, err := s.run(ctx, nil, "plugins", command, pluginID)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		s.invalidatePluginInventory()
+		s.refreshGatewayPluginMetadata(ctx)
+		return nil
+	})
 }
 
 // SetChannelEnabled follows the Gateway's native config.get/config.patch path

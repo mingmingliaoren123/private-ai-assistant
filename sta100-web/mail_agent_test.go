@@ -4,14 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"openclaw-orchestrator/orchestrator"
 )
 
 func TestAssistantAttachmentUpload(t *testing.T) {
@@ -463,6 +467,74 @@ func TestMailAccountSyncsNonSecretConfigToOpenClaw(t *testing.T) {
 	}
 	if strings.Contains(value, "authorizationCode") || strings.Contains(value, "password") {
 		t.Fatalf("OpenClaw config contains a secret: %s", value)
+	}
+}
+
+func TestMailAccountConfigSyncUsesOpenClawConfigLock(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "openclaw.json")
+	if err := os.WriteFile(configPath, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPENCLAW_CONFIG_PATH", configPath)
+	service := orchestrator.New(orchestrator.Config{ConfigPath: configPath, StateDir: dir})
+	mail := newMailAgentService(nil, &openClawService{service: service})
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	lockDone := make(chan error, 1)
+	go func() {
+		lockDone <- service.WithConfigMutation(func() error {
+			close(locked)
+			<-release
+			return nil
+		})
+	}()
+	<-locked
+	syncStarted := make(chan struct{})
+	syncDone := make(chan bool, 1)
+	var wait sync.WaitGroup
+	wait.Add(1)
+	go func() {
+		defer wait.Done()
+		close(syncStarted)
+		syncDone <- mail.syncOpenClawMailAccount(MailAccount{ID: "locked-account", Address: "a@example.com"})
+	}()
+	<-syncStarted
+	select {
+	case <-syncDone:
+		t.Fatal("mail config sync bypassed the OpenClaw config lock")
+	case <-time.After(25 * time.Millisecond):
+	}
+	close(release)
+	if err := <-lockDone; err != nil {
+		t.Fatal(err)
+	}
+	wait.Wait()
+	if !<-syncDone {
+		t.Fatal("mail config sync failed after the OpenClaw config lock was released")
+	}
+}
+
+func TestModelTestStatesConcurrentUpdatesArePreserved(t *testing.T) {
+	api := testMailAgentAPI(t)
+	const count = 24
+	var wait sync.WaitGroup
+	for i := 0; i < count; i++ {
+		wait.Add(1)
+		go func(i int) {
+			defer wait.Done()
+			api.saveModelTestState(context.Background(), fmt.Sprintf("provider/model-%d", i), true, modelRealProbeSuccessMessage)
+		}(i)
+	}
+	wait.Wait()
+	states := api.modelTestStates(context.Background())
+	if len(states) != count {
+		t.Fatalf("concurrent model test states = %d, want %d", len(states), count)
+	}
+	for i := 0; i < count; i++ {
+		if _, ok := states[fmt.Sprintf("provider/model-%d", i)]; !ok {
+			t.Errorf("model test state %d was lost", i)
+		}
 	}
 }
 

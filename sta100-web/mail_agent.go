@@ -637,6 +637,18 @@ func syncOpenClawMailAccount(account MailAccount) bool {
 	return os.Rename(tmp, p) == nil
 }
 
+func (m *mailAgentService) syncOpenClawMailAccount(account MailAccount) bool {
+	if m != nil && m.openClaw != nil && m.openClaw.service != nil {
+		return m.openClaw.service.WithConfigMutation(func() error {
+			if !syncOpenClawMailAccount(account) {
+				return errors.New("OpenClaw mail account config sync failed")
+			}
+			return nil
+		}) == nil
+	}
+	return syncOpenClawMailAccount(account)
+}
+
 func removeOpenClawMailAccount(id string) {
 	p := strings.TrimSpace(os.Getenv("OPENCLAW_CONFIG_PATH"))
 	if p == "" || id == "" {
@@ -667,6 +679,17 @@ func removeOpenClawMailAccount(id string) {
 			_ = os.Rename(tmp, p)
 		}
 	}
+}
+
+func (m *mailAgentService) removeOpenClawMailAccount(id string) {
+	if m != nil && m.openClaw != nil && m.openClaw.service != nil {
+		_ = m.openClaw.service.WithConfigMutation(func() error {
+			removeOpenClawMailAccount(id)
+			return nil
+		})
+		return
+	}
+	removeOpenClawMailAccount(id)
 }
 
 func ensureMailObject(parent map[string]any, key string) map[string]any {
@@ -983,7 +1006,7 @@ func (a *businessAPI) mailAgentRouter(w http.ResponseWriter, r *http.Request, pa
 			writeBusinessError(w, err)
 			return
 		}
-		removeOpenClawMailAccount(id)
+		a.mailAgent.removeOpenClawMailAccount(id)
 		_, _ = a.store.db.ExecContext(r.Context(), `DELETE FROM mail_rag_items WHERE account_id=?`, id)
 		secrets := a.mailAgent.readSecrets()
 		delete(secrets, id)
@@ -1440,7 +1463,7 @@ func (a *businessAPI) prepareMailChatAccount(ctx context.Context, message string
 		if err := a.store.putMailAccount(ctx, account); err != nil {
 			return nil, true, err
 		}
-		openClawSynced = syncOpenClawMailAccount(account)
+		openClawSynced = a.mailAgent.syncOpenClawMailAccount(account)
 	}
 	text := "已识别邮箱账号信息。"
 	if len(missing) == 0 {
@@ -1544,7 +1567,7 @@ func (a *businessAPI) mailAgentSaveAccount(w http.ResponseWriter, r *http.Reques
 		writeBusinessError(w, err)
 		return
 	}
-	syncOpenClawMailAccount(account)
+	a.mailAgent.syncOpenClawMailAccount(account)
 	status := http.StatusOK
 	if oldErr != nil && r.Method == http.MethodPost && !test {
 		status = http.StatusCreated

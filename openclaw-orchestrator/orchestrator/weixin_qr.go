@@ -83,25 +83,32 @@ func (s *Service) StartWeixinQR(ctx context.Context, account string) (map[string
 	// OpenClaw 6.8 activates an external channel only when both its plugin entry
 	// and channel configuration are enabled. Persist those signals before QR
 	// login, together with a channel-wide owner for the concrete identity the
-	// plugin creates asynchronously.
+	// plugin creates asynchronously. Avoid changing the reload marker when the
+	// channel is already enabled: that marker intentionally causes a live
+	// channel reload, which would interrupt an existing Weixin account before
+	// the QR flow has even completed.
 	if _, err := s.applyChannelConfigMutation(ctx, "A100 Private AI Assistant WeChat routing preparation", func(root map[string]any) error {
 		plugins := ensureObject(root, "plugins")
 		entries := ensureObject(plugins, "entries")
-		ensureObject(entries, "openclaw-weixin")["enabled"] = true
+		plugin := ensureObject(entries, "openclaw-weixin")
 		channels := ensureObject(root, "channels")
 		weixin := ensureObject(channels, "openclaw-weixin")
+		wasEnabled, _ := plugin["enabled"].(bool)
+		channelWasEnabled, _ := weixin["enabled"].(bool)
+		plugin["enabled"] = true
 		weixin["enabled"] = true
-		// OpenClaw 6.8 does not count an enabled-only channel object as a
-		// configured channel when building the Gateway startup plugin set.
-		// This schema-supported reload marker makes the external Weixin plugin
-		// part of that set before the QR bridge creates its first account.
-		weixin["channelConfigUpdatedAt"] = channelConfigUpdatedAt
+		if !wasEnabled || !channelWasEnabled {
+			// OpenClaw 6.8 does not count an enabled-only channel object as a
+			// configured channel when building the Gateway startup plugin set.
+			// This schema-supported reload marker is needed only for the first
+			// enablement, not for every subsequent QR login.
+			weixin["channelConfigUpdatedAt"] = channelConfigUpdatedAt
+		}
 		ensureChannelBindingInConfig(root, "openclaw-weixin", "*", "main")
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("准备微信 Agent 路由失败: %w", err)
 	}
-	existingAccountIDs := s.weixinAccountIDs()
 	id, err := randomSessionID()
 	if err != nil {
 		return nil, err
@@ -119,13 +126,12 @@ func (s *Service) StartWeixinQR(ctx context.Context, account string) (map[string
 	s.loginSessions[id] = sess
 	s.loginMu.Unlock()
 	response := s.weixinLoginResponse(sess)
-	go s.runWeixinLogin(id, bridge, existingAccountIDs)
+	go s.runWeixinLogin(id, bridge)
 	return response, nil
 }
 
-func (s *Service) runWeixinLogin(id string, bridge *weixinQRBridge, existingAccountIDs []string) {
+func (s *Service) runWeixinLogin(id string, bridge *weixinQRBridge) {
 	defer bridge.close()
-	completedAccountID := ""
 	for {
 		reply, err := bridge.next()
 		if err != nil {
@@ -141,12 +147,14 @@ func (s *Service) runWeixinLogin(id string, bridge *weixinQRBridge, existingAcco
 		case "error":
 			s.finishLogin(id, "error", "微信登录失败："+firstNonEmpty(strings.TrimSpace(reply.Message), "登录流程异常，请重试。"))
 			return
+		case "progress":
+			s.setLoginConnecting(id, firstNonEmpty(strings.TrimSpace(reply.Message), "微信扫码已确认，正在验证微信登录"))
+			continue
 		case "complete":
 			if !reply.OK {
 				s.finishLogin(id, "error", "微信登录失败："+firstNonEmpty(strings.TrimSpace(reply.Message), "登录未完成，请重新扫码。"))
 				return
 			}
-			completedAccountID = strings.TrimSpace(reply.AccountID)
 		default:
 			continue
 		}
@@ -162,12 +170,19 @@ func (s *Service) runWeixinLogin(id string, bridge *weixinQRBridge, existingAcco
 		s.finishLogin(id, "error", "微信登录失败：登录已完成但未读取到微信账号，请重试。")
 		return
 	}
-	reloadAccountIDs := weixinAccountIDsNeedingReload(accountIDs, existingAccountIDs, completedAccountID)
-	activationCtx, cancel := context.WithTimeout(context.Background(), channelBindingVerificationTimeout)
+	// QR confirmation is independent from Gateway/plugin readiness. Keep the
+	// browser polling responsive and finish configuration plus account startup
+	// in the background. This also prevents a slow ARM Gateway from making a
+	// successful QR scan appear to hang for the full verification timeout.
+	s.setLoginConnecting(id, "微信扫码已确认，正在后台启动账号连接")
+	go s.finalizeWeixinLogin(id, accountIDs)
+}
+
+func (s *Service) finalizeWeixinLogin(id string, accountIDs []string) {
+	ctx, cancel := context.WithTimeout(context.Background(), channelBindingFollowupTimeout)
 	defer cancel()
-	s.setLoginPending(id, "微信扫码已确认，正在等待 OpenClaw 网关并启动账号连接")
-	err := s.runDeferredChannelOperation(activationCtx, "qr-finalize", "openclaw-weixin", func() error {
-		if _, err := s.applyChannelConfigMutation(activationCtx, "A100 Private AI Assistant WeChat account bindings", func(root map[string]any) error {
+	err := s.runDeferredChannelOperation(ctx, "qr-finalize", "openclaw-weixin", func() error {
+		if _, err := s.applyChannelConfigMutation(ctx, "A100 Private AI Assistant WeChat account bindings", func(root map[string]any) error {
 			for _, accountID := range accountIDs {
 				ensureChannelBindingInConfig(root, "openclaw-weixin", accountID, "main")
 			}
@@ -175,15 +190,10 @@ func (s *Service) runWeixinLogin(id string, bridge *weixinQRBridge, existingAcco
 		}); err != nil {
 			return err
 		}
-		return s.activateWeixinAccounts(activationCtx, accountIDs, reloadAccountIDs)
+		return s.activateWeixinAccounts(ctx, accountIDs, nil)
 	})
 	if err != nil {
-		if isChannelAccountReadinessPending(err) {
-			s.setLoginConnecting(id, channelAccountConnectingMessage)
-			go s.continueWeixinAccountReadiness(id, accountIDs)
-			return
-		}
-		s.finishLogin(id, "error", "微信登录失败：写入 OpenClaw Agent 绑定失败: "+err.Error())
+		s.finishLogin(id, "error", "微信授权和配置已保存，但账号连接未就绪，请检查 Gateway 和通道日志后重试: "+err.Error())
 		return
 	}
 	s.finishLogin(id, "success", "微信已绑定，OpenClaw 账号连接已就绪")
@@ -388,6 +398,7 @@ func (s *Service) setLoginConnecting(id, message string) {
 	if sess := s.loginSessions[id]; sess != nil {
 		sess.Status = "connecting"
 		sess.Message = message
+		sess.Finalizing = false
 	}
 }
 
@@ -437,31 +448,12 @@ func weixinAccountIDsNeedingReload(accountIDs, existingAccountIDs []string, comp
 	return result
 }
 
-// activateWeixinAccounts reloads only accounts that existed before this QR
-// session. New accounts inherit the wildcard binding installed before QR
-// creation and stay on the existing fast activation path.
-func (s *Service) activateWeixinAccounts(ctx context.Context, accountIDs, reloadAccountIDs []string) error {
-	if len(reloadAccountIDs) > 0 && s.gatewayStartupReady(ctx) {
-		for _, accountID := range reloadAccountIDs {
-			accountID = strings.TrimSpace(accountID)
-			if accountID == "" {
-				continue
-			}
-			stopCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-			_, err := s.gatewayCall(stopCtx, "channels.stop", map[string]any{
-				"channel": "openclaw-weixin", "accountId": accountID,
-			})
-			stopContextErr := stopCtx.Err()
-			cancel()
-			if err != nil && !channelPluginMissingFromGateway(err) && !channelAccountAlreadyStopped(err) {
-				if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
-					errors.Is(stopContextErr, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-					return fmt.Errorf("%w: 定向停止微信账号 %s 超时: %v", errChannelAccountPending, accountID, err)
-				}
-				return fmt.Errorf("定向停止微信账号 %s 失败: %w", accountID, err)
-			}
-		}
-	}
+// activateWeixinAccounts starts accounts without forcibly stopping accounts
+// that are already running. A QR login updates the persisted account token;
+// stopping the live monitor here creates the long gap during which inbound
+// messages cannot be received. OpenClaw's start operation is idempotent for a
+// running account; the explicit already-running response is handled below.
+func (s *Service) activateWeixinAccounts(ctx context.Context, accountIDs, _ []string) error {
 	if err := s.activateChannelAccounts(ctx, "openclaw-weixin", accountIDs); err != nil {
 		return err
 	}
@@ -483,6 +475,16 @@ func channelAccountAlreadyStopped(err error) bool {
 	return strings.Contains(lower, "not running") ||
 		strings.Contains(lower, "already stopped") ||
 		strings.Contains(lower, "no active account")
+}
+
+func channelAccountAlreadyRunning(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(err.Error()))
+	return strings.Contains(lower, "already running") ||
+		strings.Contains(lower, "account is running") ||
+		strings.Contains(lower, "channel is already started")
 }
 
 func (s *Service) weixinAccountBindingsConfigured(accountIDs []string) bool {
@@ -550,5 +552,5 @@ func (s *Service) PollWeixinQR(id string) (map[string]any, error) {
 }
 
 func (s *Service) weixinLoginResponse(ses *channelLoginSession) map[string]any {
-	return map[string]any{"status": ses.Status, "message": ses.Message, "sessionId": ses.ID, "channel": ses.Channel, "account": ses.Account, "qrUrl": ses.QRURL, "qrDataUrl": ses.QRDataURL, "output": ses.Output, "expiresAt": ses.ExpiresAt.Format(time.RFC3339), "interval": 3, "finalizing": ses.Finalizing}
+	return map[string]any{"status": ses.Status, "message": ses.Message, "sessionId": ses.ID, "channel": ses.Channel, "account": ses.Account, "qrUrl": ses.QRURL, "qrDataUrl": ses.QRDataURL, "output": ses.Output, "expiresAt": ses.ExpiresAt.Format(time.RFC3339), "interval": 1, "finalizing": ses.Finalizing}
 }

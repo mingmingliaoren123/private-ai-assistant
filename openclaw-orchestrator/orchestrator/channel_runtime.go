@@ -301,7 +301,7 @@ func (s *Service) activateChannelAccounts(ctx context.Context, channel string, a
 			"channel": channel, "accountId": accountID,
 		})
 		cancel()
-		if err == nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		if err == nil || channelAccountAlreadyRunning(err) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			continue
 		}
 		// config.patch may have committed successfully and scheduled a Gateway

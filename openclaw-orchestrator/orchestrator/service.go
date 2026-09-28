@@ -99,6 +99,17 @@ type Service struct {
 	restartErr        error
 }
 
+// WithConfigMutation serializes application-owned file updates with native
+// model and channel config transactions.
+func (s *Service) WithConfigMutation(fn func() error) error {
+	if fn == nil {
+		return nil
+	}
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	return fn()
+}
+
 type AuditIssue struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`

@@ -41,6 +41,10 @@ mkdir -p "$PACKAGE_DEST"
 cp -a "$PACKAGE/." "$PACKAGE_DEST/"
 rm -rf "$PACKAGE_DEST/node_modules"
 
+# Keep optional enabled-but-unlinked channels from making the bundled Gateway
+# permanently unready or triggering a health-monitor restart loop.
+"$ROOT/scripts/patch-openclaw-optional-channel-health.sh" "$PACKAGE_DEST"
+
 # npm packages may carry every desktop/CPU prebuild inside one package even
 # when npm was given --os/--cpu. Remove only unambiguously foreign prebuilds;
 # JavaScript, WASM, and the selected Linux target remain untouched.

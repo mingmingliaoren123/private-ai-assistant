@@ -153,6 +153,16 @@ func TestChannelOperationsRejectCompetingRequestsWithoutQueueing(t *testing.T) {
 	}
 }
 
+func TestSetPluginEnabledRejectsCompetingOpenClawOperation(t *testing.T) {
+	service := newReadinessTestService("LoadState=not-found\n", true)
+	err := service.WithOpenClawOperation(t.Context(), "model-config", "", func() error {
+		return service.SetPluginEnabled(t.Context(), "example-plugin", true)
+	})
+	if !errors.Is(err, ErrChannelOperationBusy) {
+		t.Fatalf("plugin lifecycle operation error = %v, want busy", err)
+	}
+}
+
 func TestModelOperationBlocksChannelMutationWithoutQueueing(t *testing.T) {
 	service := newReadinessTestService("LoadState=not-found\n", true)
 	entered := make(chan struct{})
@@ -235,6 +245,37 @@ func TestDeferredQRFinalizationWaitsForBusyOperation(t *testing.T) {
 	close(release)
 	if err := <-completed; err != nil {
 		t.Fatalf("deferred finalization failed instead of remaining pending: %v", err)
+	}
+}
+
+func TestWeixinQRFinalizationUsesRPCWhenChannelReadinessIsPending(t *testing.T) {
+	service := newReadinessTestService("LoadState=not-found\n", false)
+	service.gatewayRPCProbe = func(context.Context) bool { return true }
+	completed := make(chan error, 1)
+	started := make(chan struct{})
+	go func() {
+		completed <- service.runDeferredChannelOperation(t.Context(), "qr-finalize", "openclaw-weixin", func() error {
+			close(started)
+			return nil
+		})
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("微信二维码收尾被聚合通道 readiness 阻塞")
+	}
+	if err := <-completed; err != nil {
+		t.Fatalf("微信二维码收尾失败: %v", err)
+	}
+}
+
+func TestOtherQRFinalizationStillRequiresAggregateReadiness(t *testing.T) {
+	service := newReadinessTestService("LoadState=not-found\n", false)
+	service.gatewayRPCProbe = func(context.Context) bool { return true }
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	if err := service.runDeferredChannelOperation(ctx, "qr-finalize", "feishu", func() error { return nil }); err == nil {
+		t.Fatal("飞书二维码收尾不应绕过聚合 readiness")
 	}
 }
 

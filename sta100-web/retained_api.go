@@ -80,13 +80,19 @@ func (a *businessAPI) saveModelTestState(ctx context.Context, model string, ok b
 	if model == "" {
 		return
 	}
-	states := a.modelTestStates(ctx)
-	states[model] = modelTestState{OK: ok, Message: message, TestedAt: timeNowUTC(), GenerationOK: ok && strings.Contains(message, "真实模型调用验证"), Stage: map[bool]string{true: "complete", false: "failed"}[ok]}
-	_ = a.store.putSetting(ctx, "model_test_states", states)
+	states := map[string]modelTestState{}
+	_ = a.store.updateSetting(ctx, "model_test_states", &states, func() error {
+		states[model] = modelTestState{OK: ok, Message: message, TestedAt: timeNowUTC(), GenerationOK: ok && strings.Contains(message, "真实模型调用验证"), Stage: map[bool]string{true: "complete", false: "failed"}[ok]}
+		return nil
+	})
 }
 
 func (a *businessAPI) clearModelTestStates(ctx context.Context) {
-	_ = a.store.putSetting(ctx, "model_test_states", map[string]modelTestState{})
+	states := map[string]modelTestState{}
+	_ = a.store.updateSetting(ctx, "model_test_states", &states, func() error {
+		clear(states)
+		return nil
+	})
 }
 
 func (a *businessAPI) reconcileModelTestStates(ctx context.Context, selectedModels []string, invalidateModel string) {
@@ -97,17 +103,15 @@ func (a *businessAPI) reconcileModelTestStates(ctx context.Context, selectedMode
 		}
 	}
 	invalidateModel = strings.TrimSpace(invalidateModel)
-	states := a.modelTestStates(ctx)
-	changed := false
-	for model := range states {
-		if !selected[model] || model == invalidateModel {
-			delete(states, model)
-			changed = true
+	states := map[string]modelTestState{}
+	_ = a.store.updateSetting(ctx, "model_test_states", &states, func() error {
+		for model := range states {
+			if !selected[model] || model == invalidateModel {
+				delete(states, model)
+			}
 		}
-	}
-	if changed {
-		_ = a.store.putSetting(ctx, "model_test_states", states)
-	}
+		return nil
+	})
 }
 
 func (a *businessAPI) decorateModelTestStates(ctx context.Context, models *orchestrator.Models) {

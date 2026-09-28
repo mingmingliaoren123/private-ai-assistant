@@ -174,7 +174,61 @@ func (s *Service) runDeferredChannelOperation(ctx context.Context, kind, channel
 	if channel = strings.TrimSpace(strings.ToLower(channel)); channel == "" || !supportedChannel(channel) {
 		return fmt.Errorf("%w: %s is not enabled in the A100 Private AI Assistant channel catalog", ErrInvalidChannel, channel)
 	}
-	return s.runDeferredOpenClawOperation(ctx, kind, channel, fn)
+	if channel != "openclaw-weixin" {
+		return s.runDeferredOpenClawOperation(ctx, kind, channel, fn)
+	}
+	// QR completion is itself what makes an optional channel account healthy.
+	// Requiring the aggregate /readyz here creates a circular wait: the new
+	// account is reported as stopped until its binding is written and started,
+	// while the binding operation waits for /readyz.  The Gateway RPC control
+	// plane is the correct gate for this narrow follow-up; normal writes still
+	// use WithOpenClawOperation and the full readiness gate.
+	for {
+		lease, err := s.acquireOperation(kind, channel)
+		if err == nil {
+			controlErr := s.requireGatewayControlPlane(ctx)
+			if controlErr == nil {
+				if fn == nil {
+					lease.Release()
+					return nil
+				}
+				fnErr := fn()
+				lease.Release()
+				return fnErr
+			}
+			lease.Release()
+			err = controlErr
+		}
+		if !errors.Is(err, ErrChannelOperationBusy) && !errors.Is(err, ErrGatewayStarting) && !errors.Is(err, ErrGatewayRestarting) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%w: %v", err, ctx.Err())
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+// requireGatewayControlPlane gates the QR follow-up on the native RPC plane,
+// without consulting aggregate channel readiness. A newly linked optional
+// account may legitimately be the reason /readyz is temporarily failing.
+func (s *Service) requireGatewayControlPlane(ctx context.Context) error {
+	if s.gatewayRPCProbe != nil {
+		if s.gatewayRPCProbe(ctx) {
+			return nil
+		}
+		return ErrGatewayStarting
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if _, err := s.gatewayCall(probeCtx, "config.get", map[string]any{}); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("%w: %v", ErrGatewayStarting, err)
+		}
+		return fmt.Errorf("%w: %v", ErrGatewayStarting, err)
+	}
+	return nil
 }
 
 // OperationState returns the inexpensive state used by UI action guards. It

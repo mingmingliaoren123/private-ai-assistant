@@ -13,6 +13,13 @@ let capturedOutput = "";
 process.stdout.write = (chunk, encoding, callback) => {
   const text = Buffer.isBuffer(chunk) ? chunk.toString() : String(chunk);
   capturedOutput = (capturedOutput + text).slice(-16384);
+  // The plugin emits this marker immediately after the QR scan is accepted,
+  // while the server is still completing first-time account verification.
+  // Forward it so the UI can show progress instead of appearing stuck until
+  // loginWithQrWait returns the final bot credentials.
+  if (text.includes("正在验证")) {
+    emit({ type: "progress", ok: true, message: "微信扫码已确认，正在验证微信登录" });
+  }
   const matches = capturedOutput.match(/https?:\/\/[^\s\u001b]+/g);
   const qrUrl = matches?.at(-1)?.replace(/[.,)]+$/, "");
   if (qrUrl) {

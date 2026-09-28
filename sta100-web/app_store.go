@@ -134,6 +134,37 @@ func (s *businessStore) putSetting(ctx context.Context, key string, value any) e
 	return err
 }
 
+func (s *businessStore) updateSetting(ctx context.Context, key string, value any, update func() error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var raw []byte
+	err = tx.QueryRowContext(ctx, `SELECT value_json FROM settings WHERE key=?`, key).Scan(&raw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, value); err != nil {
+			return err
+		}
+	}
+	if update != nil {
+		if err := update(); err != nil {
+			return err
+		}
+	}
+	payload, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO settings(key,value_json,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`, key, payload, timeNowUTC()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *businessStore) audit(context.Context, string, string, string, string, any) {}
 
 func timeNowUTC() string { return time.Now().UTC().Format(time.RFC3339Nano) }
