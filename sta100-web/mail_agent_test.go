@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +20,136 @@ import (
 
 	"openclaw-orchestrator/orchestrator"
 )
+
+func TestParseMailMessageDecodesMIMEBodyAndRFC2047Headers(t *testing.T) {
+	body := "这是完整的邮件正文，包含中文内容。"
+	raw := strings.Join([]string{
+		"From: =?UTF-8?B?5byg5LiJ?= <sender@example.com>",
+		"Subject: =?UTF-8?B?5rWL6K+V6YKu5Lu2?=",
+		"Date: Sun, 28 Sep 2026 10:00:00 +0800",
+		"MIME-Version: 1.0",
+		"Content-Type: multipart/alternative; boundary=mail-boundary",
+		"",
+		"--mail-boundary",
+		"Content-Type: text/plain; charset=UTF-8",
+		"Content-Transfer-Encoding: base64",
+		"",
+		base64.StdEncoding.EncodeToString([]byte(body)),
+		"--mail-boundary",
+		"Content-Type: text/html; charset=UTF-8",
+		"",
+		"<p>不应优先于纯文本</p>",
+		"--mail-boundary--",
+		"",
+	}, "\r\n")
+
+	message := parseMailMessage("42", []byte(raw), true)
+	if message.Subject != "测试邮件" {
+		t.Fatalf("decoded subject = %q", message.Subject)
+	}
+	if message.From != "张三 <sender@example.com>" {
+		t.Fatalf("decoded from = %q", message.From)
+	}
+	if message.Body != body || !strings.Contains(message.Preview, "完整的邮件正文") {
+		t.Fatalf("decoded body = %q, preview = %q", message.Body, message.Preview)
+	}
+}
+
+func TestParseMailMessageUsesHTMLWhenPlainTextIsMissing(t *testing.T) {
+	raw := "Subject: HTML only\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n<p>第一段</p><p>第二段 &amp; 内容</p>"
+	message := parseMailMessage("7", []byte(raw), true)
+	if !strings.Contains(message.Body, "第一段") || !strings.Contains(message.Body, "第二段 & 内容") || strings.Contains(message.Body, "<p>") {
+		t.Fatalf("HTML body was not converted to readable text: %q", message.Body)
+	}
+}
+
+func TestReadIMAPFetchLiteralReadsExactMessageBytes(t *testing.T) {
+	raw := []byte("Subject: test\r\n\r\nbody\r\n")
+	response := fmt.Sprintf("* 1 FETCH (UID 42 BODY[]<0> {%d}\r\n%s)\r\na005 OK FETCH completed\r\n", len(raw), raw)
+	got, err := readIMAPFetchLiteral(bufio.NewReader(strings.NewReader(response)), "a005", len(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, raw) {
+		t.Fatalf("literal = %q, want %q", got, raw)
+	}
+}
+
+func TestMailCredentialHonorsSelectedAuthenticationMethod(t *testing.T) {
+	secret := mailSecret{Password: "password-value", AuthorizationCode: "code-value"}
+	if got := mailCredential(MailAccount{AuthMethod: "password"}, secret); got != "password-value" {
+		t.Fatalf("password credential = %q", got)
+	}
+	if got := mailCredential(MailAccount{AuthMethod: "authorization-code"}, secret); got != "code-value" {
+		t.Fatalf("authorization-code credential = %q", got)
+	}
+}
+
+func TestFetchMailIMAPMessageUsesUIDAndReturnsDecodedBody(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	raw := "Subject: =?UTF-8?B?5rWL6K+V6YKu5Lu2?=\r\nFrom: sender@example.com\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n邮件详情正文"
+	serverErr := make(chan error, 1)
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			serverErr <- acceptErr
+			return
+		}
+		defer conn.Close()
+		reader := bufio.NewReader(conn)
+		if _, writeErr := fmt.Fprint(conn, "* OK test server ready\r\n"); writeErr != nil {
+			serverErr <- writeErr
+			return
+		}
+		steps := []struct {
+			prefix   string
+			response string
+		}{
+			{"a001 LOGIN ", "a001 OK logged in\r\n"},
+			{"a003 SELECT ", "a003 OK selected\r\n"},
+			{"a004 UID SEARCH UID 42", "* SEARCH 42\r\na004 OK searched\r\n"},
+			{"a005 UID FETCH 42 ", fmt.Sprintf("* 1 FETCH (UID 42 BODY[]<0> {%d}\r\n%s)\r\na005 OK fetched\r\n", len(raw), raw)},
+		}
+		for _, step := range steps {
+			line, readErr := reader.ReadString('\n')
+			if readErr != nil {
+				serverErr <- readErr
+				return
+			}
+			if !strings.HasPrefix(strings.TrimSpace(line), step.prefix) {
+				serverErr <- fmt.Errorf("command %q does not start with %q", strings.TrimSpace(line), step.prefix)
+				return
+			}
+			if _, writeErr := fmt.Fprint(conn, step.response); writeErr != nil {
+				serverErr <- writeErr
+				return
+			}
+		}
+		serverErr <- nil
+	}()
+
+	address := listener.Addr().(*net.TCPAddr)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	items, err := fetchMailIMAPMessage(ctx, MailAccount{
+		Username: "person@example.com", IMAPHost: "127.0.0.1", IMAPPort: address.Port,
+		IMAPSecurity: "none", Mailbox: "INBOX", AuthMethod: "password",
+	}, mailSecret{Password: "secret"}, "42", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-serverErr; err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].ID != "42" || items[0].Subject != "测试邮件" || items[0].Body != "邮件详情正文" {
+		t.Fatalf("message detail = %+v", items)
+	}
+}
 
 func TestAssistantAttachmentUpload(t *testing.T) {
 	api := testMailAgentAPI(t)

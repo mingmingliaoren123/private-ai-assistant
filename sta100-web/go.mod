@@ -3,6 +3,7 @@ module sta100-web
 go 1.25.0
 
 require (
+	golang.org/x/text v0.28.0
 	modernc.org/sqlite v1.29.10
 	openclaw-orchestrator v0.0.0
 )

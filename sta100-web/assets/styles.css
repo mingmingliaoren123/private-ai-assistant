@@ -664,7 +664,8 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .mail-account-grid { display: grid; gap: 11px 14px; }
 .mail-account-basic-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .mail-account-endpoint-grid { grid-template-columns: minmax(0, 2fr) minmax(100px, .75fr) minmax(150px, 1fr); }
-.mail-account-auth-grid { grid-template-columns: minmax(170px, 1fr) repeat(2, minmax(0, 1fr)); }
+.mail-account-auth-grid { grid-template-columns: minmax(170px, 1fr) minmax(0, 2fr); }
+#mailCredentialField { min-width: 0; }
 .mail-account-grid .form-field { min-width: 0; }
 .mail-account-grid .form-field label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mail-account-grid .input, .mail-account-grid .select { min-height: 40px; }

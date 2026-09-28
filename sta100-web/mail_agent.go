@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -11,9 +12,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
+	"mime"
+	"mime/multipart"
+	"mime/quotedprintable"
 	"net"
 	"net/http"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -23,6 +29,12 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/japanese"
+	"golang.org/x/text/encoding/korean"
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/encoding/traditionalchinese"
+	"golang.org/x/text/transform"
 	"openclaw-orchestrator/orchestrator"
 )
 
@@ -135,6 +147,19 @@ type mailAdapter struct{ service *mailAgentService }
 
 func (m *mailAgentService) adapter() mailAdapter { return mailAdapter{service: m} }
 
+func mailCredential(account MailAccount, secret mailSecret) string {
+	if strings.EqualFold(strings.TrimSpace(account.AuthMethod), "authorization-code") {
+		if secret.AuthorizationCode != "" {
+			return secret.AuthorizationCode
+		}
+		return secret.Password
+	}
+	if secret.Password != "" {
+		return secret.Password
+	}
+	return secret.AuthorizationCode
+}
+
 type mailConnectionResult struct {
 	IMAP bool `json:"imap"`
 	SMTP bool `json:"smtp"`
@@ -144,10 +169,7 @@ func (a mailAdapter) testConnection(ctx context.Context, account MailAccount, se
 	if strings.TrimSpace(secret.Password) == "" && strings.TrimSpace(secret.AuthorizationCode) == "" {
 		return mailConnectionResult{}, errors.New("邮箱安全凭据未设置")
 	}
-	credential := secret.Password
-	if credential == "" {
-		credential = secret.AuthorizationCode
-	}
+	credential := mailCredential(account, secret)
 	if err := probeMailIMAP(ctx, account, credential); err != nil {
 		return mailConnectionResult{}, err
 	}
@@ -1784,7 +1806,7 @@ func (a *businessAPI) mailToolRouter(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, 400, "MAIL_MESSAGE_REQUIRED", "请指定邮件标识")
 			return
 		}
-		items, err := fetchMailIMAPMailbox(ctx, account, secret, `UID `+req.MessageID, req.Mailbox)
+		items, err := fetchMailIMAPMessage(ctx, account, secret, req.MessageID, req.Mailbox)
 		if err != nil {
 			writeMailCapabilityError(w, err, account)
 			return
@@ -1817,10 +1839,7 @@ func (a *businessAPI) mailToolRouter(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, 400, "MAIL_CONFIRMATION_MISMATCH", "确认与账号不匹配")
 			return
 		}
-		settings := EmailSettings{Host: account.SMTPHost, Port: account.SMTPPort, Security: account.SMTPSecurity, Username: account.Username, Password: secret.Password, FromEmail: account.Address, FromName: account.Label}
-		if settings.Password == "" {
-			settings.Password = secret.AuthorizationCode
-		}
+		settings := EmailSettings{Host: account.SMTPHost, Port: account.SMTPPort, Security: account.SMTPSecurity, Username: account.Username, Password: mailCredential(account, secret), FromEmail: account.Address, FromName: account.Label}
 		if err := sendSMTPMessage(settings, draft.To, nil, draft.Subject, draft.Body); err != nil {
 			writeMailCapabilityError(w, err, account)
 			return
@@ -1876,12 +1895,30 @@ type mailMessage struct {
 	From    string `json:"from,omitempty"`
 	Date    string `json:"date,omitempty"`
 	Preview string `json:"preview,omitempty"`
+	Body    string `json:"body,omitempty"`
 }
+
+const (
+	mailListFetchBytes   = 32 << 10
+	mailDetailFetchBytes = 1 << 20
+	mailDetailTextRunes  = 256 << 10
+)
+
+var (
+	imapLiteralPattern   = regexp.MustCompile(`\{([0-9]+)\}\r?\n$`)
+	mailHTMLBlockPattern = regexp.MustCompile(`(?is)<(script|style)[^>]*>.*?</(script|style)>`)
+	mailHTMLBreakPattern = regexp.MustCompile(`(?i)<br\s*/?>|</(?:p|div|li|tr|h[1-6])\s*>`)
+	mailHTMLTagPattern   = regexp.MustCompile(`(?s)<[^>]+>`)
+)
 
 // fetchMailIMAP is intentionally a small, bounded IMAP client. It implements
 // only fixed commands and never accepts a command string from the model.
 func fetchMailIMAP(ctx context.Context, account MailAccount, secret mailSecret, query string) ([]mailMessage, error) {
 	return fetchMailIMAPMailbox(ctx, account, secret, query, "")
+}
+
+func fetchMailIMAPMessage(ctx context.Context, account MailAccount, secret mailSecret, messageID, mailbox string) ([]mailMessage, error) {
+	return fetchMailIMAPMailboxWithBody(ctx, account, secret, `UID `+messageID, mailbox, true)
 }
 
 func isSentMailQuery(query string) bool {
@@ -1968,10 +2005,11 @@ func lastIMAPQuotedValue(line string) string {
 }
 
 func fetchMailIMAPMailbox(ctx context.Context, account MailAccount, secret mailSecret, query, requestedMailbox string) ([]mailMessage, error) {
-	credential := secret.Password
-	if credential == "" {
-		credential = secret.AuthorizationCode
-	}
+	return fetchMailIMAPMailboxWithBody(ctx, account, secret, query, requestedMailbox, false)
+}
+
+func fetchMailIMAPMailboxWithBody(ctx context.Context, account MailAccount, secret mailSecret, query, requestedMailbox string, includeBody bool) ([]mailMessage, error) {
+	credential := mailCredential(account, secret)
 	if credential == "" {
 		return nil, errors.New("邮箱凭据未设置")
 	}
@@ -2046,7 +2084,7 @@ func fetchMailIMAPMailbox(ctx context.Context, account MailAccount, secret mailS
 	} else {
 		criterion = "OR SUBJECT " + imapQuoteMail(criterion) + " TEXT " + imapQuoteMail(criterion)
 	}
-	if _, err := fmt.Fprintf(conn, "a004 SEARCH %s\r\n", criterion); err != nil {
+	if _, err := fmt.Fprintf(conn, "a004 UID SEARCH %s\r\n", criterion); err != nil {
 		return nil, err
 	}
 	ids := []string{}
@@ -2072,51 +2110,208 @@ func fetchMailIMAPMailbox(ctx context.Context, account MailAccount, secret mailS
 	out := make([]mailMessage, 0, len(ids))
 	for i, id := range ids {
 		tag := fmt.Sprintf("a%03d", 5+i)
-		if _, err := fmt.Fprintf(conn, "%s FETCH %s (BODY.PEEK[HEADER.FIELDS (SUBJECT FROM DATE)] BODY.PEEK[TEXT])\r\n", tag, id); err != nil {
+		fetchLimit := mailListFetchBytes
+		if includeBody {
+			fetchLimit = mailDetailFetchBytes
+		}
+		if _, err := fmt.Fprintf(conn, "%s UID FETCH %s (UID BODY.PEEK[]<0.%d>)\r\n", tag, id, fetchLimit); err != nil {
 			return nil, err
 		}
-		msg := mailMessage{ID: id}
-		var buf strings.Builder
-		for {
-			line, e := br.ReadString('\n')
-			if e != nil {
-				return nil, e
-			}
-			if strings.HasPrefix(line, tag+" ") {
-				break
-			}
-			if buf.Len() < 8192 {
-				buf.WriteString(line[:minMailInt(len(line), 8192-buf.Len())])
-			}
+		raw, err := readIMAPFetchLiteral(br, tag, fetchLimit)
+		if err != nil {
+			return nil, err
 		}
-		parseMailHeaders(&msg, buf.String())
+		msg := parseMailMessage(id, raw, includeBody)
 		out = append(out, msg)
 	}
 	_, _ = io.WriteString(conn, "a999 LOGOUT\r\n")
 	return out, nil
 }
 
-func minMailInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
-func parseMailHeaders(msg *mailMessage, raw string) {
-	for _, line := range strings.Split(raw, "\n") {
-		lower := strings.ToLower(line)
-		switch {
-		case strings.HasPrefix(lower, "subject:"):
-			msg.Subject = strings.TrimSpace(line[len("subject:"):])
-		case strings.HasPrefix(lower, "from:"):
-			msg.From = strings.TrimSpace(line[len("from:"):])
-		case strings.HasPrefix(lower, "date:"):
-			msg.Date = strings.TrimSpace(line[len("date:"):])
+func readIMAPFetchLiteral(reader *bufio.Reader, tag string, maxBytes int) ([]byte, error) {
+	var payload []byte
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return nil, err
+		}
+		if strings.HasPrefix(line, tag+" ") {
+			if !strings.Contains(line, " OK ") {
+				return nil, errors.New("IMAP 邮件读取失败")
+			}
+			if payload == nil {
+				return nil, errors.New("IMAP 响应未包含邮件内容")
+			}
+			return payload, nil
+		}
+		match := imapLiteralPattern.FindStringSubmatch(line)
+		if len(match) != 2 {
+			continue
+		}
+		size, err := strconv.Atoi(match[1])
+		if err != nil || size < 0 || size > maxBytes {
+			return nil, errors.New("IMAP 邮件内容长度无效")
+		}
+		literal := make([]byte, size)
+		if _, err := io.ReadFull(reader, literal); err != nil {
+			return nil, fmt.Errorf("读取 IMAP 邮件内容失败：%w", err)
+		}
+		if payload == nil {
+			payload = literal
 		}
 	}
-	text := strings.TrimSpace(raw)
-	msg.Preview = truncateMailText(strings.Join(strings.Fields(text), " "), 240)
+}
+
+var mailHeaderDecoder = &mime.WordDecoder{CharsetReader: mailCharsetReader}
+
+func mailCharsetReader(charset string, input io.Reader) (io.Reader, error) {
+	name := strings.ToLower(strings.TrimSpace(charset))
+	var transformer transform.Transformer
+	switch name {
+	case "gb2312", "gbk", "x-gbk":
+		transformer = simplifiedchinese.GBK.NewDecoder()
+	case "gb18030":
+		transformer = simplifiedchinese.GB18030.NewDecoder()
+	case "big5", "big-5":
+		transformer = traditionalchinese.Big5.NewDecoder()
+	case "shift_jis", "shift-jis", "sjis":
+		transformer = japanese.ShiftJIS.NewDecoder()
+	case "euc-jp":
+		transformer = japanese.EUCJP.NewDecoder()
+	case "iso-2022-jp":
+		transformer = japanese.ISO2022JP.NewDecoder()
+	case "euc-kr", "ks_c_5601-1987":
+		transformer = korean.EUCKR.NewDecoder()
+	case "windows-1252", "cp1252":
+		transformer = charmap.Windows1252.NewDecoder()
+	default:
+		return input, nil
+	}
+	return transform.NewReader(input, transformer), nil
+}
+
+func decodeMailHeader(value string) string {
+	decoded, err := mailHeaderDecoder.DecodeHeader(strings.TrimSpace(value))
+	if err != nil {
+		return strings.TrimSpace(value)
+	}
+	return strings.TrimSpace(decoded)
+}
+
+func decodeMailTransfer(body io.Reader, encoding string) io.Reader {
+	switch strings.ToLower(strings.TrimSpace(encoding)) {
+	case "base64":
+		return base64.NewDecoder(base64.StdEncoding, body)
+	case "quoted-printable":
+		return quotedprintable.NewReader(body)
+	default:
+		return body
+	}
+}
+
+func readDecodedMailText(body io.Reader, header mail.Header, charset string) string {
+	decoded := decodeMailTransfer(body, header.Get("Content-Transfer-Encoding"))
+	if charset != "" && !strings.EqualFold(charset, "utf-8") && !strings.EqualFold(charset, "us-ascii") {
+		if converted, err := mailCharsetReader(charset, decoded); err == nil {
+			decoded = converted
+		}
+	}
+	data, err := io.ReadAll(decoded)
+	if err != nil && len(data) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(strings.ReplaceAll(string(data), "\x00", ""))
+}
+
+func mailHTMLToText(value string) string {
+	value = mailHTMLBlockPattern.ReplaceAllString(value, "")
+	value = mailHTMLBreakPattern.ReplaceAllString(value, "\n")
+	value = mailHTMLTagPattern.ReplaceAllString(value, " ")
+	value = html.UnescapeString(value)
+	lines := strings.Split(strings.ReplaceAll(value, "\r", ""), "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		line = strings.Join(strings.Fields(line), " ")
+		if line != "" {
+			out = append(out, line)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+func extractMailBody(header mail.Header, body io.Reader, depth int) (plain, htmlText string) {
+	if depth > 8 {
+		return "", ""
+	}
+	mediaType, params, err := mime.ParseMediaType(header.Get("Content-Type"))
+	if err != nil || mediaType == "" {
+		mediaType = "text/plain"
+	}
+	disposition, _, _ := mime.ParseMediaType(header.Get("Content-Disposition"))
+	if strings.EqualFold(disposition, "attachment") {
+		return "", ""
+	}
+	if strings.HasPrefix(strings.ToLower(mediaType), "multipart/") {
+		boundary := params["boundary"]
+		if boundary == "" {
+			return "", ""
+		}
+		reader := multipart.NewReader(body, boundary)
+		for {
+			part, partErr := reader.NextPart()
+			if partErr == io.EOF {
+				break
+			}
+			if partErr != nil {
+				break
+			}
+			partPlain, partHTML := extractMailBody(mail.Header(part.Header), part, depth+1)
+			if plain == "" && partPlain != "" {
+				plain = partPlain
+			}
+			if htmlText == "" && partHTML != "" {
+				htmlText = partHTML
+			}
+		}
+		return plain, htmlText
+	}
+	if strings.EqualFold(mediaType, "message/rfc822") {
+		nested, err := mail.ReadMessage(decodeMailTransfer(body, header.Get("Content-Transfer-Encoding")))
+		if err != nil {
+			return "", ""
+		}
+		return extractMailBody(nested.Header, nested.Body, depth+1)
+	}
+	if strings.EqualFold(mediaType, "text/plain") {
+		return readDecodedMailText(body, header, params["charset"]), ""
+	}
+	if strings.EqualFold(mediaType, "text/html") {
+		return "", mailHTMLToText(readDecodedMailText(body, header, params["charset"]))
+	}
+	return "", ""
+}
+
+func parseMailMessage(id string, raw []byte, includeBody bool) mailMessage {
+	result := mailMessage{ID: id}
+	message, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		result.Preview = truncateMailText(strings.Join(strings.Fields(string(raw)), " "), 240)
+		return result
+	}
+	result.Subject = decodeMailHeader(message.Header.Get("Subject"))
+	result.From = decodeMailHeader(message.Header.Get("From"))
+	result.Date = strings.TrimSpace(message.Header.Get("Date"))
+	plain, htmlText := extractMailBody(message.Header, message.Body, 0)
+	body := plain
+	if body == "" {
+		body = htmlText
+	}
+	body = strings.TrimSpace(body)
+	result.Preview = truncateMailText(strings.Join(strings.Fields(body), " "), 240)
+	if includeBody {
+		result.Body = truncateMailText(body, mailDetailTextRunes)
+	}
+	return result
 }
 
 func (a *businessAPI) assistantRouter(w http.ResponseWriter, r *http.Request, parts []string) {

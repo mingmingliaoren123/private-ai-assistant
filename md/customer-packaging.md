@@ -21,6 +21,8 @@
 ./scripts/package-profile.sh --profile huafu --format deb
 ```
 
+默认安富华包沿用 `a100-private-ai-assistant_<版本>_<架构>.deb` 文件名；其他客户会在文件名中加入 profile，例如 `a100-private-ai-assistant-huafu_1.0.0_arm64.deb`。Debian 包内的 package 名保持一致，方便在目标设备上正常升级。
+
 Debian 架构默认沿用原脚本的 `arm64`；本机 x86 可显式指定：
 
 ```bash

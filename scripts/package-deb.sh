@@ -8,16 +8,22 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="${A100_VERSION:-1.0.0}"
 ARCH="${A100_DEB_ARCH:-arm64}"
+CUSTOMER_PROFILE="${A100_CUSTOMER_PROFILE:-anfu}"
 case "$ARCH" in
   arm64) TARGET_GOARCH="arm64" ;;
   amd64) TARGET_GOARCH="amd64" ;;
   *) echo "unsupported Debian architecture: $ARCH (use arm64 or amd64)" >&2; exit 2 ;;
 esac
 PKG_NAME="a100-private-ai-assistant"
+DEB_FILE_NAME="$PKG_NAME"
+if [[ "$CUSTOMER_PROFILE" != "anfu" ]]; then
+  [[ "$CUSTOMER_PROFILE" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || { echo "invalid customer profile for Debian filename: $CUSTOMER_PROFILE" >&2; exit 2; }
+  DEB_FILE_NAME="${PKG_NAME}-${CUSTOMER_PROFILE}"
+fi
 OUT_DIR="${A100_DEB_OUT_DIR:-$ROOT/release}"
 WORK_DIR="${A100_DEB_WORK_DIR:-$(mktemp -d "$ROOT/.tmp/deb.XXXXXX")}"
 STAGE="$WORK_DIR/root"
-DEB_PATH="$OUT_DIR/${PKG_NAME}_${VERSION}_${ARCH}.deb"
+DEB_PATH="$OUT_DIR/${DEB_FILE_NAME}_${VERSION}_${ARCH}.deb"
 
 cleanup() {
   if [[ "${A100_DEB_KEEP_WORK:-0}" != "1" ]]; then
