@@ -75,6 +75,27 @@ func TestReadIMAPFetchLiteralReadsExactMessageBytes(t *testing.T) {
 	}
 }
 
+func TestSendMailIMAPIdentityKeepsUnsupportedServersCompatible(t *testing.T) {
+	var command bytes.Buffer
+	accepted, err := sendMailIMAPIdentity(&command, bufio.NewReader(strings.NewReader("a002 BAD ID not supported\r\n")), "a002")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if accepted {
+		t.Fatal("unsupported IMAP ID command was reported as accepted")
+	}
+	if got := command.String(); !strings.Contains(got, `a002 ID ("name" "A100 Private AI Assistant"`) {
+		t.Fatalf("identity command = %q", got)
+	}
+}
+
+func TestReadMailTaggedPreservesServerError(t *testing.T) {
+	err := readMailTagged(bufio.NewReader(strings.NewReader("a004 NO SELECT Unsafe Login. Please contact kefu@188.com for help\r\n")), "a004")
+	if err == nil || !strings.Contains(err.Error(), "Unsafe Login") {
+		t.Fatalf("error = %v, want original IMAP response", err)
+	}
+}
+
 func TestMailCredentialHonorsSelectedAuthenticationMethod(t *testing.T) {
 	secret := mailSecret{Password: "password-value", AuthorizationCode: "code-value"}
 	if got := mailCredential(MailAccount{AuthMethod: "password"}, secret); got != "password-value" {
@@ -111,9 +132,10 @@ func TestFetchMailIMAPMessageUsesUIDAndReturnsDecodedBody(t *testing.T) {
 			response string
 		}{
 			{"a001 LOGIN ", "a001 OK logged in\r\n"},
-			{"a003 SELECT ", "a003 OK selected\r\n"},
-			{"a004 UID SEARCH UID 42", "* SEARCH 42\r\na004 OK searched\r\n"},
-			{"a005 UID FETCH 42 ", fmt.Sprintf("* 1 FETCH (UID 42 BODY[]<0> {%d}\r\n%s)\r\na005 OK fetched\r\n", len(raw), raw)},
+			{"a002 ID ", "* ID NIL\r\na002 OK identity accepted\r\n"},
+			{"a004 SELECT ", "a004 OK selected\r\n"},
+			{"a005 UID SEARCH UID 42", "* SEARCH 42\r\na005 OK searched\r\n"},
+			{"a006 UID FETCH 42 ", fmt.Sprintf("* 1 FETCH (UID 42 BODY[]<0> {%d}\r\n%s)\r\na006 OK fetched\r\n", len(raw), raw)},
 		}
 		for _, step := range steps {
 			line, readErr := reader.ReadString('\n')

@@ -246,7 +246,10 @@ func probeMailIMAP(ctx context.Context, account MailAccount, credential string) 
 	if err := readMailTagged(reader, "a001"); err != nil {
 		return fmt.Errorf("IMAP 登录失败：%w", err)
 	}
-	_, _ = io.WriteString(conn, "a002 LOGOUT\r\n")
+	if _, err := sendMailIMAPIdentity(conn, reader, "a002"); err != nil {
+		return fmt.Errorf("IMAP 客户端身份声明失败：%w", err)
+	}
+	_, _ = io.WriteString(conn, "a003 LOGOUT\r\n")
 	return nil
 }
 
@@ -332,10 +335,44 @@ func readMailTagged(reader *bufio.Reader, tag string) error {
 		if strings.HasPrefix(line, tag+" ") {
 			fields := strings.SplitN(line, " ", 3)
 			if len(fields) < 2 || fields[1] != "OK" {
+				if len(fields) >= 3 {
+					return fmt.Errorf("服务器拒绝请求：%s", fields[2])
+				}
 				return errors.New("服务器拒绝请求")
 			}
 			return nil
 		}
+	}
+}
+
+const mailIMAPIdentity = `("name" "A100 Private AI Assistant" "version" "1.0.0" "vendor" "A100")`
+
+// sendMailIMAPIdentity advertises a fixed application identity required by
+// some IMAP providers (notably NetEase). IMAP ID is optional: servers that
+// reject the extension are allowed to continue with the normal flow.
+func sendMailIMAPIdentity(writer io.Writer, reader *bufio.Reader, tag string) (bool, error) {
+	if _, err := fmt.Fprintf(writer, "%s ID %s\r\n", tag, mailIMAPIdentity); err != nil {
+		return false, err
+	}
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return false, err
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if strings.HasPrefix(line, "* ") {
+			continue
+		}
+		if !strings.HasPrefix(line, tag+" ") {
+			return false, fmt.Errorf("IMAP 协议异常：%s", line)
+		}
+		fields := strings.SplitN(line, " ", 3)
+		if len(fields) >= 2 && fields[1] == "OK" {
+			return true, nil
+		}
+		// ID is an optional extension. BAD/NO responses are deliberately
+		// ignored so servers without ID support keep their normal behavior.
+		return false, nil
 	}
 }
 
@@ -1949,7 +1986,7 @@ func selectSentMailbox(mailboxes []string) string {
 }
 
 func listMailIMAPMailboxes(conn net.Conn, reader *bufio.Reader) ([]string, error) {
-	if _, err := io.WriteString(conn, `a002 LIST "" "*"`+"\r\n"); err != nil {
+	if _, err := io.WriteString(conn, `a003 LIST "" "*"`+"\r\n"); err != nil {
 		return nil, err
 	}
 	var mailboxes []string
@@ -1964,9 +2001,9 @@ func listMailIMAPMailboxes(conn net.Conn, reader *bufio.Reader) ([]string, error
 				mailboxes = append(mailboxes, mailbox)
 			}
 		}
-		if strings.HasPrefix(trimmed, "a002 ") {
+		if strings.HasPrefix(trimmed, "a003 ") {
 			if !strings.Contains(trimmed, " OK ") {
-				return nil, errors.New("IMAP LIST failed")
+				return nil, fmt.Errorf("IMAP LIST failed: %s", trimmed)
 			}
 			return mailboxes, nil
 		}
@@ -2052,6 +2089,9 @@ func fetchMailIMAPMailboxWithBody(ctx context.Context, account MailAccount, secr
 	if err := readMailTagged(br, "a001"); err != nil {
 		return nil, fmt.Errorf("IMAP 登录失败：%w", err)
 	}
+	if _, err := sendMailIMAPIdentity(conn, br, "a002"); err != nil {
+		return nil, fmt.Errorf("IMAP 客户端身份声明失败：%w", err)
+	}
 	mailbox := strings.TrimSpace(requestedMailbox)
 	if mailbox == "" && isSentMailQuery(query) {
 		mailboxes, err := listMailIMAPMailboxes(conn, br)
@@ -2066,10 +2106,10 @@ func fetchMailIMAPMailboxWithBody(ctx context.Context, account MailAccount, secr
 	if mailbox == "" {
 		mailbox = "INBOX"
 	}
-	if _, err := fmt.Fprintf(conn, "a003 SELECT %s\r\n", imapQuoteMail(mailbox)); err != nil {
+	if _, err := fmt.Fprintf(conn, "a004 SELECT %s\r\n", imapQuoteMail(mailbox)); err != nil {
 		return nil, err
 	}
-	if err := readMailTagged(br, "a003"); err != nil {
+	if err := readMailTagged(br, "a004"); err != nil {
 		return nil, fmt.Errorf("邮箱文件夹不可用：%w", err)
 	}
 	criterion := strings.TrimSpace(query)
@@ -2084,7 +2124,7 @@ func fetchMailIMAPMailboxWithBody(ctx context.Context, account MailAccount, secr
 	} else {
 		criterion = "OR SUBJECT " + imapQuoteMail(criterion) + " TEXT " + imapQuoteMail(criterion)
 	}
-	if _, err := fmt.Fprintf(conn, "a004 UID SEARCH %s\r\n", criterion); err != nil {
+	if _, err := fmt.Fprintf(conn, "a005 UID SEARCH %s\r\n", criterion); err != nil {
 		return nil, err
 	}
 	ids := []string{}
@@ -2097,9 +2137,9 @@ func fetchMailIMAPMailboxWithBody(ctx context.Context, account MailAccount, secr
 		if strings.HasPrefix(line, "* SEARCH ") {
 			ids = strings.Fields(strings.TrimPrefix(line, "* SEARCH "))
 		}
-		if strings.HasPrefix(line, "a004 ") {
+		if strings.HasPrefix(line, "a005 ") {
 			if !strings.Contains(line, " OK ") {
-				return nil, errors.New("IMAP 搜索失败")
+				return nil, fmt.Errorf("IMAP 搜索失败：%s", line)
 			}
 			break
 		}
@@ -2109,7 +2149,7 @@ func fetchMailIMAPMailboxWithBody(ctx context.Context, account MailAccount, secr
 	}
 	out := make([]mailMessage, 0, len(ids))
 	for i, id := range ids {
-		tag := fmt.Sprintf("a%03d", 5+i)
+		tag := fmt.Sprintf("a%03d", 6+i)
 		fetchLimit := mailListFetchBytes
 		if includeBody {
 			fetchLimit = mailDetailFetchBytes
