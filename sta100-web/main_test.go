@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestDisplayArchitecture(t *testing.T) {
 	tests := map[string]string{
@@ -44,5 +47,21 @@ func TestOpenClawOperationPathKeepsMailboxConnectionTestAvailable(t *testing.T) 
 	}
 	if !service.isOpenClawOperationPath("mail-agent/chat", "POST") {
 		t.Fatal("Mail Agent chat must require Gateway readiness")
+	}
+}
+
+func TestWhatsAppQRFailureMessageExplainsNetworkFailure(t *testing.T) {
+	for _, input := range []string{
+		"WhatsApp login failed: Non-Error rejection",
+		"WhatsApp login failed (status=408): Connection Failure",
+		"WhatsApp connection timed out after 30000ms",
+	} {
+		got := whatsAppQRFailureMessage(input)
+		if !strings.Contains(got, "系统代理或 VPN") || !strings.Contains(got, input) {
+			t.Fatalf("network failure %q was not made actionable: %q", input, got)
+		}
+	}
+	if got := whatsAppQRFailureMessage("WhatsApp login failed (status=401): logged out"); strings.Contains(got, "系统代理或 VPN") {
+		t.Fatalf("authentication failure was misclassified as network failure: %q", got)
 	}
 }

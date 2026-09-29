@@ -55,7 +55,7 @@ cat ~/.codex/auth.json
 
 163邮箱配置测试
 15872372996@163.com
-BMQeqYrayRZzBKxZ
+HFktNC24iZXNg22R
 
 2909807976@qq.com
 
@@ -100,3 +100,26 @@ SMTP
 s401.chinaemail.cn:465
 授权码
 6621d2b5so398E0w
+
+新增阿里云邮箱
+账号：guishaoxiong@avwainfo.com
+协议类型
+服务器地址
+服务器端口（SSL加密 - 推荐）
+服务器端口（非加密）
+IMAP（收信）
+imap.qiye.aliyun.com
+993
+143
+POP3（收信）
+pop.qiye.aliyun.com
+995
+110
+SMTP（发信）
+smtp.qiye.aliyun.com
+465
+25
+tLzC1OsUWRfwKj7G
+
+
+8824507685:AAFfMg-31Ii1Aw2Q10H5wi28MLm6IwF5BVw

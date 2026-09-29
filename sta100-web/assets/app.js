@@ -92,6 +92,8 @@ const state = {
   channelQR: null,
   channelQRPollTimer: null,
   channelQRStartedAt: 0,
+  whatsappQRCancelPromise: null,
+  whatsappQRStartPromise: null,
   modalContext: null,
   modelProviderSelection: '',
   modelSearch: '',
@@ -2620,7 +2622,7 @@ function renderChannelSettings() {
   const query = normalizeSearch(state.channelSearch);
   const orderedChannels = [...channels].sort(compareChannelDisplayOrder);
   const visibleChannels = query ? orderedChannels.filter(channel=>channelSearchText(channel).includes(query)) : orderedChannels;
-  return `<section class="panel"><header class="panel-head"><div><h3>💬 ${text('通道绑定', 'Channel Binding')}</h3><p>${text('每个通道集中显示配置、安装/卸载、启用/停用、扫码绑定和实时状态。', 'Each channel shows configuration, install/uninstall, enable/disable, QR binding and live status in one place.')}</p></div><div class="inline-actions"><button class="icon-button" data-action="refresh-openclaw-channels">${icon('refresh-cw')}</button></div></header><div class="model-warning model-warning-inline"><span>${icon('info')}</span><span>${text('若需要更多的通道绑定，请进入 OpenClaw 界面进行通道下载和绑定。', 'For additional channels, open the OpenClaw interface to download and bind them.')}</span></div><div class="settings-filter-row"><label class="field-search">${icon('search')}<input id="channelSearch" value="${escapeAttr(state.channelSearch)}" placeholder="${text('搜索通道', 'Search channels')}"></label><span class="result-count">${text(`当前显示 ${visibleChannels.length}/${channels.length} 个通道`, `Showing ${visibleChannels.length}/${channels.length} channels`)}</span></div><div class="settings-subsection">${visibleChannels.map(renderChannelSettingRow).join('')||`<div class="empty-state"><p>${text('暂无可用通道', 'No channels available')}</p></div>`}</div></section>`;
+  return `<section class="panel"><header class="panel-head"><div><h3>💬 ${text('通道绑定', 'Channel Binding')}</h3></div><div class="inline-actions"><button class="icon-button" data-action="refresh-openclaw-channels">${icon('refresh-cw')}</button></div></header><div class="model-warning model-warning-inline"><span>${icon('info')}</span><span>${text('若需要更多的通道绑定，请进入 OpenClaw 界面进行通道下载和绑定。', 'For additional channels, open the OpenClaw interface to download and bind them.')}</span></div><div class="settings-filter-row"><label class="field-search">${icon('search')}<input id="channelSearch" value="${escapeAttr(state.channelSearch)}" placeholder="${text('搜索通道', 'Search channels')}"></label><span class="result-count">${text(`当前显示 ${visibleChannels.length}/${channels.length} 个通道`, `Showing ${visibleChannels.length}/${channels.length} channels`)}</span></div><div class="settings-subsection">${visibleChannels.map(renderChannelSettingRow).join('')||`<div class="empty-state"><p>${text('暂无可用通道', 'No channels available')}</p></div>`}</div></section>`;
 }
 
 function renderChannelAccountRow(channel) {
@@ -3533,8 +3535,48 @@ function channelLocalizedMessage(message, fallbackZh = '', fallbackEn = '') {
       ['The WhatsApp QR was refreshed. Scan the newest code in WhatsApp > Linked Devices.', 'WhatsApp 二维码已刷新，请扫描最新二维码。'],
       ['WhatsApp scan confirmed. Writing account routing and restarting OpenClaw...', 'WhatsApp 扫码已确认，正在写入账号路由并重启 OpenClaw...'],
       ['WhatsApp scan confirmed. Writing account routing and starting the account connection...', 'WhatsApp 扫码已确认，正在写入账号路由并启动账号连接...'],
+      ['WhatsApp scan confirmed. Authorization is retained while waiting for the OpenClaw Gateway, then account setup will continue automatically.', 'WhatsApp 扫码已确认，授权信息已保留；正在等待 OpenClaw Gateway，恢复后将自动完成账号配置。'],
+      ['WhatsApp authorization is present. Account setup will continue automatically.', '已检测到 WhatsApp 授权，正在自动完成账号配置。'],
+      ['WhatsApp pairing was confirmed on the phone. Credentials are being saved and the account connection will continue automatically; do not scan again.', '手机已确认关联 WhatsApp，正在保存凭据并自动建立账号连接，请勿再次扫码。'],
+      ['WhatsApp is already linked and the existing connection is retained.', 'WhatsApp 已绑定，当前连接保持不变。'],
       ['WhatsApp is linked and the OpenClaw account connection is ready.', 'WhatsApp 已绑定，OpenClaw 账号连接已就绪。'],
-	  ['Authorization and configuration are complete. The channel account is connecting. On slower devices or networks this can take longer; success will appear automatically when it is ready.', '授权和配置已完成，通道账号正在连接。设备性能或网络较慢时可能需要更长时间，连接就绪后会自动提示。'],
+      ['WhatsApp recovered the existing linked session', 'WhatsApp 已恢复现有绑定会话'],
+      ['Scan this QR in WhatsApp → Linked Devices.', '请在 WhatsApp 的“已关联设备”中扫描此二维码。'],
+      ['WhatsApp auth state is still stabilizing. Retry login in a moment.', 'WhatsApp 授权状态仍在同步，请稍后重试。'],
+      ['WhatsApp account is not linked; start a new account binding instead', '该 WhatsApp 账号尚未绑定，请改用“绑定新账号”。'],
+      ['WhatsApp relink could not log out the existing account:', 'WhatsApp 重新绑定前无法退出现有账号：'],
+      ['WhatsApp relink could not clear the existing account credentials', 'WhatsApp 重新绑定前无法安全清理现有账号凭据。'],
+      ['WhatsApp login session does not exist or has expired', 'WhatsApp 登录会话不存在或已过期。'],
+      ['WhatsApp did not return a scannable QR code.', 'WhatsApp 未返回可扫描的二维码。'],
+      ['WhatsApp login was replaced by a newer request.', '本次 WhatsApp 登录已被新的请求替换。'],
+      ['WhatsApp QR update ended without an active QR.', 'WhatsApp 二维码会话已结束，当前没有有效二维码。'],
+      ['No active WhatsApp login in progress.', '当前没有正在进行的 WhatsApp 登录。'],
+      ['Failed to capture the active WhatsApp QR. Ask me to generate a new one.', '无法获取有效的 WhatsApp 二维码，请重新生成。'],
+      ['Failed to render the WhatsApp QR:', 'WhatsApp 二维码渲染失败：'],
+      ['Failed to start WhatsApp login:', 'WhatsApp 登录启动失败：'],
+      ['Failed to get QR:', 'WhatsApp 二维码获取失败：'],
+      ['Timed out waiting for WhatsApp QR', '等待 WhatsApp 二维码超时'],
+      ['WhatsApp login failed:', 'WhatsApp 登录失败：'],
+      ['WhatsApp authorization and configuration were saved, but the account did not become ready before the timeout. Check the Gateway and channel logs, then retry.', 'WhatsApp 授权和配置已保存，但账号未能在限定时间内就绪。请检查 Gateway 和通道日志后重试。'],
+      ['invalid WhatsApp account id', 'WhatsApp 账号标识格式无效。'],
+      ['decode OpenClaw WhatsApp logout response:', '无法解析 OpenClaw WhatsApp 退出响应：'],
+      ['prepare WhatsApp plugin runtime:', 'WhatsApp 插件运行环境准备失败：'],
+      ['start WhatsApp QR bridge:', 'WhatsApp 二维码 Bridge 启动失败：'],
+      ['WhatsApp QR API is unavailable in this OpenClaw installation', '当前 OpenClaw 安装中缺少 WhatsApp 二维码接口'],
+      ['WhatsApp QR bridge is closed', 'WhatsApp 二维码 Bridge 已关闭'],
+      ['WhatsApp QR bridge response timed out', 'WhatsApp 二维码 Bridge 响应超时'],
+      ['WhatsApp QR bridge stopped unexpectedly', 'WhatsApp 二维码 Bridge 意外停止'],
+      ['decode framed WhatsApp QR bridge response:', 'WhatsApp 二维码 Bridge 响应解析失败：'],
+      ['This WhatsApp login was replaced by a newer binding session.', '本次 WhatsApp 登录已被新的绑定会话替换。'],
+      ['The WhatsApp binding session was closed before the QR code was scanned.', 'WhatsApp 二维码尚未扫码，本次绑定会话已关闭。'],
+      ['WhatsApp reported a linked account, but its credentials were not saved', 'WhatsApp 已报告账号关联成功，但授权凭据未能保存'],
+      ['another WhatsApp binding session is already in progress; finish or close it before starting another account', '已有一个 WhatsApp 绑定会话正在进行，请完成或关闭当前会话后再绑定其他账号。'],
+      ['a WhatsApp binding is already being finalized; wait for it to finish before rebinding an account', 'WhatsApp 绑定正在完成账号配置和连接，请等待完成后再重新绑定。'],
+      ['WhatsApp account is already linked as ', '该 WhatsApp 账号已绑定为 '],
+      ['; use rebind existing account instead of adding it again', '；请使用“重新绑定已有账号”，不要重复添加。'],
+      ['Login ended without a connection.', 'WhatsApp 登录已结束，但未建立连接。'],
+      ['WhatsApp reported the session is logged out. Cleared cached web session; please scan a new QR.', 'WhatsApp 报告当前会话已退出，缓存会话已清理，请重新扫描二维码。'],
+      ['Authorization and configuration are complete. The channel account is connecting. On slower devices or networks this can take longer; success will appear automatically when it is ready.', '授权和配置已完成，通道账号正在连接。设备性能或网络较慢时可能需要更长时间，连接就绪后会自动提示。'],
       ['The WhatsApp QR expired. Generate a new code and scan it promptly.', 'WhatsApp 二维码已过期，请重新生成后尽快扫描。'],
       ['Still waiting for the QR scan. Let me know when you’ve scanned it.', '正在等待 WhatsApp 扫码确认。'],
       ['QR already active. Scan it in WhatsApp → Linked Devices.', '二维码仍有效，请在 WhatsApp 的“已关联设备”中扫描。'],
@@ -3590,6 +3632,9 @@ function channelLocalizedMessage(message, fallbackZh = '', fallbackEn = '') {
     ['飞书已绑定，OpenClaw 配置和网关已更新', 'Feishu is bound and the OpenClaw configuration and gateway were updated'],
     ['飞书已绑定，OpenClaw 账号连接已就绪', 'Feishu is bound and the OpenClaw account connection is ready'],
     ['WhatsApp 已绑定，OpenClaw 账号连接已就绪', 'WhatsApp is bound and the OpenClaw account connection is ready'],
+    ['WhatsApp 二维码服务不可用，请检查 OpenClaw WhatsApp 插件和安装包', 'The WhatsApp QR service is unavailable. Check the OpenClaw WhatsApp plugin and package.'],
+    ['WhatsApp 二维码服务未返回具体错误', 'The WhatsApp QR service returned no error details'],
+    ['WhatsApp 二维码生成失败：', 'Failed to generate the WhatsApp QR code: '],
     ['通道账号连接已就绪。', 'The channel account connection is ready.'],
     ['飞书二维码会话不存在或已失效', 'The Feishu QR session does not exist or has expired'],
     ['飞书二维码生成失败', 'Failed to generate the Feishu QR code'],
@@ -3601,6 +3646,7 @@ function channelLocalizedMessage(message, fallbackZh = '', fallbackEn = '') {
     ['已识别为 Lark，正在切换授权区域', 'Lark was detected. Switching authorization region'],
     ['授权服务要求降低轮询频率，正在继续等待', 'The authorization service requested a slower polling interval. Waiting'],
     ['飞书授权失败', 'Feishu authorization failed'],
+    ['无法连接 WhatsApp 服务，请确认系统代理或 VPN 已开启，并确保 A100/OpenClaw 进程可访问 web.whatsapp.com 和 mmg.whatsapp.net。技术信息：', 'Cannot reach WhatsApp. Make sure the system proxy or VPN is enabled and available to the A100/OpenClaw processes. Technical details: '],
     ['请使用飞书移动端扫描并确认授权。', 'Use the Feishu mobile app to scan and confirm authorization.'],
     ['请使用飞书移动端扫描', 'Use the Feishu mobile app to scan'],
     ['请使用 Lark 扫码确认。', 'Use the Lark app to scan and confirm.'],
@@ -3884,7 +3930,8 @@ function openChannelBinding(channel) {
   // start polling the async session just like Feishu.
   const isQR = isWeixin || isWhatsApp || (mode === 'qr' && channel === 'feishu');
   const isLogin = mode === 'login' && !isWeixin && !isWhatsApp;
-  const alreadyBound = Number(info?.accountCount || 0) > 0 || Boolean(info?.configured);
+  const alreadyBound = isWhatsApp ? Number(info?.accountCount || 0) > 0 : Number(info?.accountCount || 0) > 0 || Boolean(info?.configured);
+  const configuredAccounts = [...new Set((Array.isArray(info?.accounts) ? info.accounts : []).map(value => String(value).trim()).filter(Boolean))];
   const account = suggestedChannelAccount(channel, info);
   const structured = channel === 'a2a' || channel === 'reef';
   const credentialFields = channel === 'a2a'
@@ -3892,7 +3939,7 @@ function openChannelBinding(channel) {
     : channel === 'reef'
       ? `<div class="form-field"><label for="channelRelayUrl">Relay URL</label><input class="input" id="channelRelayUrl" value="https://reefwire.ai" type="url"></div><div class="form-field"><label for="channelHandle">Handle</label><input class="input" id="channelHandle" placeholder="myclaw"></div><div class="form-field"><label for="channelEmail">Email</label><input class="input" id="channelEmail" type="email"></div><div class="form-field"><label for="channelRequestPolicy">Friend request policy</label><select class="select" id="channelRequestPolicy"><option value="code-only">code-only</option><option value="friends-of-friends">friends-of-friends</option><option value="open">open</option></select></div><div class="form-field"><label for="channelGuardProvider">Guard provider</label><select class="select" id="channelGuardProvider"><option value="openai">openai</option><option value="anthropic">anthropic</option></select></div><div class="form-field"><label for="channelGuardModel">Guard model</label><input class="input" id="channelGuardModel" value="gpt-5.6-terra"></div><div class="form-field"><label for="channelGuardEnv">Guard API key env</label><input class="input" id="channelGuardEnv" value="REEF_GUARD_OPENAI_KEY" placeholder="REEF_GUARD_OPENAI_KEY"></div><div class="form-field"><label for="channelGuardPolicy">Policy version</label><input class="input" id="channelGuardPolicy" value="reef-v1"></div><div class="form-field"><label for="channelGuardTimeout">Guard timeout (ms)</label><input class="input" id="channelGuardTimeout" type="number" value="30000" min="100" max="120000"></div>`
       : channel === 'telegram'
-        ? `<div class="form-field full"><label for="channelToken">Telegram Bot Token</label><input class="input" id="channelToken" type="password" autocomplete="off" placeholder="123456:ABC..."><small>${text('从 BotFather 获取。应用会写入 OpenClaw 的 botToken；默认使用 long polling。','Get this from BotFather. The app writes OpenClaw botToken and uses long polling by default.')}</small></div>`
+        ? `<div class="form-field full"><label for="channelToken">Telegram Bot Token</label><div class="mailbox-password-input"><input class="input" id="channelToken" type="password" autocomplete="off" placeholder="123456:ABC..."><button type="button" class="mailbox-password-toggle" data-action="toggle-channel-secret" data-target="channelToken" title="${text('显示原文','Show plaintext')}" aria-label="${text('显示原文','Show plaintext')}">${icon('eye')}</button></div><small>${text('从 BotFather 获取。应用会写入 OpenClaw 的 botToken；默认使用 long polling。','Get this from BotFather. The app writes OpenClaw botToken and uses long polling by default.')}</small></div>`
         : `<div class="form-field"><label for="channelToken">Token</label><input class="input" id="channelToken" type="password" autocomplete="off"></div><div class="form-field"><label for="channelSecret">Secret</label><input class="input" id="channelSecret" type="password" autocomplete="off"></div>`;
   stopChannelQRPoll();
   state.channelQR = null;
@@ -3904,21 +3951,22 @@ function openChannelBinding(channel) {
     eyebrow:`OpenClaw / ${text('通道','Channel')}`,
     body:`<div class="channel-binding-layout">
       ${!installed?`<div class="model-warning"><span>${icon('triangle-alert')} ${text('当前通道包尚未安装，请先返回列表安装。','This channel package is not installed. Return to the list and install it first.')}</span></div>`:''}
-      <section class="channel-binding-instructions"><div class="channel-section-title"><strong>${text('绑定方式','Binding method')}</strong><span>${isQR?text('扫码授权','QR authorization'):isLogin?text('OpenClaw 登录','OpenClaw login'):text('账号配置','Account setup')}</span></div><p>${isQR ? (isWeixin ? text('请使用微信扫描下方二维码并确认登录。登录完成后，系统会自动写入 OpenClaw、启动账号连接并复核就绪状态。','Scan the QR code with WeChat and confirm login. After approval, the system writes to OpenClaw, starts the account connection, and verifies readiness.') : isWhatsApp ? text('请在 WhatsApp 的“已关联设备”中扫描下方二维码。仅在确认账号连接就绪后，才会显示绑定成功。','Open WhatsApp > Linked Devices and scan the QR code below. Binding succeeds only after the account connection is confirmed ready.') : text('请使用飞书移动端扫描下方二维码并确认授权。授权完成后，系统会自动写入 OpenClaw、启动账号连接并复核就绪状态。','Scan the QR code with the Feishu mobile app and confirm authorization. After approval, the system writes to OpenClaw, starts the account connection, and verifies readiness.')) : isLogin ? text('点击登录后，系统会调用 OpenClaw 的通道登录流程；如果 OpenClaw 返回二维码、网页登录或终端提示，请按返回提示完成。','After you click login, the system will call the OpenClaw channel login flow. If OpenClaw returns a QR code, web login, or terminal prompt, follow the returned instructions.') : channel === 'telegram' ? text('保存后将写入 Telegram botToken。Telegram 默认使用 long polling；陌生私聊默认需要在 OpenClaw 中批准配对请求后才会收到回复。Webhook 请在 OpenClaw 高级配置中单独设置 URL 与 Secret。','Saving writes Telegram botToken. Telegram uses long polling by default; unknown DMs need a pairing approval in OpenClaw before they receive replies. Configure a webhook URL and Secret separately in OpenClaw advanced settings.') : text('填写该通道所需的账号凭据，系统会调用 OpenClaw channels add 写入配置。','Fill in the credentials required by this channel. The system will call OpenClaw channels add to write the configuration.')} </p>${alreadyBound?`<div class="model-warning"><span>${icon('info')} ${text('当前通道已有绑定账号；重新绑定会按 OpenClaw 通道规则覆盖或新增账号，建议先确认是否需要更换账号。','This channel already has bound accounts. Rebinding may overwrite or add accounts according to OpenClaw channel rules, so confirm before proceeding.')}</span></div>`:''}</section>
+      <section class="channel-binding-instructions"><div class="channel-section-title"><strong>${text('绑定方式','Binding method')}</strong><span>${isQR?text('扫码授权','QR authorization'):isLogin?text('OpenClaw 登录','OpenClaw login'):text('账号配置','Account setup')}</span></div><p>${isQR ? (isWeixin ? text('请使用微信扫描下方二维码并确认登录。登录完成后，系统会自动写入 OpenClaw、启动账号连接并复核就绪状态。','Scan the QR code with WeChat and confirm login. After approval, the system writes to OpenClaw, starts the account connection, and verifies readiness.') : isWhatsApp ? text('请在 WhatsApp 的“已关联设备”中扫描下方二维码。手机确认关联后无需再次扫码，系统会自动保存凭据并建立连接。','Open WhatsApp > Linked Devices and scan the QR code below. After confirming on the phone, do not scan again; credentials and the account connection will be completed automatically.') : text('请使用飞书移动端扫描下方二维码并确认授权。授权完成后，系统会自动写入 OpenClaw、启动账号连接并复核就绪状态。','Scan the QR code with the Feishu mobile app and confirm authorization. After approval, the system writes to OpenClaw, starts the account connection, and verifies readiness.')) : isLogin ? text('点击登录后，系统会调用 OpenClaw 的通道登录流程；如果 OpenClaw 返回二维码、网页登录或终端提示，请按返回提示完成。','After you click login, the system will call the OpenClaw channel login flow. If OpenClaw returns a QR code, web login, or terminal prompt, follow the returned instructions.') : channel === 'telegram' ? text('保存后将写入 Telegram botToken。Telegram 默认使用 long polling；陌生私聊默认需要在 OpenClaw 中批准配对请求后才会收到回复。Webhook 请在 OpenClaw 高级配置中单独设置 URL 与 Secret。','Saving writes Telegram botToken. Telegram uses long polling by default; unknown DMs need a pairing approval in OpenClaw before they receive replies. Configure a webhook URL and Secret separately in OpenClaw advanced settings.') : text('填写该通道所需的账号凭据，系统会调用 OpenClaw channels add 写入配置。','Fill in the credentials required by this channel. The system will call OpenClaw channels add to write the configuration.')} </p>${alreadyBound?`<div class="model-warning"><span>${icon('info')} ${isWhatsApp?text('当前已有 WhatsApp 账号。为避免重复连接，打开弹窗不会自动生成二维码；请明确选择“绑定新账号”或“重新绑定已有账号”。','WhatsApp accounts are already linked. To avoid duplicate connections, opening this dialog does not generate a QR automatically; explicitly choose “Bind new account” or “Rebind”.'):text('当前通道已有绑定账号；重新绑定会按 OpenClaw 通道规则覆盖或新增账号，建议先确认是否需要更换账号。','This channel already has bound accounts. Rebinding may overwrite or add accounts according to OpenClaw channel rules, so confirm before proceeding.')}</span></div>`:''}</section>
       <div class="form-grid channel-binding-fields">
-        <div class="form-field"><label for="channelAccount">${text('账号','Account')}</label><input class="input" id="channelAccount" value="${escapeAttr(account)}" placeholder="${text('OpenClaw 账号标识','OpenClaw account ID')}"><small>${alreadyBound && ['feishu','telegram','whatsapp'].includes(channel) ? text(`检测到已有${localizedChannelName(info||{id:channel})}账号，已为本次绑定生成新的账号标识；可按需修改。`,`An existing ${localizedChannelName(info||{id:channel})} account was detected. A new account ID was generated; you may change it.`) : text('默认账号为 default。','The default account is default.')}</small></div>
+        <div class="form-field"><label for="channelAccount">${isWhatsApp && alreadyBound ? text('新账号标识','New account ID') : text('账号','Account')}</label><input class="input" id="channelAccount" value="${escapeAttr(account)}" placeholder="${text('OpenClaw 账号标识','OpenClaw account ID')}"></div>
+        ${isWhatsApp&&configuredAccounts.length?`<div class="form-field"><label for="whatsappRebindAccount">${text('重新绑定已有账号','Rebind an existing account')}</label><div class="channel-rebind-control"><select class="select" id="whatsappRebindAccount">${configuredAccounts.map(id=>`<option value="${escapeAttr(id)}">${escapeHTML(id)}</option>`).join('')}</select><button type="button" class="button danger" data-action="rebind-whatsapp-account">${icon('refresh-cw')}${text('重新绑定','Rebind')}</button></div></div>`:''}
         ${isQR&&!isWeixin&&!isWhatsApp?`<div class="form-field"><label for="channelDomain">${text('接入区域','Region')}</label><select class="select" id="channelDomain"><option value="feishu">${text('飞书（中国大陆）','Feishu (Mainland China)')}</option><option value="lark">${text('Lark（国际版）','Lark (International)')}</option></select><small>${text('按账号所在区域选择。','Choose according to the account region.')}</small></div>`:''}
         ${!isQR&&!isLogin?credentialFields:''}
       </div>
-      ${isQR?`<section class="channel-qr-section"><div class="channel-section-title"><strong>${text('二维码','QR code')}</strong><span>${text('自动生成','Auto-generated')}</span></div><div class="channel-qr-panel" id="channelQRPanel"><div class="channel-qr-empty">${icon('qrcode')}<strong>${text('正在生成二维码...','Generating QR code...')}</strong><span>${isWhatsApp?text('请在 WhatsApp 的“已关联设备”中扫描。二维码会自动刷新。','Scan it from WhatsApp Linked Devices. The code refreshes automatically.') : text('二维码只在本次绑定会话内有效。','The QR code is only valid for this binding session.')}</span></div></div></section>`:''}
+      ${isQR?`<section class="channel-qr-section"><div class="channel-section-title"><strong>${text('二维码','QR code')}</strong><span>${isWhatsApp&&alreadyBound?text('等待选择','Waiting for action'):text('自动生成','Auto-generated')}</span></div><div class="channel-qr-panel" id="channelQRPanel"><div class="channel-qr-empty">${icon('qrcode')}<strong>${isWhatsApp&&alreadyBound?text('请选择绑定操作','Choose a binding action'):text('正在生成二维码...','Generating QR code...')}</strong><span>${isWhatsApp&&alreadyBound?text('绑定不同手机号请点击“绑定新账号”；更换已有账号请点击对应的“重新绑定”。','Choose “Bind new account” for a different phone number, or use “Rebind” to replace an existing account.'):isWhatsApp?text('请在 WhatsApp 的“已关联设备”中扫描。二维码会自动刷新。','Scan it from WhatsApp Linked Devices. The code refreshes automatically.') : text('二维码只在本次绑定会话内有效。','The QR code is only valid for this binding session.')}</span></div></div></section>`:''}
       ${isLogin?`<section class="channel-qr-section"><div class="channel-section-title"><strong>${text('登录绑定','Login binding')}</strong><span>${alreadyBound?text('可重新绑定','Can rebind'):text('等待操作','Waiting')}</span></div><div class="channel-qr-panel" id="channelLoginPanel"><div class="channel-qr-empty">${icon('log-in')}<strong>${alreadyBound?text('当前已有绑定账号','Binding already exists'):text('点击下方登录绑定','Click login binding below')}</strong><span>${alreadyBound?text('如需更换账号，点击重新绑定后按 OpenClaw 返回提示操作。','To change the account, click rebind and follow the OpenClaw prompt.'):text('未绑定账号时不会先报错，点击登录绑定后再读取 OpenClaw 返回的扫码或网页登录提示。','No error appears before binding. Click login binding, then follow the QR or web prompt returned by OpenClaw.')}</span></div></div></section>`:''}
     </div>`,
-    footer:`<button class="button" data-action="close-modal">${text('关闭','Close')}</button>${isLogin?`<button class="button primary" ${installed?'':'disabled'} data-action="login-channel" data-channel="${escapeAttr(channel)}">${icon(alreadyBound?'refresh-cw':'log-in')}${alreadyBound?text('重新绑定','Rebind'):text('登录绑定','Login binding')}</button>`:!isQR?`<button class="button primary" ${installed?'':'disabled'} data-action="save-channel-account" data-channel="${escapeAttr(channel)}">${icon('save')}${text('保存配置','Save configuration')}</button>`:''}`,
+    footer:`<button class="button" data-action="close-modal">${text('关闭','Close')}</button>${isWhatsApp&&alreadyBound?`<button class="button primary" ${installed?'':'disabled'} data-action="start-whatsapp-new-binding">${icon('plus')}${text('绑定新账号','Bind new account')}</button>`:isLogin?`<button class="button primary" ${installed?'':'disabled'} data-action="login-channel" data-channel="${escapeAttr(channel)}">${icon(alreadyBound?'refresh-cw':'log-in')}${alreadyBound?text('重新绑定','Rebind'):text('登录绑定','Login binding')}</button>`:!isQR?`<button class="button primary" ${installed?'':'disabled'} data-action="save-channel-account" data-channel="${escapeAttr(channel)}">${icon('save')}${text('保存配置','Save configuration')}</button>`:''}`,
     context: isQR
       ? { kind: 'channel-qr', channel, token: `${channel}-${Date.now()}-${Math.random().toString(16).slice(2)}` }
       : null,
   });
-  if (isQR && installed) setTimeout(()=>void saveChannelBinding(channel), 0);
+  if (isQR && installed && !(isWhatsApp && alreadyBound)) setTimeout(()=>void saveChannelBinding(channel), 0);
 }
 
 function stopChannelQRPoll() {
@@ -3940,10 +3988,26 @@ function renderChannelQRPanel(data) {
   const isWhatsApp = data.channel === 'whatsapp';
   const connecting = data.status === 'connecting' || data.status === 'finalizing' || Boolean(data.finalizing);
   const inProgress = data.status === 'pending' || connecting;
+  const pairingConfirmed = isWhatsApp && inProgress && Boolean(data.pairingConfirmed);
+  const alreadyLinked = isWhatsApp && data.status === 'success' && !data.qrDataUrl && !data.qrUrl;
   const terminal = inProgress
     ? `<div class="channel-qr-progress"><div class="progress"><span></span></div><span>${escapeHTML(channelLocalizedMessage(data.message, connecting ? '通道账号正在连接，连接就绪后会自动提示' : isWeixin ? '等待微信扫码确认' : isWhatsApp ? '等待 WhatsApp 扫码确认' : '等待飞书扫码确认', connecting ? 'The channel account is connecting; success will appear automatically when it is ready' : isWeixin ? 'Waiting for WeChat scan confirmation' : isWhatsApp ? 'Waiting for WhatsApp scan confirmation' : 'Waiting for Feishu scan confirmation'))} · ${text('自动检查中', 'Auto-checking')}</span></div>`
     : `<div class="channel-qr-result ${data.status==='success'?'success':'error'}">${icon(data.status==='success'?'check-circle-2':'triangle-alert')}<span>${escapeHTML(channelLocalizedMessage(data.message, '绑定流程已结束', 'Binding flow finished'))}</span>${data.status==='expired'?`<button class="button small" data-action="refresh-channel-qr">${icon('refresh-cw')}${text('刷新二维码','Refresh QR code')}</button>`:''}</div>`;
-  target.innerHTML=`<div class="channel-qr-content">${data.qrDataUrl?`<img class="channel-qr-image" src="${escapeAttr(data.qrDataUrl)}" alt="${text(isWeixin?'微信扫码二维码':isWhatsApp?'WhatsApp 扫码二维码':'飞书扫码二维码', isWeixin?'WeChat QR code':isWhatsApp?'WhatsApp QR code':'Feishu QR code')}">`:`<div class="channel-qr-fallback">${icon('link')}<span>${text('当前环境未生成图片二维码，请打开授权地址扫码：', 'No image QR was generated in this environment. Open the authorization URL and scan it:')}</span>${data.qrUrl?`<a href="${escapeAttr(data.qrUrl)}" target="_blank" rel="noopener">${escapeHTML(data.qrUrl)}</a>`:''}</div>`}<div class="channel-qr-meta"><strong>${connecting ? text('正在验证通道账号连接', 'Verifying the channel account connection') : text(isWeixin?'请使用微信扫描并确认登录':isWhatsApp?'请在 WhatsApp 的“已关联设备”中扫描':'请使用飞书移动端扫描', isWeixin?'Scan with WeChat and confirm login':isWhatsApp?'Scan from WhatsApp Linked Devices':'Use the Feishu mobile app to scan')}</strong><span>${text('账号', 'Account')}: ${escapeHTML(data.account||'default')}${data.domain?` · ${text('区域','Region')}: ${escapeHTML(data.domain)}`:''}</span>${data.status==='pending'?`<small>${text('有效期至', 'Expires at')} ${escapeHTML(formatLocalizedDateTime(data.expiresAt))}</small>`:''}${terminal}</div></div>`;
+  const visual = pairingConfirmed
+    ? `<div class="channel-qr-empty">${icon('loader-circle')}<strong>${text('手机已确认关联','Pairing confirmed on the phone')}</strong><span>${text('正在保存凭据并建立连接，请勿再次扫码。','Saving credentials and establishing the connection. Do not scan again.')}</span></div>`
+    : alreadyLinked
+    ? `<div class="channel-qr-empty">${icon('check-circle-2')}<strong>${text('WhatsApp 已绑定', 'WhatsApp is linked')}</strong></div>`
+    : data.qrDataUrl
+      ? `<img class="channel-qr-image" src="${escapeAttr(data.qrDataUrl)}" alt="${text(isWeixin?'微信扫码二维码':isWhatsApp?'WhatsApp 扫码二维码':'飞书扫码二维码', isWeixin?'WeChat QR code':isWhatsApp?'WhatsApp QR code':'Feishu QR code')}">`
+      : `<div class="channel-qr-fallback">${icon('link')}<span>${text('当前环境未生成图片二维码，请打开授权地址扫码：', 'No image QR was generated in this environment. Open the authorization URL and scan it:')}</span>${data.qrUrl?`<a href="${escapeAttr(data.qrUrl)}" target="_blank" rel="noopener">${escapeHTML(data.qrUrl)}</a>`:''}</div>`;
+  const heading = alreadyLinked
+    ? text('当前连接保持不变', 'The existing connection is retained')
+    : pairingConfirmed
+      ? text('正在完成 WhatsApp 设备关联', 'Completing WhatsApp device pairing')
+      : connecting
+      ? text('正在验证通道账号连接', 'Verifying the channel account connection')
+      : text(isWeixin?'请使用微信扫描并确认登录':isWhatsApp?'请在 WhatsApp 的“已关联设备”中扫描':'请使用飞书移动端扫描', isWeixin?'Scan with WeChat and confirm login':isWhatsApp?'Scan from WhatsApp Linked Devices':'Use the Feishu mobile app to scan');
+  target.innerHTML=`<div class="channel-qr-content">${visual}<div class="channel-qr-meta"><strong>${heading}</strong><span>${text('账号', 'Account')}: ${escapeHTML(data.account||'default')}${data.domain?` · ${text('区域','Region')}: ${escapeHTML(data.domain)}`:''}</span>${data.status==='pending'?`<small>${text('有效期至', 'Expires at')} ${escapeHTML(formatLocalizedDateTime(data.expiresAt))}</small>`:''}${terminal}</div></div>`;
   applyIcons();
 }
 
@@ -3965,11 +4029,10 @@ async function pollChannelQRCode(channel, sessionID, modalToken) {
     state.channelQR=data;
     renderChannelQRPanel(data);
     if (data.status==='pending' || data.status==='connecting' || data.status==='finalizing') {
-      // Weixin reports scan confirmation asynchronously. Poll its lightweight
-      // session endpoint at 1s so the UI does not add a visible 3-5s delay
-      // after the plugin has already completed the QR handshake. Other
-      // channels retain their server-provided interval and minimum.
-      const minimumInterval = channel === 'openclaw-weixin' ? 1 : 3;
+      // Weixin and WhatsApp complete their handshakes asynchronously. Poll
+      // their lightweight session endpoints at 1s so the UI does not add a
+      // visible delay after the server has already confirmed the scan.
+      const minimumInterval = channel === 'openclaw-weixin' || channel === 'whatsapp' ? 1 : 3;
       state.channelQRPollTimer=setTimeout(()=>void pollChannelQRCode(channel,sessionID,modalToken),Math.max(Number(data.interval||5),minimumInterval)*1000);
       return;
     }
@@ -3987,13 +4050,13 @@ async function pollChannelQRCode(channel, sessionID, modalToken) {
     if (!channelQRModalActive(channel, modalToken)) return;
     state.channelQR = { ...(state.channelQR || {}), channel, status: 'error', message: error.message };
     const target=document.getElementById('channelQRPanel');
-    if(target)target.innerHTML=`<div class="channel-qr-result error">${icon('triangle-alert')}<span>${text('轮询绑定状态失败：','Failed to poll binding status:')}${escapeHTML(error.message)}</span></div>`;
+    if(target)target.innerHTML=`<div class="channel-qr-result error">${icon('triangle-alert')}<span>${text('轮询绑定状态失败：','Failed to poll binding status:')}${escapeHTML(channelLocalizedMessage(error.message))}</span></div>`;
     applyIcons();
-    toast(text('通道绑定状态读取失败','Failed to read channel binding status'),error.message,'warning');
+    toast(text('通道绑定状态读取失败','Failed to read channel binding status'),channelLocalizedMessage(error.message),'warning');
   }
 }
 
-async function saveChannelBinding(channel) {
+async function saveChannelBinding(channel, options = {}) {
   if (blockChannelOperation(channel)) return;
   const modalToken = state.modalContext?.kind === 'channel-qr' && state.modalContext.channel === channel
     ? state.modalContext.token
@@ -4003,32 +4066,73 @@ async function saveChannelBinding(channel) {
   try {
     const isWeixin = channel === 'openclaw-weixin';
     const isWhatsApp = channel === 'whatsapp';
+    if (isWhatsApp && state.whatsappQRStartPromise) await state.whatsappQRStartPromise.catch(()=>null);
+    if (isWhatsApp && state.whatsappQRCancelPromise) await state.whatsappQRCancelPromise;
     const endpoint = isWeixin || isWhatsApp
       ? `/api/v1/openclaw/channels/${encodeURIComponent(channel)}/login`
       : `/api/v1/openclaw/channels/${encodeURIComponent(channel)}/qr/start`;
-    const payload = { account: formText('channelAccount') || 'default' };
+    const payload = { account: String(options.account || formText('channelAccount') || 'default').trim() };
+    if (isWhatsApp) payload.force = Boolean(options.force);
     // WeChat's login endpoint has a strict schema and does not accept the
     // Feishu-only region/domain field.
     if (!isWeixin && !isWhatsApp) payload.domain = document.getElementById('channelDomain')?.value || 'feishu';
-    const data=await apiFetch(endpoint,{method:'POST',body:JSON.stringify(payload)});
-    if (!channelQRModalActive(channel, modalToken)) return;
+    const request = apiFetch(endpoint,{method:'POST',body:JSON.stringify(payload)});
+    if (isWhatsApp) state.whatsappQRStartPromise = request;
+    let data;
+    try {
+      data = await request;
+    } finally {
+      if (isWhatsApp && state.whatsappQRStartPromise === request) state.whatsappQRStartPromise = null;
+    }
+    if (!channelQRModalActive(channel, modalToken)) {
+      if (isWhatsApp) await cancelPendingWhatsAppQR(data);
+      return;
+    }
     state.channelQRStartedAt = Date.now();
     state.channelQR=data;
     renderChannelQRPanel(data);
+    if (data.status === 'success') {
+      toast(text('通道已绑定','Channel already bound'),channelLocalizedMessage(data.message, '当前通道连接保持不变。', 'The existing channel connection is retained.'),'success');
+      await loadOpenClawChannels(true).catch(()=>null);
+      await refreshChannelStatus(channel).catch(()=>null);
+      return;
+    }
     toast(text('二维码已生成','QR code generated'), isWeixin
       ? text('请使用微信扫描并确认登录。','Scan with WeChat and confirm the login.')
       : isWhatsApp ? text('请在 WhatsApp 的“已关联设备”中扫描。','Scan it from WhatsApp Linked Devices.')
       : text('请使用飞书移动端扫描并确认授权。','Use the Feishu mobile app to scan and confirm authorization.'));
-    const minimumInterval = channel === 'openclaw-weixin' ? 1 : 3;
+    const minimumInterval = channel === 'openclaw-weixin' || channel === 'whatsapp' ? 1 : 3;
     state.channelQRPollTimer=setTimeout(()=>void pollChannelQRCode(channel,data.sessionId,modalToken),Math.max(Number(data.interval||5),minimumInterval)*1000);
   } catch(error) {
     if (!channelQRModalActive(channel, modalToken)) return;
     state.channelQR = { channel, status: 'error', message: error.message };
-    toast(text('通道绑定失败','Channel binding failed'),error.message,'warning');
+    toast(text('通道绑定失败','Channel binding failed'),channelLocalizedMessage(error.message),'warning');
     const target=document.getElementById('channelQRPanel');
-    if(target)target.innerHTML=`<div class="channel-qr-result error">${icon('triangle-alert')}<span>${text('二维码生成失败：','QR generation failed:')}${escapeHTML(error.message)}</span></div>`;
+    if(target)target.innerHTML=`<div class="channel-qr-result error">${icon('triangle-alert')}<span>${text('二维码生成失败：','QR generation failed:')}${escapeHTML(channelLocalizedMessage(error.message))}</span></div>`;
     applyIcons();
   }
+}
+
+async function rebindWhatsAppAccount() {
+  if (blockChannelOperation('whatsapp')) return;
+  const account = formText('whatsappRebindAccount');
+  if (!account) {
+    toast(text('请选择账号','Select an account'),text('请选择需要重新绑定的 WhatsApp 账号。','Select the WhatsApp account to rebind.'),'warning');
+    return;
+  }
+  const confirmed = window.confirm(text(
+    `确认重新绑定 WhatsApp 账号 ${account}？\n当前连接会先退出，现有凭据会被清理，随后需要扫描新的二维码。其他 WhatsApp 账号不受影响。`,
+    `Rebind WhatsApp account ${account}?\nThe current connection will be logged out and its credentials cleared before a new QR code is generated. Other WhatsApp accounts are not affected.`,
+  ));
+  if (!confirmed) return;
+  const accountInput = document.getElementById('channelAccount');
+  if (accountInput) accountInput.value = account;
+  state.channelQR = {
+    channel: 'whatsapp', account, status: 'pending',
+    message: text('正在安全退出现有账号并准备新的二维码。','Safely logging out the existing account and preparing a new QR code.'),
+  };
+  renderChannelQRPanel(state.channelQR);
+  await saveChannelBinding('whatsapp', { account, force: true });
 }
 
 async function saveChannelAccount(channel) {
@@ -4534,8 +4638,21 @@ function requestCloseModal() {
   return true;
 }
 
+function cancelPendingWhatsAppQR(session) {
+  if (!session?.sessionId || session.status !== 'pending' || session.finalizing) return Promise.resolve();
+  const request = apiFetch(`/api/v1/openclaw/channels/whatsapp/login/${encodeURIComponent(session.sessionId)}/cancel`, {
+    method: 'POST', body: '{}',
+  }).catch(() => null);
+  const tracked = request.finally(() => {
+    if (state.whatsappQRCancelPromise === tracked) state.whatsappQRCancelPromise = null;
+  });
+  state.whatsappQRCancelPromise = tracked;
+  return tracked;
+}
+
 function closeModal() {
   const closedQRChannel = state.modalContext?.kind === 'channel-qr' ? state.modalContext.channel : '';
+  const pendingWhatsAppQR = closedQRChannel === 'whatsapp' ? { ...(state.channelQR || {}) } : null;
   stopChannelQRPoll();
   state.modalContext = null;
   state.channelQR = null;
@@ -4544,6 +4661,7 @@ function closeModal() {
   state.mailAgentSetupDraft=null;
   document.getElementById('modalBackdrop').hidden = true;
   syncOverlayScroll();
+  cancelPendingWhatsAppQR(pendingWhatsAppQR);
   if (closedQRChannel) void loadOpenClawChannels(true).catch(()=>null);
 }
 function openDrawer({ title, eyebrow='记录详情', body }) {
@@ -7403,7 +7521,7 @@ document.addEventListener('click', e => {
     'quote-metric-filter':()=>{state.quoteStatus=el.dataset.status||'all';renderPage();},
     'new-order':()=>newOrderForm(),'edit-order':()=>newOrderForm(orders.find(o=>o.id===el.dataset.id)),'delete-order':()=>deleteOrder(el.dataset.id),'order-detail':()=>orderDetail(el.dataset.id),'download-order':()=>void downloadOrder(el.dataset.id),'send-order-email':()=>openBusinessEmail('order',el.dataset.id),
     'open-smtp-settings':()=>openSMTPSettings(),'save-smtp-settings':()=>void saveSMTPSettings(el),'refresh-email-settings':()=>void loadEmailSettings(true),'test-email-settings':()=>void testEmailSettings(el),'send-email-message':()=>void sendEmailMessage(el),'confirm-business-email':()=>void submitBusinessEmail(el.dataset.kind,el.dataset.id,el),
-    'refresh-mail-app':()=>void Promise.all([loadMailApp(),loadEmailDiagnostics(true)]),'open-mail-agent':()=>openMailAgent(),'manage-mail-accounts':()=>openMailAccountsModal(),'new-mail-account':()=>openMailAccountForm(),'edit-mail-account':()=>void prepareMailAccountChange(el.dataset.id,'edit'),'toggle-mail-secret':()=>{const input=document.getElementById(el.dataset.target);if(input){input.type=input.type==='password'?'text':'password';el.innerHTML=icon(input.type==='password'?'eye':'eye-off');el.title=input.type==='password'?text('显示原文','Show plaintext'):text('隐藏原文','Hide plaintext');el.setAttribute('aria-label',el.title);applyIcons();}},'save-mail-account':()=>void saveMailAccount(),'test-save-mail-account':()=>void testAndSaveMailAccount(),'save-mail-account-anyway':()=>void saveMailAccountAnyway(),'test-mail-account':()=>void testMailAccount(el.dataset.id,el),'delete-mail-account':()=>void prepareMailAccountChange(el.dataset.id,'delete'),'open-app-detail':()=>{state.applicationDetail=el.dataset.app||'';renderPage();},'back-app-list':()=>{state.applicationDetail='';renderPage();},
+    'refresh-mail-app':()=>void Promise.all([loadMailApp(),loadEmailDiagnostics(true)]),'open-mail-agent':()=>openMailAgent(),'manage-mail-accounts':()=>openMailAccountsModal(),'new-mail-account':()=>openMailAccountForm(),'edit-mail-account':()=>void prepareMailAccountChange(el.dataset.id,'edit'),'toggle-mail-secret':()=>{const input=document.getElementById(el.dataset.target);if(input){input.type=input.type==='password'?'text':'password';el.innerHTML=icon(input.type==='password'?'eye':'eye-off');el.title=input.type==='password'?text('显示原文','Show plaintext'):text('隐藏原文','Hide plaintext');el.setAttribute('aria-label',el.title);applyIcons();}},'toggle-channel-secret':()=>{const input=document.getElementById(el.dataset.target);if(input){input.type=input.type==='password'?'text':'password';el.innerHTML=icon(input.type==='password'?'eye':'eye-off');el.title=input.type==='password'?text('显示原文','Show plaintext'):text('隐藏原文','Hide plaintext');el.setAttribute('aria-label',el.title);applyIcons();}},'save-mail-account':()=>void saveMailAccount(),'test-save-mail-account':()=>void testAndSaveMailAccount(),'save-mail-account-anyway':()=>void saveMailAccountAnyway(),'test-mail-account':()=>void testMailAccount(el.dataset.id,el),'delete-mail-account':()=>void prepareMailAccountChange(el.dataset.id,'delete'),'open-app-detail':()=>{state.applicationDetail=el.dataset.app||'';renderPage();},'back-app-list':()=>{state.applicationDetail='';renderPage();},
     'refresh-mailboxes':()=>void loadEmailDiagnostics(true),
     'generate-docs':()=>generateDocs(el.dataset.id),'new-document':()=>generateDocs(''),'edit-document':()=>generateDocs('',documents.find(d=>d.id===el.dataset.id)),'delete-document':()=>deleteDocument(el.dataset.id),'download-document':()=>void downloadDocument(el.dataset.id),'download-document-format':()=>void downloadDocument(el.dataset.id,el.dataset.format),'template-center':()=>void templateCenter(el.dataset.kind),'document-detail':()=>documentDetail(el.dataset.id),
     'clear-document-filters':()=>{state.documentSearch='';state.documentType='all';state.documentStatus='all';renderPage();},
@@ -7448,6 +7566,8 @@ document.addEventListener('click', e => {
     'refresh-channel-qr':()=>{const channel=state.channelQR?.channel||'feishu'; closeModal(); setTimeout(()=>openChannelBinding(channel),0);},
     'open-channel-binding':()=>openChannelBinding(el.dataset.channel),
 	    'save-channel-binding':()=>void saveChannelBinding(el.dataset.channel),
+	    'rebind-whatsapp-account':()=>void rebindWhatsAppAccount(),
+	    'start-whatsapp-new-binding':()=>void saveChannelBinding('whatsapp'),
 	    'save-channel-account':()=>void saveChannelAccount(el.dataset.channel),
 	    'login-channel':()=>void loginChannel(el.dataset.channel),
 	    'install-channel':()=>installChannel(el.dataset.channel),

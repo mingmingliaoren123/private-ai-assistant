@@ -1015,6 +1015,18 @@ copy_runtime() {
 	printf '%s\n' "$channel_cache_key" > "$channel_cache_key_file"
 	done
 	rm -rf "$channel_staging_dir"
+  # Keep the OpenClaw 2026.6.8 WhatsApp login alive on slow devices, use the
+  # live WhatsApp Web protocol for pairing, and retain actionable failures.
+  require_file "$ROOT/scripts/patch-openclaw-whatsapp-login-ttl.sh"
+  "$ROOT/scripts/patch-openclaw-whatsapp-login-ttl.sh" "$preinstalled_channel_dir/whatsapp"
+  (
+    cd "$preinstalled_channel_dir/whatsapp"
+    find . -type f ! -name '.sta100-package-fingerprint' -print0 \
+      | sort -z \
+      | xargs -0 sha256sum \
+      | sha256sum \
+      | awk '{print $1}' > .sta100-package-fingerprint
+  )
   # WhatsApp 2026.06.08 declares its persisted-auth probe relative to the
   # package root although the published module lives under dist/.
   if [[ -f "$preinstalled_channel_dir/whatsapp/dist/auth-presence.js" && ! -f "$preinstalled_channel_dir/whatsapp/auth-presence.js" ]]; then

@@ -745,6 +745,18 @@ func (s *openClawService) channelHandler(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusOK, result)
 		return
 	}
+	if len(parts) == 4 && parts[0] == "whatsapp" && parts[1] == "login" && parts[3] == "cancel" {
+		if !allowMutation(w, r, http.MethodPost) {
+			return
+		}
+		result, err := s.service.CancelWhatsAppQR(parts[2])
+		if err != nil {
+			writeWhatsAppQRError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
 	if len(parts) == 2 && parts[1] == "status" {
 		if !allowMethod(w, r, http.MethodGet) {
 			return
@@ -769,6 +781,7 @@ func (s *openClawService) channelHandler(w http.ResponseWriter, r *http.Request)
 		}
 		var request struct {
 			Account string `json:"account"`
+			Force   bool   `json:"force"`
 		}
 		if err := decodeJSONBody(w, r, &request); err != nil {
 			return
@@ -791,7 +804,7 @@ func (s *openClawService) channelHandler(w http.ResponseWriter, r *http.Request)
 			var result map[string]any
 			err := s.service.WithChannelOperation(r.Context(), "qr-start", parts[0], func() error {
 				var operationErr error
-				result, operationErr = s.service.StartWhatsAppQR(r.Context(), request.Account)
+				result, operationErr = s.service.StartWhatsAppQR(r.Context(), request.Account, request.Force)
 				return operationErr
 			})
 			if err != nil {
@@ -1138,7 +1151,23 @@ func writeWhatsAppQRError(w http.ResponseWriter, err error) {
 	if message == "" {
 		message = "WhatsApp 二维码服务未返回具体错误"
 	}
-	writeAPIError(w, http.StatusBadGateway, "WHATSAPP_QR_FAILED", "WhatsApp 二维码生成失败："+message)
+	writeAPIError(w, http.StatusBadGateway, "WHATSAPP_QR_FAILED", "WhatsApp 二维码生成失败："+whatsAppQRFailureMessage(message))
+}
+
+func whatsAppQRFailureMessage(message string) string {
+	message = strings.TrimSpace(message)
+	lower := strings.ToLower(message)
+	networkFailure := strings.Contains(lower, "non-error rejection") ||
+		strings.Contains(lower, "status=408") ||
+		strings.Contains(lower, "connection failure") ||
+		strings.Contains(lower, "connection timed out") ||
+		strings.Contains(lower, "etimedout") ||
+		strings.Contains(lower, "econnreset") ||
+		strings.Contains(lower, "fetch failed")
+	if !networkFailure {
+		return message
+	}
+	return "无法连接 WhatsApp 服务，请确认系统代理或 VPN 已开启，并确保 A100/OpenClaw 进程可访问 web.whatsapp.com 和 mmg.whatsapp.net。技术信息：" + message
 }
 
 func writeAPIErrorDetails(w http.ResponseWriter, status int, code, message string, details map[string]any) {

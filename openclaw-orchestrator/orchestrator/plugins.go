@@ -271,6 +271,12 @@ func (s *Service) normalizeExternalizedFeishuState() error {
 }
 
 func (s *Service) configuredChannelAccounts(channel string) []string {
+	// WhatsApp stores its actual linked identities outside openclaw.json. An
+	// enabled channel entry alone is not a bound account; only a valid managed
+	// credential directory represents a link that OpenClaw can run.
+	if channel == "whatsapp" {
+		return s.whatsAppCredentialAccountIDs()
+	}
 	if s.configPath == "" {
 		return nil
 	}
@@ -1066,6 +1072,10 @@ func (s *Service) configuredChannelState(channel string) (bool, int) {
 			return len(ids) > 0, len(ids)
 		}
 		return false, 0
+	}
+	if channel == "whatsapp" {
+		count := len(s.configuredChannelAccounts(channel))
+		return count > 0, count
 	}
 	topConfigured := configuredChannelObject(channelConfig)
 	count := len(s.configuredChannelAccounts(channel))

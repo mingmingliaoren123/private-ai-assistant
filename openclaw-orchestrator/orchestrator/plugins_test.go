@@ -57,6 +57,61 @@ func TestConfiguredChannelAccountsIncludesDefaultAndNamedFeishuAccounts(t *testi
 	t.Fatal("Feishu channel is missing from catalog")
 }
 
+func TestConfiguredWhatsAppAccountsComeFromValidCredentials(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "openclaw.json")
+	if err := os.WriteFile(configPath, []byte(`{"channels":{"whatsapp":{"enabled":true,"accounts":{"stale":{"enabled":true}}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for account, credentials := range map[string]string{
+		"default": `{"me":{"id":"10001@s.whatsapp.net"}}`,
+		"sales":   `{"me":{"id":"10002@s.whatsapp.net"}}`,
+		"broken":  `partial`,
+	} {
+		authDir := filepath.Join(dir, "credentials", "whatsapp", account)
+		if err := os.MkdirAll(authDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(authDir, "creds.json"), []byte(credentials), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	service := New(Config{ConfigPath: configPath, StateDir: dir})
+	want := []string{"default", "sales"}
+	if got := service.configuredChannelAccounts("whatsapp"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("configured WhatsApp accounts = %v, want %v", got, want)
+	}
+	if configured, count := service.configuredChannelState("whatsapp"); !configured || count != 2 {
+		t.Fatalf("configured WhatsApp state = (%v, %d), want (true, 2)", configured, count)
+	}
+	channels, err := service.Channels(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, channel := range channels {
+		if channel.ID == "whatsapp" {
+			if channel.AccountCount != 2 || !reflect.DeepEqual(channel.Accounts, want) {
+				t.Fatalf("WhatsApp catalog accounts = (%d, %v), want (2, %v)", channel.AccountCount, channel.Accounts, want)
+			}
+			return
+		}
+	}
+	t.Fatal("WhatsApp channel is missing from catalog")
+}
+
+func TestWhatsAppEnabledConfigWithoutCredentialsIsNotBound(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "openclaw.json")
+	if err := os.WriteFile(configPath, []byte(`{"channels":{"whatsapp":{"enabled":true,"selfChatMode":true}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := New(Config{ConfigPath: configPath, StateDir: dir})
+	if configured, count := service.configuredChannelState("whatsapp"); configured || count != 0 {
+		t.Fatalf("credential-free WhatsApp state = (%v, %d), want (false, 0)", configured, count)
+	}
+}
+
 func TestSetChannelEnabledUsesConfigMutationAndPreservesAccountState(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "openclaw.json")

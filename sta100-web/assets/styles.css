@@ -798,6 +798,8 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .channel-section-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .channel-section-title > span { color: var(--muted); font-size: 12.1px; }
 .channel-binding-fields { margin: 0; }
+.channel-rebind-control { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.channel-rebind-control .button { min-height: 38px; white-space: nowrap; }
 .channel-qr-content { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; }
 .channel-qr-image { width: 190px; height: 190px; padding: 8px; object-fit: contain; background: #fff; border: 1px solid #d9dde3; border-radius: 4px; }
 .channel-qr-meta { min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 7px; color: var(--muted); font-size: 13.2px; text-align: center; }

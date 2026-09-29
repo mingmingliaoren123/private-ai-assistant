@@ -41,3 +41,104 @@ func TestChannelQRRequestsIgnoreResponsesAfterModalCloses(t *testing.T) {
 		t.Fatal("closing a QR modal must refresh the channel account state")
 	}
 }
+
+func TestWhatsAppAlreadyLinkedDoesNotStartQRPolling(t *testing.T) {
+	source, err := os.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatalf("read frontend source: %v", err)
+	}
+	js := string(source)
+	checks := []string{
+		"const alreadyLinked = isWhatsApp && data.status === 'success' && !data.qrDataUrl && !data.qrUrl;",
+		"const pairingConfirmed = isWhatsApp && inProgress && Boolean(data.pairingConfirmed);",
+		"text('WhatsApp 已绑定', 'WhatsApp is linked')",
+		"if (data.status === 'success') {",
+		"text('通道已绑定','Channel already bound')",
+	}
+	for _, check := range checks {
+		if !strings.Contains(js, check) {
+			t.Errorf("frontend already-linked handling is missing %q", check)
+		}
+	}
+}
+
+func TestWhatsAppMultiAccountAndRelinkUI(t *testing.T) {
+	source, err := os.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatalf("read frontend source: %v", err)
+	}
+	js := string(source)
+	checks := []string{
+		"text('新账号标识','New account ID')",
+		"id=\"whatsappRebindAccount\"",
+		"data-action=\"rebind-whatsapp-account\"",
+		"async function rebindWhatsAppAccount()",
+		"if (isWhatsApp) payload.force = Boolean(options.force);",
+		"await saveChannelBinding('whatsapp', { account, force: true });",
+		"其他 WhatsApp 账号不受影响。",
+		`data-action="start-whatsapp-new-binding"`,
+		`'start-whatsapp-new-binding':()=>void saveChannelBinding('whatsapp')`,
+		"if (isQR && installed && !(isWhatsApp && alreadyBound))",
+		"opening this dialog does not generate a QR automatically",
+		"const pairingConfirmed = isWhatsApp && inProgress && Boolean(data.pairingConfirmed);",
+		"正在保存凭据并建立连接，请勿再次扫码。",
+	}
+	for _, check := range checks {
+		if !strings.Contains(js, check) {
+			t.Errorf("frontend WhatsApp multi-account handling is missing %q", check)
+		}
+	}
+	if strings.Contains(js, "检测到已有${localizedChannelName(info||{id:channel})}") || strings.Contains(js, "重新绑定会先退出所选账号并清理其现有凭据") {
+		t.Fatal("WhatsApp account field helper notices should not be rendered in the binding modal")
+	}
+}
+
+func TestChannelBindingHeaderAndTelegramTokenVisibility(t *testing.T) {
+	raw, err := os.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatalf("read frontend source: %v", err)
+	}
+	source := string(raw)
+	removed := []string{
+		"每个通道集中显示配置、安装/卸载、启用/停用、扫码绑定和实时状态。",
+		"Each channel shows configuration, install/uninstall, enable/disable, QR binding and live status in one place.",
+	}
+	for _, value := range removed {
+		if strings.Contains(source, value) {
+			t.Errorf("removed channel-page description is still present: %q", value)
+		}
+	}
+	checks := []string{
+		`data-action="toggle-channel-secret"`,
+		`data-target="channelToken"`,
+		`'toggle-channel-secret':()=>`,
+		`state.whatsappQRCancelPromise`,
+		`state.whatsappQRStartPromise`,
+		`/login/${encodeURIComponent(session.sessionId)}/cancel`,
+	}
+	for _, check := range checks {
+		if !strings.Contains(source, check) {
+			t.Errorf("channel credential/session UI is missing %q", check)
+		}
+	}
+}
+
+func TestWhatsAppBindingMessagesAreLocalized(t *testing.T) {
+	source, err := os.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatalf("read frontend source: %v", err)
+	}
+	js := string(source)
+	checks := []string{
+		"['Scan this QR in WhatsApp → Linked Devices.', '请在 WhatsApp 的“已关联设备”中扫描此二维码。']",
+		"['Failed to start WhatsApp login:', 'WhatsApp 登录启动失败：']",
+		"['WhatsApp 二维码生成失败：', 'Failed to generate the WhatsApp QR code: ']",
+		"toast(text('通道绑定失败','Channel binding failed'),channelLocalizedMessage(error.message),'warning')",
+		"toast(text('通道绑定状态读取失败','Failed to read channel binding status'),channelLocalizedMessage(error.message),'warning')",
+	}
+	for _, check := range checks {
+		if !strings.Contains(js, check) {
+			t.Errorf("frontend WhatsApp localization is missing %q", check)
+		}
+	}
+}

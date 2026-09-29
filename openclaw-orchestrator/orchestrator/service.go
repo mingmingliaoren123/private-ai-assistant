@@ -69,8 +69,10 @@ type Service struct {
 	qrSessions        map[string]*feishuQRSession
 	loginMu           sync.Mutex
 	loginSessions     map[string]*channelLoginSession
+	whatsappStartMu   sync.Mutex
 	whatsappMu        sync.Mutex
 	whatsappSessions  map[string]*whatsAppQRSession
+	whatsappLogout    func(context.Context, string) (bool, error)
 	configMu          sync.Mutex
 	gatewayRecoveryMu sync.Mutex
 	modelSyncMu       sync.Mutex
