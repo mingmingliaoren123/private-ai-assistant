@@ -339,7 +339,7 @@ func (s *Service) probeGatewayReadiness(ctx context.Context) GatewayReadiness {
 			result.State = "failed"
 			return result
 		}
-		if result.ActiveState == "active" && result.SubState == "running" && s.runReadyProbe(ctx) && s.runGatewayRPCProbe(ctx) {
+		if result.ActiveState == "active" && result.SubState == "running" && s.gatewayControlReady(ctx) {
 			result.State = "ready"
 			result.Ready = true
 		}
@@ -347,13 +347,24 @@ func (s *Service) probeGatewayReadiness(ctx context.Context) GatewayReadiness {
 	}
 
 	// Developer and portable x86 environments may not install a systemd unit.
-	// Ready means the Gateway's own readiness endpoint and its native RPC
-	// control plane both accepted work, not merely that Node.js opened a port.
-	if s.runReadyProbe(ctx) && s.runGatewayRPCProbe(ctx) {
+	// Ready means the Gateway has completed startup and its native RPC control
+	// plane accepts work, not merely that Node.js opened a port.
+	if s.gatewayControlReady(ctx) {
 		result.State = "ready"
 		result.Ready = true
 	}
 	return result
+}
+
+// gatewayControlReady keeps aggregate channel health separate from Gateway
+// availability. OpenClaw's /readyz includes configured channel health, so one
+// channel with an external network outage can legitimately return 503 while
+// the Gateway RPC plane and every unrelated feature remain usable.
+func (s *Service) gatewayControlReady(ctx context.Context) bool {
+	if !s.runReadyProbe(ctx) && !s.runStartupProbe(ctx) {
+		return false
+	}
+	return s.runGatewayRPCProbe(ctx)
 }
 
 func (s *Service) runSystemctlProbe(ctx context.Context) ([]byte, error) {

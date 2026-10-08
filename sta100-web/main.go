@@ -683,6 +683,101 @@ func (s *openClawService) channelHandler(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusOK, result)
 		return
 	}
+	if len(parts) == 2 && parts[0] == "telegram" && parts[1] == "pairing" {
+		if !allowMethod(w, r, http.MethodGet) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		account := firstNonEmptyString(r.URL.Query().Get("account"), "default")
+		// Pairing requests are meaningful only after the Bot API long-polling
+		// connector is online. Return the live diagnostic alongside an empty
+		// request list instead of misleading the user with "no requests" while
+		// Telegram is unreachable or the Gateway is still recovering.
+		status, statusErr := s.service.ChannelStatus(ctx, "telegram")
+		normalizedStatus := map[string]any{}
+		if statusErr == nil {
+			normalizedStatus = normalizeChannelStatusResponse("telegram", status)
+		} else {
+			normalizedStatus = map[string]any{
+				"channel": "telegram", "connected": false, "running": false,
+				"queryState": "failed", "queryMessage": "Telegram 通道状态暂时无法确认。",
+				"lastError": statusErr.Error(),
+			}
+		}
+		connected, _ := normalizedStatus["connected"].(bool)
+		running, _ := normalizedStatus["running"].(bool)
+		configured, _ := normalizedStatus["configured"].(bool)
+		lastError, _ := normalizedStatus["lastError"].(string)
+		if statusErr == nil && (configured || strings.TrimSpace(lastError) != "") && !connected && !running {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"channel": "telegram", "account": account,
+				"requests": []any{}, "approved": []string{}, "status": normalizedStatus,
+			})
+			return
+		}
+		requests, err := s.service.ListTelegramPairing(ctx, account)
+		if err != nil {
+			writeOpenClawError(w, err)
+			return
+		}
+		approved, err := s.service.TelegramApprovedSenders(account)
+		if err != nil {
+			writeOpenClawError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"channel": "telegram", "account": account, "requests": requests, "approved": approved,
+			"status": normalizedStatus,
+		})
+		return
+	}
+	if len(parts) == 2 && parts[0] == "telegram" && parts[1] == "reconnect" {
+		if !allowMutation(w, r, http.MethodPost) {
+			return
+		}
+		var request struct {
+			Account string `json:"account"`
+		}
+		if err := decodeJSONBody(w, r, &request); err != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+		defer cancel()
+		var result map[string]any
+		err := s.service.WithChannelOperation(ctx, "telegram-reconnect", "telegram", func() error {
+			var operationErr error
+			result, operationErr = s.service.ReconnectTelegram(ctx, request.Account)
+			return operationErr
+		})
+		if err != nil {
+			writeOpenClawError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	if len(parts) == 3 && parts[0] == "telegram" && parts[1] == "pairing" && parts[2] == "approve" {
+		if !allowMutation(w, r, http.MethodPost) {
+			return
+		}
+		var request struct {
+			Account string `json:"account"`
+			Code    string `json:"code"`
+		}
+		if err := decodeJSONBody(w, r, &request); err != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		result, err := s.service.ApproveTelegramPairing(ctx, request.Account, request.Code)
+		if err != nil {
+			writeOpenClawError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
 	if len(parts) == 3 && parts[1] == "qr" && parts[2] == "start" {
 		if !allowMutation(w, r, http.MethodPost) {
 			return
@@ -874,6 +969,7 @@ func normalizeChannelStatusResponse(channel string, raw map[string]any) map[stri
 	lastError, _ := item["lastError"].(string)
 	queryState, _ := raw["queryState"].(string)
 	queryMessage, _ := raw["queryMessage"].(string)
+	queryError := firstNonEmptyString(channelStatusValueString(raw["queryErrorText"]), channelStatusValueString(raw["queryError"]))
 	accounts := make([]map[string]any, 0)
 	accountConnected := false
 	accountError := ""
@@ -891,6 +987,9 @@ func normalizeChannelStatusResponse(channel string, raw map[string]any) map[stri
 				accountIsRunning, _ := account["running"].(bool)
 				accountConfigured, _ := account["configured"].(bool)
 				accountLastError, _ := account["lastError"].(string)
+				if channel == "telegram" {
+					accountLastError = telegramChannelDiagnostic(accountLastError)
+				}
 				accountLastInboundAt := channelStatusValueString(account["lastInboundAt"])
 				accountLastOutboundAt := channelStatusValueString(account["lastOutboundAt"])
 				normalizedAccountError := normalizeChannelLastError(accountLastError)
@@ -943,6 +1042,12 @@ func normalizeChannelStatusResponse(channel string, raw map[string]any) map[stri
 		}
 	}
 	lastError = normalizeChannelLastError(lastError)
+	if channel == "telegram" {
+		lastError = telegramChannelDiagnostic(lastError)
+		if lastError == "" && queryError != "" {
+			lastError = telegramChannelDiagnostic(queryError)
+		}
+	}
 	if strings.TrimSpace(lastError) == "" {
 		lastError = accountError
 	}
@@ -960,7 +1065,7 @@ func normalizeChannelStatusResponse(channel string, raw map[string]any) map[stri
 		message = firstNonEmptyString(queryMessage, "OpenClaw 状态查询失败，暂时无法确认通道真实状态。")
 	case strings.TrimSpace(lastError) != "":
 		label = "通道异常"
-		message = "通道运行异常，请检查账号配置和 OpenClaw 网关日志。"
+		message = lastError
 	case connected || accountConnected:
 		label = "已连接"
 		message = "通道账号已配置，并已确认与服务建立连接。"
@@ -987,6 +1092,30 @@ func normalizeChannelStatusResponse(channel string, raw map[string]any) map[stri
 		"lastOutboundAt": lastOutboundAt,
 		"accounts":       accounts,
 		"checkedAt":      time.Now().Format(time.RFC3339),
+	}
+}
+
+// telegramChannelDiagnostic maps low-level Telegram transport failures to a
+// direct next action. Unknown details remain visible for troubleshooting.
+func telegramChannelDiagnostic(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	lower := strings.ToLower(value)
+	switch {
+	case strings.Contains(lower, "enetworkunreachable"), strings.Contains(lower, "enetunreach"), strings.Contains(lower, "fetch-timeout"), strings.Contains(lower, "deletewebhook failed"), strings.Contains(lower, "network request"):
+		return "无法连接 Telegram 服务，请检查设备网络、代理或 VPN；A100 已启用 IPv4 优先并会自动重试。"
+	case strings.Contains(lower, "401"), strings.Contains(lower, "unauthorized"), strings.Contains(lower, "invalid token"):
+		return "Telegram Bot Token 无效，请从 BotFather 重新复制 Token 后更新。"
+	case strings.Contains(lower, "409"), strings.Contains(lower, "conflict"), strings.Contains(lower, "terminated by other getupdates"):
+		return "Telegram Bot 正被其他实例占用，请停止其他运行中的 Bot 实例后重新连接。"
+	case strings.Contains(lower, "channel stop timed out"), strings.Contains(lower, "stop timed out"):
+		return "Telegram 通道正在恢复，暂时无法接收消息；请点击“重新连接”，不要重复保存 Token。"
+	case strings.Contains(lower, "fetch failed"), strings.Contains(lower, "etimedout"), strings.Contains(lower, "econnreset"):
+		return "Telegram API 请求失败或超时，请检查网络、代理或 VPN 后点击“重新连接”。"
+	default:
+		return value
 	}
 }
 
@@ -1122,6 +1251,8 @@ func writeOpenClawError(w http.ResponseWriter, err error) {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_SOURCE_POLICY", "本次来源或联网白名单格式无效")
 	case errors.Is(err, orchestrator.ErrInvalidChannel):
 		writeAPIError(w, http.StatusBadRequest, "INVALID_CHANNEL_INSTALL", "仅允许安装当前 OpenClaw 6.8 通道目录提供的官方安装包")
+	case errors.Is(err, orchestrator.ErrInvalidPairing):
+		writeAPIError(w, http.StatusBadRequest, "INVALID_TELEGRAM_PAIRING", "Telegram 配对账号或配对码无效、已过期或已批准")
 	case errors.Is(err, orchestrator.ErrInvalidResponse):
 		writeAPIError(w, http.StatusBadGateway, "OPENCLAW_INVALID_RESPONSE", "OpenClaw 返回了无法解析的信息")
 	default:

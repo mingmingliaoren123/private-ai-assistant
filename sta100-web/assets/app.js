@@ -94,6 +94,11 @@ const state = {
   channelQRStartedAt: 0,
   whatsappQRCancelPromise: null,
   whatsappQRStartPromise: null,
+  telegramPairingPollTimer: null,
+  telegramPairingPollDeadline: 0,
+  telegramPairingPollAccount: '',
+  telegramPairingPollInFlight: false,
+  telegramPairingPollGeneration: 0,
   modalContext: null,
   modelProviderSelection: '',
   modelSearch: '',
@@ -3655,6 +3660,12 @@ function channelLocalizedMessage(message, fallbackZh = '', fallbackEn = '') {
     ['已写入 OpenClaw 并完成网关重启。', 'was written to OpenClaw and the gateway was restarted.'],
     ['通道绑定未完成', 'Channel binding incomplete'],
     ['通道绑定失败', 'Channel binding failed'],
+    ['无法连接 Telegram 服务，请检查设备网络、代理或 VPN；A100 已启用 IPv4 优先并会自动重试。', 'Telegram API is unreachable. Check the device network, proxy, or VPN. A100 enabled IPv4-first routing and will retry automatically.'],
+    ['Telegram Bot Token 无效，请从 BotFather 重新复制 Token 后更新。', 'The Telegram Bot Token is invalid. Copy it again from BotFather and update it.'],
+    ['Telegram Bot 正被其他实例占用，请停止其他运行中的 Bot 实例后重新连接。', 'The Telegram bot is already used by another instance. Stop the other instance and reconnect.'],
+    ['Telegram 通道正在恢复，暂时无法接收消息；请点击“重新连接”，不要重复保存 Token。', 'The Telegram channel is recovering and cannot receive messages yet. Click “Reconnect”; do not save the token again.'],
+    ['Telegram API 请求失败或超时，请检查网络、代理或 VPN 后点击“重新连接”。', 'The Telegram API request failed or timed out. Check the network, proxy, or VPN, then click “Reconnect”.'],
+    ['配置已保存，但 Telegram 尚未确认连接。请检查网络或代理后稍后重试。', 'The configuration is saved, but Telegram has not confirmed the connection. Check the network or proxy and retry later.'],
   ];
   let translated = value;
   for (const [zh, en] of mappings) translated = translated.split(zh).join(en);
@@ -3925,6 +3936,7 @@ function openChannelBinding(channel) {
   const mode = info?.bindingMode || (channel === 'feishu' ? 'qr' : 'config');
   const isWeixin = channel === 'openclaw-weixin';
   const isWhatsApp = channel === 'whatsapp';
+  const isTelegram = channel === 'telegram';
   // WeChat's OpenClaw login is an interactive QR flow.  Some catalog
   // responses label it as "login", but the UI must render the QR panel and
   // start polling the async session just like Feishu.
@@ -3932,14 +3944,15 @@ function openChannelBinding(channel) {
   const isLogin = mode === 'login' && !isWeixin && !isWhatsApp;
   const alreadyBound = isWhatsApp ? Number(info?.accountCount || 0) > 0 : Number(info?.accountCount || 0) > 0 || Boolean(info?.configured);
   const configuredAccounts = [...new Set((Array.isArray(info?.accounts) ? info.accounts : []).map(value => String(value).trim()).filter(Boolean))];
-  const account = suggestedChannelAccount(channel, info);
+  const suggestedAccount = suggestedChannelAccount(channel, info);
+  const account = isTelegram && configuredAccounts.length ? configuredAccounts[0] : suggestedAccount;
   const structured = channel === 'a2a' || channel === 'reef';
   const credentialFields = channel === 'a2a'
     ? `<div class="form-field full"><label for="channelAdvertisedUrl">Advertised URL</label><input class="input" id="channelAdvertisedUrl" type="url" placeholder="https://your-gateway.example/a2a"><small>${text('公开在 A2A agent card 中的网关地址','Public gateway URL included in the A2A agent card')}</small></div><div class="form-field"><label for="channelPeer">Peer ID</label><input class="input" id="channelPeer" placeholder="partner-agent"></div><div class="form-field"><label for="channelPeerToken">Inbound Bearer Token</label><input class="input" id="channelPeerToken" type="password" autocomplete="off"></div><div class="form-field"><label for="channelPeerUrl">Peer URL</label><input class="input" id="channelPeerUrl" type="url" placeholder="https://peer.example/a2a"></div><div class="form-field"><label for="channelPeerOutboundToken">Outbound Bearer Token</label><input class="input" id="channelPeerOutboundToken" type="password" autocomplete="off"><small>${text('可选；用于调用该 peer','Optional; used for outbound peer calls')}</small></div>`
     : channel === 'reef'
       ? `<div class="form-field"><label for="channelRelayUrl">Relay URL</label><input class="input" id="channelRelayUrl" value="https://reefwire.ai" type="url"></div><div class="form-field"><label for="channelHandle">Handle</label><input class="input" id="channelHandle" placeholder="myclaw"></div><div class="form-field"><label for="channelEmail">Email</label><input class="input" id="channelEmail" type="email"></div><div class="form-field"><label for="channelRequestPolicy">Friend request policy</label><select class="select" id="channelRequestPolicy"><option value="code-only">code-only</option><option value="friends-of-friends">friends-of-friends</option><option value="open">open</option></select></div><div class="form-field"><label for="channelGuardProvider">Guard provider</label><select class="select" id="channelGuardProvider"><option value="openai">openai</option><option value="anthropic">anthropic</option></select></div><div class="form-field"><label for="channelGuardModel">Guard model</label><input class="input" id="channelGuardModel" value="gpt-5.6-terra"></div><div class="form-field"><label for="channelGuardEnv">Guard API key env</label><input class="input" id="channelGuardEnv" value="REEF_GUARD_OPENAI_KEY" placeholder="REEF_GUARD_OPENAI_KEY"></div><div class="form-field"><label for="channelGuardPolicy">Policy version</label><input class="input" id="channelGuardPolicy" value="reef-v1"></div><div class="form-field"><label for="channelGuardTimeout">Guard timeout (ms)</label><input class="input" id="channelGuardTimeout" type="number" value="30000" min="100" max="120000"></div>`
       : channel === 'telegram'
-        ? `<div class="form-field full"><label for="channelToken">Telegram Bot Token</label><div class="mailbox-password-input"><input class="input" id="channelToken" type="password" autocomplete="off" placeholder="123456:ABC..."><button type="button" class="mailbox-password-toggle" data-action="toggle-channel-secret" data-target="channelToken" title="${text('显示原文','Show plaintext')}" aria-label="${text('显示原文','Show plaintext')}">${icon('eye')}</button></div><small>${text('从 BotFather 获取。应用会写入 OpenClaw 的 botToken；默认使用 long polling。','Get this from BotFather. The app writes OpenClaw botToken and uses long polling by default.')}</small></div>`
+        ? `<div class="form-field full"><label for="channelToken">Telegram Bot Token</label><div class="mailbox-password-input"><input class="input" id="channelToken" type="password" autocomplete="off" placeholder="${configuredAccounts.length?text('更新 Token 时填写','Enter only to update the token'):'123456:ABC...'}"><button type="button" class="mailbox-password-toggle" data-action="toggle-channel-secret" data-target="channelToken" title="${text('显示原文','Show plaintext')}" aria-label="${text('显示原文','Show plaintext')}">${icon('eye')}</button></div><small id="telegramTokenHint">${configuredAccounts.length?text('当前账号已保存。只有更换 Bot Token 时才需要重新填写；私聊配对不需要重复输入 Token。','This account is already saved. Enter a Bot Token only when replacing it; direct-message pairing does not require the token again.'):text('从 BotFather 获取。保存后系统会连接 Bot，并继续等待首次私聊配对。','Get this from BotFather. After saving, the app connects the bot and continues waiting for the first direct-message pairing.')}</small></div>`
         : `<div class="form-field"><label for="channelToken">Token</label><input class="input" id="channelToken" type="password" autocomplete="off"></div><div class="form-field"><label for="channelSecret">Secret</label><input class="input" id="channelSecret" type="password" autocomplete="off"></div>`;
   stopChannelQRPoll();
   state.channelQR = null;
@@ -3947,26 +3960,36 @@ function openChannelBinding(channel) {
   openModal({
     title:isWeixin
       ? text('微信扫码绑定', 'WeChat QR binding')
-      : text(`${localizedChannelName(info||{id:channel})} 通道绑定`,`${localizedChannelName(info||{id:channel})} channel binding`),
+      : isTelegram
+        ? text('Telegram 配置与私聊配对','Telegram setup and direct-message pairing')
+        : text(`${localizedChannelName(info||{id:channel})} 通道绑定`,`${localizedChannelName(info||{id:channel})} channel binding`),
     eyebrow:`OpenClaw / ${text('通道','Channel')}`,
     body:`<div class="channel-binding-layout">
       ${!installed?`<div class="model-warning"><span>${icon('triangle-alert')} ${text('当前通道包尚未安装，请先返回列表安装。','This channel package is not installed. Return to the list and install it first.')}</span></div>`:''}
-      <section class="channel-binding-instructions"><div class="channel-section-title"><strong>${text('绑定方式','Binding method')}</strong><span>${isQR?text('扫码授权','QR authorization'):isLogin?text('OpenClaw 登录','OpenClaw login'):text('账号配置','Account setup')}</span></div><p>${isQR ? (isWeixin ? text('请使用微信扫描下方二维码并确认登录。登录完成后，系统会自动写入 OpenClaw、启动账号连接并复核就绪状态。','Scan the QR code with WeChat and confirm login. After approval, the system writes to OpenClaw, starts the account connection, and verifies readiness.') : isWhatsApp ? text('请在 WhatsApp 的“已关联设备”中扫描下方二维码。手机确认关联后无需再次扫码，系统会自动保存凭据并建立连接。','Open WhatsApp > Linked Devices and scan the QR code below. After confirming on the phone, do not scan again; credentials and the account connection will be completed automatically.') : text('请使用飞书移动端扫描下方二维码并确认授权。授权完成后，系统会自动写入 OpenClaw、启动账号连接并复核就绪状态。','Scan the QR code with the Feishu mobile app and confirm authorization. After approval, the system writes to OpenClaw, starts the account connection, and verifies readiness.')) : isLogin ? text('点击登录后，系统会调用 OpenClaw 的通道登录流程；如果 OpenClaw 返回二维码、网页登录或终端提示，请按返回提示完成。','After you click login, the system will call the OpenClaw channel login flow. If OpenClaw returns a QR code, web login, or terminal prompt, follow the returned instructions.') : channel === 'telegram' ? text('保存后将写入 Telegram botToken。Telegram 默认使用 long polling；陌生私聊默认需要在 OpenClaw 中批准配对请求后才会收到回复。Webhook 请在 OpenClaw 高级配置中单独设置 URL 与 Secret。','Saving writes Telegram botToken. Telegram uses long polling by default; unknown DMs need a pairing approval in OpenClaw before they receive replies. Configure a webhook URL and Secret separately in OpenClaw advanced settings.') : text('填写该通道所需的账号凭据，系统会调用 OpenClaw channels add 写入配置。','Fill in the credentials required by this channel. The system will call OpenClaw channels add to write the configuration.')} </p>${alreadyBound?`<div class="model-warning"><span>${icon('info')} ${isWhatsApp?text('当前已有 WhatsApp 账号。为避免重复连接，打开弹窗不会自动生成二维码；请明确选择“绑定新账号”或“重新绑定已有账号”。','WhatsApp accounts are already linked. To avoid duplicate connections, opening this dialog does not generate a QR automatically; explicitly choose “Bind new account” or “Rebind”.'):text('当前通道已有绑定账号；重新绑定会按 OpenClaw 通道规则覆盖或新增账号，建议先确认是否需要更换账号。','This channel already has bound accounts. Rebinding may overwrite or add accounts according to OpenClaw channel rules, so confirm before proceeding.')}</span></div>`:''}</section>
+      <section class="channel-binding-instructions"><div class="channel-section-title"><strong>${isTelegram?text('配置流程','Setup flow'):text('绑定方式','Binding method')}</strong><span>${isTelegram?text('账号 → 连接 → 配对','Account → Connection → Pairing'):isQR?text('扫码授权','QR authorization'):isLogin?text('OpenClaw 登录','OpenClaw login'):text('账号配置','Account setup')}</span></div><p>${isQR ? (isWeixin ? text('请使用微信扫描下方二维码并确认登录。登录完成后，系统会自动写入 OpenClaw、启动账号连接并复核就绪状态。','Scan the QR code with WeChat and confirm login. After approval, the system writes to OpenClaw, starts the account connection, and verifies readiness.') : isWhatsApp ? text('请在 WhatsApp 的“已关联设备”中扫描下方二维码。手机确认关联后无需再次扫码，系统会自动保存凭据并建立连接。','Open WhatsApp > Linked Devices and scan the QR code below. After confirming on the phone, do not scan again; credentials and the account connection will be completed automatically.') : text('请使用飞书移动端扫描下方二维码并确认授权。授权完成后，系统会自动写入 OpenClaw、启动账号连接并复核就绪状态。','Scan the QR code with the Feishu mobile app and confirm authorization. After approval, the system writes to OpenClaw, starts the account connection, and verifies readiness.')) : isLogin ? text('点击登录后，系统会调用 OpenClaw 的通道登录流程；如果 OpenClaw 返回二维码、网页登录或终端提示，请按返回提示完成。','After you click login, the system will call the OpenClaw channel login flow. If OpenClaw returns a QR code, web login, or terminal prompt, follow the returned instructions.') : channel === 'telegram' ? text('先保存 Bot Token 并确认连接，再向机器人发送一条私聊消息，最后在本弹窗批准配对。弹窗会保持打开并自动检查请求。','Save the Bot Token and confirm the connection, then send the bot a direct message and approve the pairing in this dialog. The dialog stays open and checks automatically.') : text('填写该通道所需的账号凭据，系统会调用 OpenClaw channels add 写入配置。','Fill in the credentials required by this channel. The system will call OpenClaw channels add to write the configuration.')} </p>${alreadyBound?`<div class="model-warning"><span>${icon('info')} ${isWhatsApp?text('当前已有 WhatsApp 账号。为避免重复连接，打开弹窗不会自动生成二维码；请明确选择“绑定新账号”或“重新绑定已有账号”。','WhatsApp accounts are already linked. To avoid duplicate connections, opening this dialog does not generate a QR automatically; explicitly choose “Bind new account” or “Rebind”.'):isTelegram?text('已进入现有 Telegram 账号的连接和私聊配对管理。只有明确点击“添加新账号”时才会创建新的账号标识。','You are managing an existing Telegram account and its direct-message pairing. A new account ID is created only after you explicitly click “Add account”.'):text('当前通道已有绑定账号；重新绑定会按 OpenClaw 通道规则覆盖或新增账号，建议先确认是否需要更换账号。','This channel already has bound accounts. Rebinding may overwrite or add accounts according to OpenClaw channel rules, so confirm before proceeding.')}</span></div>`:''}</section>
       <div class="form-grid channel-binding-fields">
-        <div class="form-field"><label for="channelAccount">${isWhatsApp && alreadyBound ? text('新账号标识','New account ID') : text('账号','Account')}</label><input class="input" id="channelAccount" value="${escapeAttr(account)}" placeholder="${text('OpenClaw 账号标识','OpenClaw account ID')}"></div>
+        ${isTelegram?`<div class="form-field full"><label for="channelAccount">${text('1. Telegram 账号','1. Telegram account')}</label><div class="channel-rebind-control" id="telegramAccountControl"></div><small id="telegramAccountHint"></small></div>`:`<div class="form-field"><label for="channelAccount">${isWhatsApp && alreadyBound ? text('新账号标识','New account ID') : text('账号','Account')}</label><input class="input" id="channelAccount" value="${escapeAttr(account)}" placeholder="${text('OpenClaw 账号标识','OpenClaw account ID')}"></div>`}
         ${isWhatsApp&&configuredAccounts.length?`<div class="form-field"><label for="whatsappRebindAccount">${text('重新绑定已有账号','Rebind an existing account')}</label><div class="channel-rebind-control"><select class="select" id="whatsappRebindAccount">${configuredAccounts.map(id=>`<option value="${escapeAttr(id)}">${escapeHTML(id)}</option>`).join('')}</select><button type="button" class="button danger" data-action="rebind-whatsapp-account">${icon('refresh-cw')}${text('重新绑定','Rebind')}</button></div></div>`:''}
         ${isQR&&!isWeixin&&!isWhatsApp?`<div class="form-field"><label for="channelDomain">${text('接入区域','Region')}</label><select class="select" id="channelDomain"><option value="feishu">${text('飞书（中国大陆）','Feishu (Mainland China)')}</option><option value="lark">${text('Lark（国际版）','Lark (International)')}</option></select><small>${text('按账号所在区域选择。','Choose according to the account region.')}</small></div>`:''}
         ${!isQR&&!isLogin?credentialFields:''}
       </div>
       ${isQR?`<section class="channel-qr-section"><div class="channel-section-title"><strong>${text('二维码','QR code')}</strong><span>${isWhatsApp&&alreadyBound?text('等待选择','Waiting for action'):text('自动生成','Auto-generated')}</span></div><div class="channel-qr-panel" id="channelQRPanel"><div class="channel-qr-empty">${icon('qrcode')}<strong>${isWhatsApp&&alreadyBound?text('请选择绑定操作','Choose a binding action'):text('正在生成二维码...','Generating QR code...')}</strong><span>${isWhatsApp&&alreadyBound?text('绑定不同手机号请点击“绑定新账号”；更换已有账号请点击对应的“重新绑定”。','Choose “Bind new account” for a different phone number, or use “Rebind” to replace an existing account.'):isWhatsApp?text('请在 WhatsApp 的“已关联设备”中扫描。二维码会自动刷新。','Scan it from WhatsApp Linked Devices. The code refreshes automatically.') : text('二维码只在本次绑定会话内有效。','The QR code is only valid for this binding session.')}</span></div></div></section>`:''}
       ${isLogin?`<section class="channel-qr-section"><div class="channel-section-title"><strong>${text('登录绑定','Login binding')}</strong><span>${alreadyBound?text('可重新绑定','Can rebind'):text('等待操作','Waiting')}</span></div><div class="channel-qr-panel" id="channelLoginPanel"><div class="channel-qr-empty">${icon('log-in')}<strong>${alreadyBound?text('当前已有绑定账号','Binding already exists'):text('点击下方登录绑定','Click login binding below')}</strong><span>${alreadyBound?text('如需更换账号，点击重新绑定后按 OpenClaw 返回提示操作。','To change the account, click rebind and follow the OpenClaw prompt.'):text('未绑定账号时不会先报错，点击登录绑定后再读取 OpenClaw 返回的扫码或网页登录提示。','No error appears before binding. Click login binding, then follow the QR or web prompt returned by OpenClaw.')}</span></div></div></section>`:''}
+      ${channel==='telegram'?`<section class="channel-status-section"><div class="channel-section-title"><strong>${text('2. 连接状态','2. Connection status')}</strong><span id="telegramConnectionLabel">${info?.connected?text('已连接','Connected'):info?.configured?text('已配置','Configured'):text('等待保存','Waiting to save')}</span><button type="button" class="button small" id="telegramReconnect" data-action="reconnect-telegram" ${configuredAccounts.length?'':'disabled'}>${icon('refresh-cw')}${text('重新连接','Reconnect')}</button></div><div id="telegramConnectionPanel" class="channel-inline-status">${info?.connected?`${icon('check-circle-2')}<span>${text('Telegram Bot 已连接，可以继续完成私聊配对。','The Telegram bot is connected. Continue with direct-message pairing.')}</span>`:`${icon('info')}<span>${text('保存后会自动等待并复核 long polling 连接。','After saving, the long-polling connection is checked automatically.')}</span>`}</div></section><section class="channel-status-section"><div class="channel-section-title"><strong>${text('3. 私聊配对','3. Direct-message pairing')}</strong><button type="button" class="button small" id="telegramPairingRefresh" data-action="refresh-telegram-pairing">${icon('refresh-cw')}${text('立即检查','Check now')}</button></div><p class="channel-section-note">${text('连接成功后，请在 Telegram 中打开 Bot 并发送 /start（或任意私聊消息）。系统会自动发现 8 位配对请求；确认用户后点击批准。','After the connection succeeds, open the bot in Telegram and send /start (or any direct message). The app will detect the 8-character pairing request; verify the user and approve it.')}</p><label class="channel-pairing-account"><span>${text('配对账号','Pairing account')}</span><select class="select" id="telegramPairingAccount"></select></label><div id="telegramPairingPanel" class="telegram-pairing-panel"><span class="secondary-text">${configuredAccounts.length?text('正在等待私聊配对请求...','Waiting for a direct-message pairing request...'):text('请先保存 Bot Token。','Save the Bot Token first.')}</span></div></section>`:''}
     </div>`,
-    footer:`<button class="button" data-action="close-modal">${text('关闭','Close')}</button>${isWhatsApp&&alreadyBound?`<button class="button primary" ${installed?'':'disabled'} data-action="start-whatsapp-new-binding">${icon('plus')}${text('绑定新账号','Bind new account')}</button>`:isLogin?`<button class="button primary" ${installed?'':'disabled'} data-action="login-channel" data-channel="${escapeAttr(channel)}">${icon(alreadyBound?'refresh-cw':'log-in')}${alreadyBound?text('重新绑定','Rebind'):text('登录绑定','Login binding')}</button>`:!isQR?`<button class="button primary" ${installed?'':'disabled'} data-action="save-channel-account" data-channel="${escapeAttr(channel)}">${icon('save')}${text('保存配置','Save configuration')}</button>`:''}`,
+    footer:`<button class="button" data-action="close-modal">${text('关闭','Close')}</button>${isWhatsApp&&alreadyBound?`<button class="button primary" ${installed?'':'disabled'} data-action="start-whatsapp-new-binding">${icon('plus')}${text('绑定新账号','Bind new account')}</button>`:isLogin?`<button class="button primary" ${installed?'':'disabled'} data-action="login-channel" data-channel="${escapeAttr(channel)}">${icon(alreadyBound?'refresh-cw':'log-in')}${alreadyBound?text('重新绑定','Rebind'):text('登录绑定','Login binding')}</button>`:!isQR?`<button class="button primary" ${installed?'':'disabled'} data-action="save-channel-account" data-channel="${escapeAttr(channel)}">${icon('save')}${isTelegram?(configuredAccounts.length?text('更新 Bot Token','Update Bot Token'):text('保存并继续配对','Save and continue pairing')):text('保存配置','Save configuration')}</button>`:''}`,
     context: isQR
       ? { kind: 'channel-qr', channel, token: `${channel}-${Date.now()}-${Math.random().toString(16).slice(2)}` }
-      : null,
+      : channel === 'telegram'
+        ? { kind: 'channel-account', channel, token: `${channel}-${Date.now()}-${Math.random().toString(16).slice(2)}`, accounts: configuredAccounts, suggestedAccount }
+        : null,
   });
+  if (isTelegram) {
+    renderTelegramAccountControl(configuredAccounts.length ? 'existing' : 'new', account);
+    syncTelegramPairingAccounts(account);
+  }
   if (isQR && installed && !(isWhatsApp && alreadyBound)) setTimeout(()=>void saveChannelBinding(channel), 0);
+  if (isTelegram && installed && configuredAccounts.length) setTimeout(()=>startTelegramPairingPoll(account), 0);
 }
 
 function stopChannelQRPoll() {
@@ -4135,8 +4158,105 @@ async function rebindWhatsAppAccount() {
   await saveChannelBinding('whatsapp', { account, force: true });
 }
 
+function nextTelegramAccountID(accounts=[]) {
+  const configured = new Set(accounts.map(value=>String(value||'').trim()).filter(Boolean));
+  if (!configured.size) return 'default';
+  let index = configured.size + 1;
+  let account = `telegram-${index}`;
+  while (configured.has(account)) account = `telegram-${++index}`;
+  return account;
+}
+
+function renderTelegramAccountControl(mode='existing', selected='') {
+  if (!telegramAccountModalActive()) return;
+  const context = state.modalContext;
+  const accounts = [...new Set((context.accounts||[]).map(value=>String(value||'').trim()).filter(Boolean))];
+  const control = document.getElementById('telegramAccountControl');
+  const hint = document.getElementById('telegramAccountHint');
+  if (!control || !hint) return;
+  const existing = mode === 'existing' && accounts.length;
+  context.telegramAccountMode = existing ? 'existing' : 'new';
+  if (existing) {
+    const active = accounts.includes(selected) ? selected : accounts[0];
+    control.innerHTML = `<select class="select" id="channelAccount">${accounts.map(id=>`<option value="${escapeAttr(id)}" ${id===active?'selected':''}>${escapeHTML(id)}</option>`).join('')}</select><button type="button" class="button" data-action="start-telegram-new-account">${icon('plus')}${text('添加新账号','Add account')}</button>`;
+    hint.textContent = text('默认管理已保存账号；私聊配对不需要再次输入 Bot Token。','Existing accounts are managed by default; direct-message pairing does not require the Bot Token again.');
+  } else {
+    const account = selected || nextTelegramAccountID(accounts);
+    control.innerHTML = `<input class="input" id="channelAccount" value="${escapeAttr(account)}" placeholder="${text('OpenClaw 账号标识','OpenClaw account ID')}">${accounts.length?`<button type="button" class="button" data-action="cancel-telegram-new-account">${icon('arrow-left')}${text('返回已有账号','Back to accounts')}</button>`:''}`;
+    hint.textContent = text('填写新账号标识和 Bot Token，保存后继续完成连接与私聊配对。','Enter a new account ID and Bot Token, then continue through connection and direct-message pairing.');
+  }
+  const tokenInput = document.getElementById('channelToken');
+  if (tokenInput) tokenInput.placeholder = existing ? text('更新 Token 时填写','Enter only to update the token') : '123456:ABC...';
+  const tokenHint = document.getElementById('telegramTokenHint');
+  if (tokenHint) tokenHint.textContent = existing
+    ? text('当前账号已保存。只有更换 Bot Token 时才需要重新填写；私聊配对不需要重复输入 Token。','This account is already saved. Enter a Bot Token only when replacing it; direct-message pairing does not require the token again.')
+    : text('从 BotFather 获取。保存后系统会连接 Bot，并继续等待首次私聊配对。','Get this from BotFather. After saving, the app connects the bot and continues waiting for the first direct-message pairing.');
+  const saveButton = document.querySelector('#modalFooter [data-action="save-channel-account"][data-channel="telegram"]');
+  if (saveButton && saveButton.getAttribute('aria-busy') !== 'true') saveButton.innerHTML = `${icon('save')}${existing?text('更新 Bot Token','Update Bot Token'):text('保存并继续配对','Save and continue pairing')}`;
+  applyIcons();
+}
+
+function syncTelegramPairingAccounts(selected='') {
+  if (!telegramAccountModalActive()) return;
+  const select = document.getElementById('telegramPairingAccount');
+  if (!select) return;
+  const accounts = [...new Set((state.modalContext.accounts||[]).map(value=>String(value||'').trim()).filter(Boolean))];
+  const active = accounts.includes(selected) ? selected : accounts[0] || selected || 'default';
+  select.innerHTML = (accounts.length?accounts:[active]).map(id=>`<option value="${escapeAttr(id)}" ${id===active?'selected':''}>${escapeHTML(id)}</option>`).join('');
+  select.disabled = accounts.length === 0;
+  const refreshButton = document.getElementById('telegramPairingRefresh');
+  if (refreshButton) refreshButton.disabled = accounts.length === 0;
+}
+
+function startTelegramNewAccount() {
+  if (!telegramAccountModalActive()) return;
+  stopTelegramPairingPoll();
+  const account = nextTelegramAccountID(state.modalContext.accounts||[]);
+  state.modalContext.suggestedAccount = account;
+  renderTelegramAccountControl('new', account);
+  const tokenInput = document.getElementById('channelToken');
+  if (tokenInput) { tokenInput.value = ''; tokenInput.placeholder = '123456:ABC...'; tokenInput.focus(); }
+  const pairingAccount = document.getElementById('telegramPairingAccount');
+  if (pairingAccount) pairingAccount.disabled = true;
+  const refreshButton = document.getElementById('telegramPairingRefresh');
+  if (refreshButton) refreshButton.disabled = true;
+  const panel = document.getElementById('telegramPairingPanel');
+  if (panel) panel.innerHTML = `<div class="channel-inline-status">${icon('info')}<span>${text('请先保存新账号的 Bot Token，连接成功后再完成私聊配对。','Save the new account Bot Token first, then complete direct-message pairing after it connects.')}</span></div>`;
+  applyIcons();
+}
+
+function cancelTelegramNewAccount() {
+  if (!telegramAccountModalActive()) return;
+  const account = state.modalContext.accounts?.[0] || 'default';
+  renderTelegramAccountControl('existing', account);
+  syncTelegramPairingAccounts(account);
+  startTelegramPairingPoll(account);
+}
+
+function registerTelegramAccount(account) {
+  if (!telegramAccountModalActive()) return;
+  const accounts = [...new Set([...(state.modalContext.accounts||[]), account].map(value=>String(value||'').trim()).filter(Boolean))];
+  state.modalContext.accounts = accounts;
+  state.modalContext.suggestedAccount = nextTelegramAccountID(accounts);
+  renderTelegramAccountControl('existing', account);
+  syncTelegramPairingAccounts(account);
+}
+
 async function saveChannelAccount(channel) {
   if (blockChannelOperation(channel)) return;
+  const telegram = channel === 'telegram';
+  if (telegram && isChannelActionLoading(channel, 'save')) return;
+  const token = formText('channelToken');
+  if (telegram && !token) {
+    const managingExisting = state.modalContext?.telegramAccountMode === 'existing';
+    toast(managingExisting?text('无需重复保存','No update needed'):text('请输入 Bot Token','Enter the Bot Token'),managingExisting?text('当前账号已保存。直接在下方完成私聊配对；只有更换 Token 时才需要点击更新。','This account is already saved. Complete direct-message pairing below; update only when replacing the token.'):text('保存 Telegram 配置前需要填写 BotFather 提供的 Token。','Enter the token provided by BotFather before saving Telegram configuration.'),'warning');
+    document.getElementById('channelToken')?.focus();
+    return;
+  }
+  if (telegram) {
+    setChannelActionLoading(channel, 'save', text('正在保存并检查通道连接','Saving and checking the channel connection'));
+    setChannelSaveButtonLoading(channel, true);
+  }
   try {
     const body = { account: formText('channelAccount') || 'default' };
     if (channel === 'a2a') {
@@ -4154,17 +4274,237 @@ async function saveChannelAccount(channel) {
       if (!handle || !email) { toast(text('配置不完整','Incomplete configuration'), text('Reef 需要 Handle 和 Email。','Reef requires a handle and email.'), 'warning'); return; }
       body.config = { enabled: true, relayUrl: formText('channelRelayUrl') || 'https://reefwire.ai', handle, email, requestPolicy: formText('channelRequestPolicy') || 'code-only', guard: { provider: formText('channelGuardProvider') || 'openai', pinnedModel: formText('channelGuardModel') || 'gpt-5.6-terra', apiKeyEnv: formText('channelGuardEnv') || 'REEF_GUARD_OPENAI_KEY', policyVersion: formText('channelGuardPolicy') || 'reef-v1', timeoutMs: Number(formText('channelGuardTimeout') || 30000) } };
     } else {
-      body.token = formText('channelToken');
+      body.token = token;
       if (channel !== 'telegram') body.secret = formText('channelSecret');
     }
     const data = await apiFetch(`/api/v1/openclaw/channels/${encodeURIComponent(channel)}`, {method:'POST', body:JSON.stringify({
       ...body,
     })});
-    toast(text('通道配置已保存','Channel configuration saved'), channelLocalizedMessage(data.message, 'OpenClaw 通道配置已更新。', 'OpenClaw channel configuration was updated.'), 'success');
+    if (telegram) {
+      const tokenInput = document.getElementById('channelToken');
+      if (tokenInput) tokenInput.value = '';
+      registerTelegramAccount(body.account);
+      renderTelegramConnectionState('connecting', text('配置已保存，正在等待 Telegram long polling 连接。','Configuration saved. Waiting for the Telegram long-polling connection.'));
+    }
     await loadOpenClawChannels(true);
-    await refreshChannelStatus(channel);
+    if (telegram) {
+      let status = {};
+      try { status = await refreshChannelStatus(channel); } catch (_) {}
+      if (data.ready || status.connected || status.running) {
+        renderTelegramConnectionState('connected', text('Telegram Bot 已连接。','The Telegram bot is connected.'));
+      } else {
+        renderTelegramConnectionState('pending', text('配置已保存，Telegram 正在后台连接。无需重复保存 Token；连接异常时可点击“重新连接”。','Configuration saved. Telegram is connecting in the background. Do not save the token again; use “Reconnect” if it reports an error.'));
+        startTelegramPairingPoll(body.account);
+        toast(text('Telegram 配置已保存','Telegram configuration saved'),text('正在后台连接。连接成功后，请向 Bot 发送 /start，本弹窗会自动检查配对请求。','Connecting in the background. Once connected, send /start to the bot; this dialog will check for the pairing request automatically.'),'success');
+        return;
+      }
+    } else {
+      await refreshChannelStatus(channel);
+    }
+    if (telegram) startTelegramPairingPoll(body.account);
+    toast(text('通道配置已保存','Channel configuration saved'), telegram ? text('Telegram Bot 已连接。请向 Bot 发送私聊消息，本弹窗会自动检查配对请求。','The Telegram bot is connected. Send it a direct message; this dialog will detect the pairing request automatically.') : channelLocalizedMessage(data.message, 'OpenClaw 通道配置已更新。', 'OpenClaw channel configuration was updated.'), 'success');
   } catch(error) {
+    if (telegram) renderTelegramConnectionState('error', channelLocalizedMessage(error.message));
     toast(text('通道配置失败','Channel configuration failed'), channelLocalizedMessage(error.message), 'warning');
+  } finally {
+    if (telegram) {
+      clearChannelActionLoading(channel, 'save');
+      setChannelSaveButtonLoading(channel, false);
+    }
+  }
+}
+
+function telegramAccountModalActive() {
+  return state.modalContext?.kind === 'channel-account'
+    && state.modalContext.channel === 'telegram'
+    && !document.getElementById('modalBackdrop')?.hidden;
+}
+
+function setChannelSaveButtonLoading(channel, pending) {
+  const button = document.querySelector(`#modalFooter [data-action="save-channel-account"][data-channel="${channel}"]`);
+  if (!button) return;
+  button.disabled = pending;
+  button.setAttribute('aria-busy', pending ? 'true' : 'false');
+  button.innerHTML = pending
+    ? `${icon('loader-circle')}${text('保存并连接中','Saving and connecting')}`
+    : `${icon('save')}${state.modalContext?.telegramAccountMode==='existing'?text('更新 Bot Token','Update Bot Token'):text('保存并继续配对','Save and continue pairing')}`;
+  applyIcons();
+}
+
+function renderTelegramConnectionState(status, message) {
+  if (!telegramAccountModalActive()) return;
+  const panel = document.getElementById('telegramConnectionPanel');
+  const label = document.getElementById('telegramConnectionLabel');
+  if (!panel || !label) return;
+  const connected = status === 'connected';
+  const failed = status === 'error';
+  label.textContent = connected ? text('已连接','Connected') : failed ? text('连接异常','Connection error') : text('连接中','Connecting');
+  panel.className = `channel-inline-status ${connected?'success':failed?'error':'pending'}`;
+  panel.innerHTML = `${icon(connected?'check-circle-2':failed?'triangle-alert':'loader-circle')}<span>${escapeHTML(channelLocalizedMessage(message))}</span>`;
+  const reconnect = document.getElementById('telegramReconnect');
+  if (reconnect) {
+    reconnect.disabled = failed === false || isChannelActionLoading('telegram', 'reconnect');
+    reconnect.setAttribute('aria-busy', isChannelActionLoading('telegram', 'reconnect') ? 'true' : 'false');
+    reconnect.innerHTML = isChannelActionLoading('telegram', 'reconnect')
+      ? `${icon('loader-circle')}${text('连接中','Connecting')}`
+      : `${icon('refresh-cw')}${text('重新连接','Reconnect')}`;
+  }
+  applyIcons();
+}
+
+async function reconnectTelegram() {
+  if (!telegramAccountModalActive() || isChannelActionLoading('telegram', 'reconnect')) return;
+  const account = formText('telegramPairingAccount') || formText('channelAccount') || 'default';
+  setChannelActionLoading('telegram', 'reconnect', text('正在重新连接 Telegram', 'Reconnecting Telegram'));
+  renderTelegramConnectionState('connecting', text('正在重新连接 Telegram Bot，请稍候。', 'Reconnecting the Telegram bot. Please wait.'));
+  try {
+    const data = await apiFetch('/api/v1/openclaw/channels/telegram/reconnect', {method:'POST', body:JSON.stringify({account})});
+    const status = await refreshChannelStatus('telegram').catch(()=>({}));
+    if (data.ready || status.connected || status.running) {
+      renderTelegramConnectionState('connected', text('Telegram Bot 已连接。请向 Bot 发送 /start。', 'Telegram bot connected. Send /start to the bot.'));
+      startTelegramPairingPoll(account);
+      toast(text('Telegram 已重新连接','Telegram reconnected'), text('现在可以在 Telegram 中向 Bot 发送 /start 完成私聊配对。','Send /start to the bot in Telegram to complete direct-message pairing.'), 'success');
+    } else {
+      renderTelegramConnectionState('pending', channelLocalizedMessage(status.lastError || data.message, '配置已保存，但 Telegram 尚未确认连接。请检查网络或代理后稍后重试。', 'The configuration is saved, but Telegram has not confirmed the connection. Check the network or proxy and retry later.'));
+      startTelegramPairingPoll(account);
+    }
+  } catch (error) {
+    renderTelegramConnectionState('error', channelLocalizedMessage(error.message));
+    toast(text('Telegram 重连失败','Telegram reconnect failed'), channelLocalizedMessage(error.message), 'warning');
+  } finally {
+    clearChannelActionLoading('telegram', 'reconnect');
+    const reconnect = document.getElementById('telegramReconnect');
+    if (reconnect) {
+      reconnect.disabled = false;
+      reconnect.setAttribute('aria-busy', 'false');
+      reconnect.innerHTML = `${icon('refresh-cw')}${text('重新连接','Reconnect')}`;
+      applyIcons();
+    }
+  }
+}
+
+function renderTelegramPairingRequests(requests=[], options={}) {
+  const panel = document.getElementById('telegramPairingPanel');
+  if (!panel || !telegramAccountModalActive()) return;
+  const approved = Array.isArray(options.approved) ? options.approved : [];
+  const requestOptions = requests.map(request=>`<option value="${escapeAttr(request.code||'')}">${escapeHTML(request.id||text('未知用户','Unknown user'))}</option>`).join('');
+  const summary = requests.length
+    ? `${icon('info')}<span>${text(`发现 ${requests.length} 个待批准请求，可直接选择或输入配对码。`,`Found ${requests.length} pending request(s). Select or enter a pairing code.`)}</span>`
+    : approved.length
+      ? `${icon('check-circle-2')}<span>${text(`已有 ${approved.length} 个用户完成私聊配对。新用户私聊后会继续显示待批准请求。`,`There are ${approved.length} approved direct-message user(s). New requests will appear after another user messages the bot.`)}</span>`
+    : options.watching
+      ? `${icon('loader-circle')}<span>${text('正在自动等待私聊配对请求。请向 Bot 发送一条私聊消息，无需关闭弹窗。','Waiting automatically for a direct-message pairing request. Send the bot a direct message and keep this dialog open.')}</span>`
+    : `${icon('send')}<span>${text('Telegram Bot 已连接。请打开 Bot 发送 /start（或任意私聊消息），几秒后点击“立即检查”获取 8 位配对码。','Telegram bot is connected. Open the bot and send /start (or any direct message), then click “Check now” after a few seconds to receive the 8-character pairing code.')}</span>`;
+  const approvedList = approved.length ? `<div class="telegram-approved-list"><span>${text('已批准用户','Approved users')}</span>${approved.map(sender=>`<span class="badge neutral">${escapeHTML(sender)}</span>`).join('')}</div>` : '';
+  panel.innerHTML = `<div class="channel-inline-status ${approved.length&&!requests.length?'success':''}">${summary}</div>${approvedList}<div class="telegram-pairing-control"><input class="input" id="telegramPairingCode" list="telegramPairingCodes" maxlength="8" autocomplete="off" value="${escapeAttr(requests[0]?.code||'')}" placeholder="${text('8 位配对码','8-character pairing code')}" aria-label="${text('待批准配对码','Pending pairing code')}"><datalist id="telegramPairingCodes">${requestOptions}</datalist><button type="button" class="button primary" data-action="approve-telegram-pairing">${icon('shield-check')}${text('批准配对','Approve pairing')}</button></div>`;
+  applyIcons();
+}
+
+function renderTelegramPairingUnavailable(message) {
+  const panel = document.getElementById('telegramPairingPanel');
+  if (!panel || !telegramAccountModalActive()) return;
+  const reconnect = document.getElementById('telegramReconnect');
+  panel.innerHTML = `<div class="channel-inline-status error">${icon('triangle-alert')}<span>${escapeHTML(channelLocalizedMessage(message, 'Telegram Bot 当前未连接，无法接收 /start。请检查网络、代理或 Gateway 状态，然后点击“重新连接”。', 'The Telegram bot is not connected and cannot receive /start. Check the network, proxy, or Gateway, then click “Reconnect”.'))}</span></div>`;
+  if (reconnect) reconnect.disabled = false;
+  applyIcons();
+}
+
+async function refreshTelegramPairing(options={}) {
+  const silent = Boolean(options.silent);
+  if (!telegramAccountModalActive() || state.telegramPairingPollInFlight || (!silent && isChannelActionLoading('telegram', 'pairing-list'))) return null;
+  if (state.modalContext.telegramAccountMode === 'new' && !state.modalContext.accounts?.includes(formText('channelAccount'))) {
+    if (!silent) toast(text('请先保存账号','Save the account first'),text('新 Telegram 账号保存并连接后才能检查私聊配对请求。','Save and connect the new Telegram account before checking direct-message pairing requests.'),'warning');
+    return null;
+  }
+  const account = String(options.account || formText('telegramPairingAccount') || formText('channelAccount') || 'default').trim();
+  if (!silent) setChannelActionLoading('telegram', 'pairing-list', text('正在读取 Telegram 配对请求','Loading Telegram pairing requests'));
+  state.telegramPairingPollInFlight = true;
+  const panel = document.getElementById('telegramPairingPanel');
+  if (!silent && panel) { panel.innerHTML = `<div class="channel-inline-status pending">${icon('loader-circle')}<span>${text('正在读取待批准请求...','Loading pending requests...')}</span></div>`; applyIcons(); }
+  try {
+    const data = await apiFetch(`/api/v1/openclaw/channels/telegram/pairing?account=${encodeURIComponent(account)}`);
+    const requests = Array.isArray(data.requests) ? data.requests : [];
+    if (options.generation && options.generation !== state.telegramPairingPollGeneration) return null;
+    const status = data.status || {};
+    if (data.status && !status.connected && !status.running) {
+      renderTelegramPairingUnavailable(status.lastError || status.message);
+      return null;
+    }
+    renderTelegramPairingRequests(requests, {approved: Array.isArray(data.approved)?data.approved:[], watching: Boolean(state.telegramPairingPollDeadline && Date.now() < state.telegramPairingPollDeadline)});
+    return requests;
+  } catch (error) {
+    if (!silent && panel && telegramAccountModalActive()) panel.innerHTML = `<div class="channel-inline-status error">${icon('triangle-alert')}<span>${escapeHTML(channelLocalizedMessage(error.message))}</span></div>`;
+    applyIcons();
+    return null;
+  } finally {
+    state.telegramPairingPollInFlight = false;
+    if (!silent) clearChannelActionLoading('telegram', 'pairing-list');
+  }
+}
+
+function stopTelegramPairingPoll() {
+  if (state.telegramPairingPollTimer) clearTimeout(state.telegramPairingPollTimer);
+  state.telegramPairingPollTimer = null;
+  state.telegramPairingPollDeadline = 0;
+  state.telegramPairingPollAccount = '';
+  state.telegramPairingPollGeneration += 1;
+}
+
+function startTelegramPairingPoll(account) {
+  if (!telegramAccountModalActive()) return;
+  stopTelegramPairingPoll();
+  account = String(account||'default').trim() || 'default';
+  state.telegramPairingPollAccount = account;
+  state.telegramPairingPollDeadline = Date.now() + 3 * 60 * 1000;
+  const generation = state.telegramPairingPollGeneration;
+  const poll = async () => {
+    if (!telegramAccountModalActive() || generation !== state.telegramPairingPollGeneration || state.telegramPairingPollAccount !== account) return;
+    if (Date.now() >= state.telegramPairingPollDeadline) {
+      stopTelegramPairingPoll();
+      renderTelegramPairingRequests([]);
+      return;
+    }
+    const requests = await refreshTelegramPairing({silent:true, account, generation});
+    if (generation !== state.telegramPairingPollGeneration || state.telegramPairingPollAccount !== account) return;
+    if (Array.isArray(requests) && requests.length) {
+      stopTelegramPairingPoll();
+      renderTelegramPairingRequests(requests);
+      return;
+    }
+    const delay = requests === null ? 15000 : 8000;
+    state.telegramPairingPollTimer = setTimeout(poll, delay);
+  };
+  renderTelegramPairingRequests([], {watching:true});
+  void poll();
+}
+
+function renderTelegramPairingSuccess(account) {
+  const panel = document.getElementById('telegramPairingPanel');
+  if (!panel || !telegramAccountModalActive()) return;
+  panel.innerHTML = `<div class="channel-inline-status success">${icon('check-circle-2')}<span>${text(`账号 ${account} 的私聊配对已成功，现在可以通过 Telegram 使用 OpenClaw。`,`Direct-message pairing for ${account} succeeded. OpenClaw can now be used through Telegram.`)}</span></div>`;
+  applyIcons();
+}
+
+async function approveTelegramPairing() {
+  if (!telegramAccountModalActive() || isChannelActionLoading('telegram', 'pairing-approve')) return;
+  const account = formText('telegramPairingAccount') || formText('channelAccount') || 'default';
+  const code = formText('telegramPairingCode').toUpperCase();
+  if (!/^[A-HJ-NP-Z2-9]{8}$/.test(code)) {
+    toast(text('配对码无效','Invalid pairing code'),text('请选择 OpenClaw 返回的 8 位配对码。','Select the 8-character pairing code returned by OpenClaw.'),'warning');
+    return;
+  }
+  setChannelActionLoading('telegram', 'pairing-approve', text('正在批准 Telegram 私聊配对','Approving Telegram direct-message pairing'));
+  const button = document.querySelector('[data-action="approve-telegram-pairing"]');
+  if (button) { button.disabled = true; button.innerHTML = `${icon('loader-circle')}${text('批准中','Approving')}`; applyIcons(); }
+  try {
+    await apiFetch('/api/v1/openclaw/channels/telegram/pairing/approve', {method:'POST', body:JSON.stringify({account, code})});
+    stopTelegramPairingPoll();
+    renderTelegramPairingSuccess(account);
+    toast(text('Telegram 配对已批准','Telegram pairing approved'),text('该用户现在可以通过机器人接收回复。','The user can now receive replies from the bot.'),'success');
+  } catch (error) {
+    toast(text('Telegram 配对失败','Telegram pairing failed'),channelLocalizedMessage(error.message),'warning');
+  } finally {
+    clearChannelActionLoading('telegram', 'pairing-approve');
   }
 }
 
@@ -4652,8 +4992,10 @@ function cancelPendingWhatsAppQR(session) {
 
 function closeModal() {
   const closedQRChannel = state.modalContext?.kind === 'channel-qr' ? state.modalContext.channel : '';
+  const closedTelegramAccount = state.modalContext?.kind === 'channel-account' && state.modalContext.channel === 'telegram';
   const pendingWhatsAppQR = closedQRChannel === 'whatsapp' ? { ...(state.channelQR || {}) } : null;
   stopChannelQRPoll();
+  if (closedTelegramAccount) stopTelegramPairingPoll();
   state.modalContext = null;
   state.channelQR = null;
   state.channelQRStartedAt = 0;
@@ -7436,6 +7778,15 @@ document.addEventListener('change', e => {
   if(e.target.id==='modelFamilySelect'){updateModelFamilySelection();return;}
   if(e.target.id==='modelVersionSelect'){updateModelSelection();return;}
   if(e.target.id==='customerCountryForm'){refreshCustomerCityOptions(e.target.value);return;}
+  if(e.target.id==='channelAccount' && telegramAccountModalActive() && state.modalContext.telegramAccountMode==='existing'){
+    syncTelegramPairingAccounts(e.target.value);
+    startTelegramPairingPoll(e.target.value);
+    return;
+  }
+  if(e.target.id==='telegramPairingAccount' && telegramAccountModalActive()){
+    startTelegramPairingPoll(e.target.value);
+    return;
+  }
   const mediaCategoryFilter=e.target.closest('[data-news-media-category-filter]');
   if(mediaCategoryFilter){
     const selected=[...document.querySelectorAll('[data-news-media-category-filter]:checked')].map(item=>item.dataset.newsMediaCategoryFilter);
@@ -7569,6 +7920,11 @@ document.addEventListener('click', e => {
 	    'rebind-whatsapp-account':()=>void rebindWhatsAppAccount(),
 	    'start-whatsapp-new-binding':()=>void saveChannelBinding('whatsapp'),
 	    'save-channel-account':()=>void saveChannelAccount(el.dataset.channel),
+	    'start-telegram-new-account':()=>startTelegramNewAccount(),
+	    'cancel-telegram-new-account':()=>cancelTelegramNewAccount(),
+	    'refresh-telegram-pairing':()=>void refreshTelegramPairing(),
+	    'reconnect-telegram':()=>void reconnectTelegram(),
+	    'approve-telegram-pairing':()=>void approveTelegramPairing(),
 	    'login-channel':()=>void loginChannel(el.dataset.channel),
 	    'install-channel':()=>installChannel(el.dataset.channel),
     'confirm-channel-install':()=>{const info=(state.openClawChannels||[]).find(item=>item.id===el.dataset.channel); void executeChannelInstall(el.dataset.channel,info?.installSpec||'',el);},

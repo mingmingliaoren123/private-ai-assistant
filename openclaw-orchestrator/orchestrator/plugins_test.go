@@ -195,6 +195,13 @@ func TestAddTelegramAccountUsesNativeBotTokenFieldsAndBindings(t *testing.T) {
 	if _, found := telegram["token"]; found {
 		t.Fatal("generic token field was written instead of Telegram botToken")
 	}
+	network := telegram["network"].(map[string]any)
+	if got := network["autoSelectFamily"]; got != false {
+		t.Fatalf("Telegram autoSelectFamily = %#v, want false", got)
+	}
+	if got := network["dnsResultOrder"]; got != "ipv4first" {
+		t.Fatalf("Telegram dnsResultOrder = %#v, want ipv4first", got)
+	}
 	work := telegram["accounts"].(map[string]any)["work"].(map[string]any)
 	if got := work["botToken"]; got != "work-token" {
 		t.Fatalf("named Telegram botToken = %#v, want native account botToken", got)
@@ -213,6 +220,34 @@ func TestAddTelegramAccountUsesNativeBotTokenFieldsAndBindings(t *testing.T) {
 	}
 	if !found["default"] || !found["work"] {
 		t.Fatalf("Telegram account bindings = %#v, want default and work", found)
+	}
+}
+
+func TestReconnectTelegramUsesPersistedAccountWithoutToken(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "openclaw.json")
+	if err := os.WriteFile(configPath, []byte(`{"channels":{"telegram":{"enabled":true,"botToken":"saved-token"}},"bindings":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := New(Config{ConfigPath: configPath, StateDir: dir})
+	result, err := service.ReconnectTelegram(t.Context(), "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result["ready"] != true || result["account"] != "default" {
+		t.Fatalf("unexpected reconnect result: %#v", result)
+	}
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config map[string]any
+	if err := json.Unmarshal(raw, &config); err != nil {
+		t.Fatal(err)
+	}
+	network := config["channels"].(map[string]any)["telegram"].(map[string]any)["network"].(map[string]any)
+	if network["autoSelectFamily"] != false || network["dnsResultOrder"] != "ipv4first" {
+		t.Fatalf("reconnect did not persist Telegram network compatibility: %#v", network)
 	}
 }
 

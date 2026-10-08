@@ -154,6 +154,8 @@ STA100_BRANDING_FILE="${STA100_BRANDING_FILE:-$ROOT/assets/branding.json}"
 export PATH="$ROOT/bin:$PATH"
 PID_FILE="$RUN_DIR/sta100-web.pid"
 GATEWAY_PID_FILE="$RUN_DIR/openclaw-gateway.pid"
+GATEWAY_SUPERVISOR_SCRIPT="$RUN_DIR/openclaw-gateway-supervisor.sh"
+GATEWAY_SUPERVISOR_STOP_FILE="$RUN_DIR/openclaw-gateway-supervisor.stop"
 BIN="$ROOT/bin/sta100-web"
 SERVICE_NAME="sta100-web.service"
 GATEWAY_SERVICE_NAME="sta100-openclaw-gateway.service"
@@ -270,6 +272,7 @@ recover_interrupted_state() {
 }
 
 openclaw_gateway_running() {
+  openclaw_gateway_supervisor_running && return 0
   openclaw_gateway_started && return 0
   openclaw_gateway_service_running && return 0
   [[ -f "$GATEWAY_PID_FILE" ]] || return 1
@@ -278,6 +281,15 @@ openclaw_gateway_running() {
   [[ -n "$pid" ]] || return 1
   kill -0 "$pid" 2>/dev/null || return 1
   [[ -r "/proc/$pid/cmdline" ]] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -Eq "openclaw-gateway|openclaw.mjs gateway|$ROOT/openclaw/bin/openclaw"
+}
+
+openclaw_gateway_supervisor_running() {
+  [[ -f "$GATEWAY_PID_FILE" ]] || return 1
+  local pid
+  pid="$(cat "$GATEWAY_PID_FILE" 2>/dev/null || true)"
+  [[ -n "$pid" ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  [[ -r "/proc/$pid/cmdline" ]] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -Fq "$GATEWAY_SUPERVISOR_SCRIPT"
 }
 
 openclaw_gateway_status_text() {
@@ -405,8 +417,24 @@ start_openclaw_gateway() {
     return 1
   fi
   bootstrap_openclaw_state
+  rm -f "$GATEWAY_SUPERVISOR_STOP_FILE"
+  cat > "$GATEWAY_SUPERVISOR_SCRIPT" <<'SUPERVISOR_EOF'
+#!/usr/bin/env bash
+set -u
+
+trap 'exit 0' TERM INT HUP
+while [[ ! -e "$GATEWAY_SUPERVISOR_STOP_FILE" ]]; do
+  "$OPENCLAW_BIN" gateway --port "$OPENCLAW_GATEWAY_PORT"
+  status=$?
+  [[ -e "$GATEWAY_SUPERVISOR_STOP_FILE" ]] && exit 0
+  printf '%s OpenClaw gateway exited with status %s; retrying in 5s\n' "$(date -Iseconds)" "$status" >>"$LOG_DIR/openclaw-gateway.log"
+  sleep 5
+  done
+SUPERVISOR_EOF
+  chmod 700 "$GATEWAY_SUPERVISOR_SCRIPT"
+  export GATEWAY_SUPERVISOR_STOP_FILE OPENCLAW_BIN OPENCLAW_GATEWAY_PORT LOG_DIR
   printf '%s start request at %s\n' "openclaw-gateway" "$(date -Iseconds)" >>"$LOG_DIR/openclaw-gateway.log"
-  nohup setsid "$OPENCLAW_BIN" gateway --port "$OPENCLAW_GATEWAY_PORT" >>"$LOG_DIR/openclaw-gateway.log" 2>&1 </dev/null &
+  nohup setsid "$GATEWAY_SUPERVISOR_SCRIPT" >>"$LOG_DIR/openclaw-gateway.log" 2>&1 </dev/null &
   echo $! > "$GATEWAY_PID_FILE"
   sleep 0.8
   if ! kill -0 "$(cat "$GATEWAY_PID_FILE")" 2>/dev/null; then
@@ -530,6 +558,7 @@ stop_openclaw_gateway() {
 }
 
 stop_direct_openclaw_gateway() {
+  touch "$GATEWAY_SUPERVISOR_STOP_FILE"
   if [[ -f "$GATEWAY_PID_FILE" ]]; then
     local pid
     pid="$(cat "$GATEWAY_PID_FILE" 2>/dev/null || true)"
@@ -560,6 +589,7 @@ stop_direct_openclaw_gateway() {
       done
     fi
   done
+  rm -f "$GATEWAY_SUPERVISOR_SCRIPT" "$GATEWAY_SUPERVISOR_STOP_FILE"
 }
 
 restart_openclaw_gateway() {

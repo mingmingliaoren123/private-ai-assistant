@@ -14,6 +14,7 @@ import (
 func newReadinessTestService(systemctl string, ready bool) *Service {
 	service := New(Config{})
 	service.systemctlProbe = func(context.Context) ([]byte, error) { return []byte(systemctl), nil }
+	service.startupProbe = func(context.Context) bool { return ready }
 	service.readyProbe = func(context.Context) bool { return ready }
 	service.gatewayRPCProbe = func(context.Context) bool { return ready }
 	return service
@@ -38,14 +39,24 @@ func TestGatewayReadinessReportsStartingAndFailed(t *testing.T) {
 	}
 }
 
-func TestGatewayReadinessRequiresReadyzAndRPCAndFallsBackWithoutUnit(t *testing.T) {
+func TestGatewayReadinessRequiresStartupAndRPCAndFallsBackWithoutUnit(t *testing.T) {
 	active := newReadinessTestService("LoadState=loaded\nActiveState=active\nSubState=running\n", false).GatewayReadiness(t.Context(), true)
 	if active.Ready || active.State != "starting" {
-		t.Fatalf("active service without ready/RPC must still be starting: %+v", active)
+		t.Fatalf("active service without startup/RPC must still be starting: %+v", active)
 	}
 	fallback := newReadinessTestService("LoadState=not-found\nActiveState=inactive\n", true).GatewayReadiness(t.Context(), true)
 	if !fallback.Ready || fallback.State != "ready" {
 		t.Fatalf("portable ready/RPC fallback was not used: %+v", fallback)
+	}
+}
+
+func TestGatewayReadinessIgnoresAggregateChannelFailureAfterStartup(t *testing.T) {
+	service := newReadinessTestService("LoadState=not-found\n", false)
+	service.startupProbe = func(context.Context) bool { return true }
+	service.gatewayRPCProbe = func(context.Context) bool { return true }
+	state := service.GatewayReadiness(t.Context(), true)
+	if !state.Ready || state.State != "ready" {
+		t.Fatalf("channel-degraded gateway readiness = %+v, want ready", state)
 	}
 }
 

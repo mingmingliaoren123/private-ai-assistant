@@ -4,7 +4,7 @@
 项目启动文件为桌面的openclaw.sh脚本，内容需要进行修改，启动后能直接弹出浏览器进行自动登录访问地址
 
 
-应用的名称修改为A100-Private AI Assistant
+应用的名称修改为A100 Private AI Assistant
 
 存在如下问题：
 1.应用的logo使用/home/User/gsx/gitdir/private-ai-assistant/logo.jpeg
@@ -474,35 +474,6 @@ default
 但是页面刷新又是正常的
 
 
-1.问题在目录下执行 ./scripts/sta100.sh status 看不到web状态
-/opt/a100-private-ai-assistant$ ./scripts/sta100.sh status
-User@ubuntu2004:/opt/a100-private-ai-assistant$ ./scripts/sta100.sh start
-sta100-web already running
-starting OpenClaw gateway...
-./scripts/sta100.sh: line 196: /opt/a100-private-ai-assistant/logs/openclaw-gateway.log: Permission denied
-warning: OpenClaw doctor --fix failed; gateway may require manual migration.
-./scripts/sta100.sh: line 223: /opt/a100-private-ai-assistant/logs/openclaw-gateway.log: Permission denied
-./scripts/sta100.sh: line 224: /opt/a100-private-ai-assistant/logs/openclaw-gateway.log: Permission denied
-warning: OpenClaw gateway failed to start. Recent log:
-warning: OpenClaw gateway could not be started.
-
-systemctl restart sta100-openclaw-gateway.service
-
-2026-09-18T17:54:53+08:00 desktop launch requested
-[openclaw] Could not start the CLI.
-[openclaw] Reason: OpenClaw startup migration lease was lost before startup migrations completed; retry so migrations can run under a fresh lease.
-[openclaw] Debug: set OPENCLAW_DEBUG=1 to include the stack trace.
-[openclaw] Try: openclaw --profile sta100 doctor
-[openclaw] Help: openclaw --profile sta100 --help
-warning: OpenClaw preinstalled channel registry refresh failed; it will be retried on the next start.
-/opt/a100-private-ai-assistant/scripts/sta100.sh: line 196: /opt/a100-private-ai-assistant/logs/openclaw-gateway.log: Permission denied
-warning: OpenClaw doctor --fix failed; gateway may require manual migration.
-2026-09-18T17:54:56+08:00 desktop launch requested
-/opt/a100-private-ai-assistant/scripts/sta100.sh: line 196: /opt/a100-private-ai-assistant/logs/openclaw-gateway.log: Permission denied
-warning: OpenClaw doctor --fix failed; gateway may require manual migration.
-/opt/a100-private-ai-assistant/scripts/sta100.sh: line 196: /opt/a100-private-ai-assistant/logs/openclaw-gateway.log: Permission denied
-warning: OpenClaw doctor --fix failed; gateway may require manual migration.
-
 现在部署在arm上面有个问题，有时候配置模型或者通道绑定时候，
 配置或者绑定成功了，但是openclaw的gateway没有起来，这又不是必现，
 分析问题和方案
@@ -521,7 +492,8 @@ warning: OpenClaw doctor --fix failed; gateway may require manual migration.
 
 
 现在需要将openclaw的版本回退到2026.06.08号版本，应用的界面和逻辑不变，
-需要按照openclaw的2026.06.08号版本功能来进行适配，请分析给出适配方案
+需要按照openclaw的2026.06.08号版本功能来进行适配，请分析给出适配方案,openclaw的现有
+版本可以直接删除掉，不用备份，直接下载2026.06.08号的openclaw代码
 
 
 先根据本机的claws mail来进行验证，本机应该和arm的机制一样，先从本机查询问题和做修改测试
@@ -537,3 +509,441 @@ s401.chinaemail.cn:465
 
 授权码：  
 7b0931d6dZLfYnlE
+
+1.现在openclaw 06.08版本后，通过openclaw可以输入邮箱的授权码和密码了，此时邮箱这块的
+管理功能是不是可以不要了，这块需要openclaw和claw mail邮箱进行重新打通
+2.这块邮箱的skills需要修改，并且sta100邮箱的提示都需要修改为A100 Private AI Assistant 邮箱
+3.配置了多个模型后，在openclaw聊天框中切换模型报错：Error: LLM request failed.
+
+
+本机X86全新部署，不需要之前的配置啊，每次部署的时候默认就是全新部署
+
+分析和修改如上问题，尽量不要有改动引发，保质保量
+1.未配置模型时：A100 不再打开 OpenClaw 聊天页，并提示 当前OpenClaw尚未配置模型，请先配置模型后再进入。
+2.minimax提供商的时候为什么只能选择minimax M3呢？
+3.模型配置时，直接点击保存的时候，不需要测试直接保存啊，测试按钮也就只测试不直接保存，验证并保存按钮需要
+测试，测试通过则自然的保存并且消失该弹窗
+4.在openclaw中切换模型后，A100应用模型模块显示：OpenClaw 同步失败，然后又是一直显示在：正在同步到 OpenClaw
+5.删除模型或者切换模型时，openclaw的应用界面时不时会闪退到：Could not connect
+6.模型通道中开启和关闭通道按钮有时候会报错：OpenClaw 调用失败，请检查 Gateway、模型配置或账户额度
+这块整体还是正常比报错多，会不会在arm资源比较差的环境中出现问题更多，先分析给出解决方案
+7.现在openclaw 06.08版本后，通过openclaw的聊天窗口是可以直接输入邮箱的授权码和密码了，此时A100中应用的管理邮箱这块的
+管理功能是不是可以不要了，这块需要openclaw和claw mail邮箱进行重新打通
+
+
+
+1.这个问题还存在啊：在openclaw中切换模型后，A100应用模型模块显示：OpenClaw 同步失败
+2.通道微信绑定的时候容易出现报错，但是实际连接成功的问题，提示需要清晰
+3.现在是openclaw 06.08版本，通过openclaw的聊天窗口是可以直接输入邮箱的授权码和密码了，此时A100中应用的管理邮箱这块的
+管理功能是不是可以不要了，这块需要openclaw和claw mail邮箱进行重新打通。
+OpenClaw 6.8 原生 Himalaya 的 TLS 兼容性存在问题 也需要解决啊
+
+
+1.让openclaw不自动升级，如果有新版本openclaw也不自动提示，也禁止openclaw升级
+2.通过openclaw的聊天窗口配置邮箱时不通过A100的claws mail邮箱也应该支持
+，需要兼容这种这场景
+
+
+1.当前配置模型和通道这块的流程是否有考虑，部署的arm主机资源较差的场景下
+，使用上是否有影响呢？先分析给出结论和有问题地方的方案
+
+
+
+1.飞书通道绑定报错：授权成功，但写入 OpenClaw 配置或启动通道账号失败: OpenClaw Gateway response failed: websocket: close 1012: service restart
+实际是绑定成功的
+2.微信通道绑定报错：微信授权和配置已保存，但账号在等待时限内未连接就绪，请检查 Gateway 和通道日志后重试
+实际是绑定成功的
+3.让openclaw不自动升级，如果有新版本openclaw也不自动提示，也禁止openclaw升级
+4.通过openclaw的聊天窗口配置邮箱时不通过A100的claws mail邮箱也应该支持
+，需要兼容这种这场景
+当前配置模型和通道这块的流程是否有考虑，部署的arm主机资源较差的场景下
+，使用上是否有影响呢？先分析给出结论和有问题地方的方案
+需要保质保量，不要有改动引发
+
+OpenClaw 6.8的包括依赖的整个包差不多300MB，本机的x86的包部署目录为什么有这么大呢？并且光一个
+/home/soft/gitdir/private-ai-assistant/release/sta100-dev-amd64/openclaw/node_modules/
+一个目录就有3GB,并且arm的也有/home/soft/gitdir/private-ai-assistant/release/sta100-release-arm64/openclaw/node_modules/
+2.3G，先好好分析原因和给出具体方案
+
+当前项目中openclaw的包和发布包已经被污染，太大了，将openclaw删除掉，重新下载openclaw2026.06.08号的默认发布包和基本依赖，额外只需要
+装minimax和deepseek的插件，飞书 / Lark，微信，企业微信，Telegram，WhatsApp，其它插件按需要进行下载，
+不需要搞到包里面，penClaw 6.8的包括依赖的整个包差不多300MB。X86和arm的都需要先删除再重新下载，不要影响
+现有功能和逻辑
+
+本机测试发现问题和修改
+1.通道下面增加提示：若需要更多的通道绑定，请进入openclaw界面进行通道下载和绑定
+2.通道中 WhatsApp 不要显示卸载，也是开启和关闭功能
+3.通道中飞书绑定成功了，页面还是报错：授权成功，但写入 OpenClaw 配置或启动通道账号失败: 启动通道账号 feishu/default 失败: OpenClaw Gateway WebSocket connection failed: dial tcp 127.0.0.1:18789: connect: connection refused
+4.微信通道绑定后一直没有反应
+5.添加模型时，默认按钮选择验证并保存
+
+/home/soft/gitdir/private-ai-assistant/release/sta100-dev-amd64 目录内各个文件夹的作用
+
+本机测试发现问题，为什么问题一直无法收敛呢？
+1.微信通道扫码绑定显示错误：二维码生成失败：OpenClaw 调用失败，请检查 Gateway、模型配置或账户额度
+重试一下二维码就正常了
+2.OpenClaw sync failed
+3.通道中 飞书 / Lark 不要显示卸载，也是开启和关闭功能，这都是之前已有的功能
+
+分析本项目中
+现在是openclaw 06.08版本，通过openclaw的聊天窗口是可以直接输入邮箱的授权码和密码了，此时A100中应用的管理邮箱这块的
+管理功能是不是可以不要了，这块需要openclaw和claw mail邮箱进行重新打通。
+这个先分析给出合理方案
+
+
+添加模型时英文版本又出现中文：真实模型调用验证通过；尚未保存模型配置
+并且为什么会出现这个提示呢？明明已经配置保存成功，还提示尚未保存模型配置
+
+1.通道中 Telegram 默认状态也是开启
+
+claws mail 这块的需求是：
+1.A100中保留 Claws Mail 的启动、停止、安装、运行状态管理。
+2.废弃 A100 页面中重复的“输入授权码并保存”功能。
+3.让 OpenClaw 成为邮箱账号和凭据的主要管理方。
+4.A100 只负责账号关联、状态检查和故障诊断。
+5.Claws Mail 作为桌面客户端使用对应的邮箱功能
+6.openclaw能够识别到 Claws Mail 客户端连接的邮箱用户信息，并且openclaw通过
+沟通发现Claws Mail如果缺少什么信息，可以让用户在聊天窗口提供比如授权码或者密码，
+或者异常直接提示出来，openclaw按照原生的 邮箱功能还是使用Claws Mail 的 accountrc
+根据需求进行最优选择，只能使用一套，不能并存
+结合上面的步骤，整理梳理流程
+之前需要这步是因为高版本的openclaw无法输入授权码或者密码，所以补了这个口子，现在openclaw
+回退到了低版本，所以不需要这个：A100 会读取 Claws Mail 的 accountrc，再让用户在 A100 页面输入授权码，保存到独立的 AES-256-GCM vault
+
+
+1.当前应用就是第一个版本，不需要兼顾历史版本迁移问题
+2.Claws Mail 作为桌面客户端使用，openclaw能够识别到 Claws Mail 客户端连接的邮箱用户信息，并且openclaw通过
+沟通发现Claws Mail如果缺少什么信息，可以让用户在聊天窗口提供，用户可以选择Claws Mail 客户端已有的
+邮箱信息，也可以使用openclaw原生的邮箱功能，这块需要多一步提示给用户确认
+
+根据以上重新理解并整理方案我确定
+
+你理解还是有一点问题：
+1.Claws Mail 作为桌面客户端使用
+2.A100只管理 Claws Mail 应用
+3.openclaw里面的操作邮箱全部是通过openclaw原生功能来操作的，只是openclaw实现可以读取到claws mail已经配置的邮箱用户信息，
+openclaw缺少的再让用户在聊天窗口补充，可以减少用户少输入一份邮箱信息，如果用户选择新邮箱账号那按照openclaw
+的原生询问方式来
+根据以上重新理解并整理方案我确定
+
+
+按上面方案修改邮箱这块，不要改动到其它功能和模块，并且 Claws Mail 邮箱修改A100 Claws Mail
+邮箱
+
+1.部署到arm上面 添加第一个模型成功，继续添加第二个模型报错：
+Failed：真实模型调用超时，请检查网络、提供商服务或模型响应状态 · 10,015 ms
+并且英文版本展示的还是这个中文报错，重试又成功了，如果是因为其它操作后整个服务
+还没完全启动起来会影响现有操作，比如gateway在重启
+应该提示出来，稍等继续重试就行，避免直接报错，其它全局操作应该有一样，先分析问题和给出方案，
+我的想法是比gateway在重启过程中，直接不让操作openclaw相关的功能，并且提示出来重启中，重启完成
+弹窗自动退出
+2.微信通道绑定的时候，出现如下信息时候进度条只跑一半，分析是否是问题：
+WeChat QR code
+Verifying the channel account connection
+Account: default
+Expires at 09/22/2026, 03:40 PM
+WeChat scan confirmed. Waiting for the OpenClaw Gateway, then starting the account connection · Auto-checking
+
+
+1.需要确认A100中关于配置模型或者通道时需要重启的时候，调用的是什么命令呢？
+我看到systemctl restart sta100-opneclaw-gateway.service很快启动完成（2秒左右），
+但是实际 openclaw 的 gateway还是没有启动完成（openclaw的启动完成后台测试有35秒左右）
+2.分析部署的包还有700多MB，这些目录和功能是什么，先分析
+3.A100应用中模型和通道中哪些操作必须需要重启才能生效呢？
+先不修改，只分析问题
+
+1.微信通道绑定的时候，出现的进度条需要展示在中间啊，现在有个场景是在二维码的下方靠左边，其它场景正常
+，这块先分析下，避免乱改出问题
+
+
+下面这些操作，补一下，当前代码是如何实现的，是否可以优化，给优化方案，必须结合arm资源比较差并且补影响功能以及openclaw2026.06.08
+的版本来分析和给方案
+操作	是否设计为必须完整重启
+MiniMax / DeepSeek 添加、删除、改 API Key、切默认模型	否，走 OpenClaw config.patch 热加载
+MiniMax / DeepSeek 热加载超时或未生效	是，A100 会后台回退为 Gateway 重启
+首次使用外部提供商插件，如 Mistral、Moonshot、Volcengine 等	是，安装/启用插件后必须重启
+飞书、微信、企业微信、WhatsApp 启用/停用	原则上否，走 config.patch 热加载
+通道首次安装	原则上不主动完整重启，调用插件刷新；OpenClaw 可能自行触发内部重载
+飞书/微信/企业微信/WhatsApp 账号绑定	不固定。配置补丁可能触发 OpenClaw 内部重启，出现 WebSocket 1012 属于这一窗口
+绑定后 channels.start 提示插件未加载	是，A100 才会执行完整 Gateway 重启并等待 RPC
+System 页面“重启 OpenClaw”	是，明确执行完整 Gateway 重启
+
+
+1.为什么通道开启的时候界面会显示 openclaw is starting，通道关闭的时候不会显示就会快些呢
+2.微信通道绑定的时候，出现的进度条需要展示在中间啊，现在出现下面提示场景的时候进度条是在二维码的下方靠左边
+WeChat scan confirmed. The Gateway is recovering; the account connection will continue automatically once it is ready. · Auto-checking
+
+
+现在由于claws mail的邮箱太难使用了，现在希望将这个第三方claws mail客户端移除掉，
+通过Application里面里面的 Claws mail 应用修改为一个 Mail Agent邮箱名称，点击进入后
+弹出一个智能体窗口（该窗口页面属于A100的这个应用窗口，但是聊天窗口的功能需要和openclaws的agent聊天窗口功能一样），
+底层调用的是openclaw的一个邮箱agent，这个邮箱agent方便使用和操作，这样是否可行，并且给出方案，
+
+其它功能不要修改
+如果需要修改可以给我确定
+
+
+有几个点需要修改和补充，根据上面的方案和下面补充的需要重新整理方案
+1.现在这个邮箱的agent主要是方便客户使用，比如由于安全起见密码或授权码可以单独
+搞弹窗让用户输入，其它信息通过和用户的沟通中按openclaw本身的邮箱信息提示沟通来，
+目的就是让用户少操作能够实现功能
+2.Mial Agent 聊天输入框消息下方有三个关于邮箱的 快捷命令 点击可以马上发送到聊天框
+3.Mial Agent要有RAG功能，RAG数据源主要是已发送的邮箱和收到的邮箱数据，这块这块数据
+需要自动总结汇总，避免占用磁盘越来越大，这里最好搞一个机制能够处理汇总已发送的邮箱和收到的邮箱数据，
+这种RAG自动处理数据不影响界面使用，只需要有状态知道RAG在处理并且能看到处理的总结
+
+
+1.首次未配置模型时，邮箱中按钮 打开Mail agent无法点击也没有对应提示
+2.邮箱中新增账户的服务商只要这几种吗？需求是支持国内外主流的邮箱包括自定义的邮箱
+3.Mail agent智能体中，如下截图的页面功能不需要吧?
+4.Mail agent智能体中发送消息失败
+5.Mail agent智能体中也不需要Agent知识库和当前智能体显示和功能啊，就是和
+openclaw原生的聊天一样，只是多了定制的小需求
+将以上问题重新分析并且给出方案我确定
+
+
+1.Mail agent 打开后弹窗的下方加个提示：当前应用内容由 AI 生成，请仔细甄别。
+2.升级模块中 当前版本展示的 Build和对应的时间不展示到页面
+3.Mail Agent中的Mail RAG功能和界面先屏蔽掉，等后期想好怎么做再继续实现
+4.页面的全部字体展示全局放大10%，（不包括logo旁的应用名称，包括异常返回和所有提示信息），
+但是不影响功能
+5.Mail Agent中聊天窗口默认打开大一点啊，现在太小了
+6.Mail Agent中 展示的中英文都要进行适配啊，现在很多英文版本还是中文
+7.Mail Agent中发送消息调用失败：OpenClaw request failed. Check the Gateway, model configuration, or account quota.
+
+1.首次未配置模型时，邮箱中按钮 打开Mail agent搞个提示啊，不需要单独搞弹窗
+2.应用中 mail的New mail account中provider需要有中英文版本
+3.应用中 mail的邮箱账号需要有编辑功能，并且编辑或者删除账户时需要提示用户是否有任务进行，确定无影响后可以编辑或者删除
+4.新增邮箱账号时，那里也支持用户输入密码或者授权码啊，非可选状态，并且支持测试，测试成功自动保存，测试失败也可以保存
+
+
+
+1.Mail agent智能体中弹窗的右边都是空的，消息输入框的上方上传文件和文件的按钮怎么又没看见
+2.Mail agent智能体中下方加个提示：当前应用内容由 AI 生成，请仔细甄别。 这个需要系统模块这块
+的提示和渲染的一样啊
+3.即使有了Mail agent智能体，通过A100应用的 进入openclaw的界面默认是main聊天框
+4.Mail agent智能体中 受控邮箱执行 这个不禁止啊，主要是有openclaw通用的功能，只是这是一个
+openclaw 邮箱定制的功能，不然openclaw的正常使用，这样出现问题openclaw有权限自己
+排查和修复
+5.应用的中英文版本决定了打开openclaw界面的中文的版本一致，语言选择需要A100调用openclaw
+的界面接口来适配，这样是不是最快最好
+6.应用中 mail的邮箱账号刚刚配置测试了一下，163邮箱发送成功，但是查询163邮箱账户已发送的信息
+就失败了
+7.新增邮箱账号时，那里也支持用户输入密码或者授权码啊，可选状态，现在的输入框提示有点误导
+
+
+
+1.进入openclaw 打开的地址后默认浏览器地址还是进入的邮箱agent里，这个问题需要解决啊，
+这里入口需要始终进入openclaw的界面的main聊天框，openclaw语言无法控制的话这个可以先不改
+2.Mail agent智能体中 下面的三个提示词需要调整一下，现在顶在左边边框，聊天输入框上方的上传图片和文件的按钮稍微
+也往右边来点
+修改完以上问题全新部署到本机，之前的配置信息都可以清空
+
+
+1.测试并保存 测试按钮报错：连接测试失败: 测试连接前请输入密码或授权码
+展示在弹窗下方，需要下拉到最下方才能看到，不然直接感受看不到
+2.新增邮箱账号那里的弹窗种密码和授权码需要增加点击可看原文的功能
+3.附件上传失败，报错：附件上传失败
+Assistant 接口不存在
+4.Mail agent智能体中聊天输入框无法复制图片发送
+5.新增邮箱账号那里 imap和smtp的邮箱账号密码或者授权码这里是不是需要单独配置啊，
+密码和授权码可以修改为一个弹框，其它邮箱类型会不会也有这个问题
+先修改如上问题，不部署
+
+1.前面也说了解除mail_reader agent 的工具限制，现在聊天窗口看到还是有限制
+2.Mail Agent 聊天窗口中输入了完整的邮箱信息，没有实现收发件功能啊，并且问了很多。
+前面的需求已经明确了该agent邮箱主要就是方便用户操作和使用啊，填写了邮箱账户信息，就需要
+去实现配置，缺少信息引导客户用最方便的方式去完成，并且聊天窗口中输入的邮箱账号信息也能
+同步到A100邮箱账户中。邮箱打通这块现在是怎么实现的，结合我上面的需求你重新给个方案
+
+
+
+按照上面方案，并且不要有改动引发，实现完并且修复如下问题，并且完成如下问题的
+修改，修改完进行测试，测试完部署到本机，并且最终使用邮箱进行验证，我提供两个邮箱账号你测试验证，
+不要我来测试就是有问题，保质保量实现
+1.新增邮箱账号那里 点击测试并保存报错：连接测试失败
+账号尚未保存；可修正信息后重试，或选择“不测试，仍保存”。
+为什么没有保存不让测试呢，点击的就是测试并保存啊
+邮箱账户：
+1.企业邮箱账号
+avwainfo@avwa.com.cn
+配置来源
+Claws Mail
+IMAP
+p401.chinaemail.cn:143
+SMTP
+s401.chinaemail.cn:465
+授权码
+6621d2b5so398E0w
+2.163邮箱配置测试
+15872372996@163.com
+AMeL932Tm74sFNsE
+
+收件邮箱都是15872372996@163.com 账号
+r如果是新部署的话，minimax模型提供apikey：
+sk-cp-wnRFk35f7vsK5SY6bcwYcRUrMRKgdjjsNdTzeQSFQXqWN_O8O40ue2oewAXzxx_pa29ToCs8IcZH4mQLn9SMxjr1vIuxDfkDk5t-1yWC5QFFzRibIQDZgr8
+
+
+1.Mail agent智能体中弹窗第一次打开右边打开是空的，输入消息发送后，右边空的没有了，这里应该还有一个小问题，打开也不需要那个空的
+
+
+1.应用中 Mail agent的mail account中 字段排版优化一下，感觉字段的输入框太长了，
+没有结合实际的内容长度来，搞的多大一个弹框，这些字段还需要下拉才能看全，希望调整后
+视觉上更清晰，模块也清晰，
+既然都是一个弹框内，邮箱安全凭据这个一栏展示也不需要了啊，一个弹框能展示所有内容，一定不要影响到功能和其它模块，
+请先设计一个弹框页面我这边确定，确定没有问题，你再修改
+
+
+1.添加模型的时候，第一个添加成功了，第二个添加时候报错：Model save failed
+OpenClaw request failed. Check the Gateway, model configuration, or account quota.
+重试的时候又是成功的，分析问题
+
+添加企业邮箱可以直接弹出框来填，添加qq邮箱为什么不行呢
+
+
+
+待优化实现：
+1.openclaw的启动和重启弹窗，感觉可以优化：比如优化后改到有相互影响的操作才会弹出来，不相互影响的
+是不是不需要弹出来呢？避免用户查看其他功能时不受影响也无法操作，这样是不是更好，先给答案和方案，一定不要有改动引发，并且梳理清楚
+
+
+这个问题还是存在啊，刚刚本机测试的
+添加模型的时候，第一个添加成功了，第二个添加时候报错
+
+现在第一次就报失败如下，只是实际已经添加成功了
+1.在arm资源较差的场景下，页面弹窗中显示，OK
+：Real model call passed 但是右下角添加模型报错如下，实际也没有添加成功
+Model save failed
+OpenClaw request failed. Check the Gateway, model configuration, or account quota.
+不要一个问题出现几次啊，说了主要是arm环境上面资源较差，体验要好，速度尽量要快
+2.部署完成后桌面的图标四个角能修成圆弧形吗？
+
+
+1.系统中openclaw模块的显示 stopped · RPC 正常 字段这块不需要展示吧，不要影响修改到其它
+2.应用中 Mail agent的聊天框中，发送添加163邮箱能弹出mail account框，但是先发送了163邮箱信息，后面也确定了
+添加，也没办法弹出mail account框，这块能优化下更智能吗？原有邮箱这块功能不要修改，
+只是补充优化邮箱的这块，先给方案我确定再修改
+
+
+1.应用中 Mail Agent 中文应该是叫 邮箱智能体
+
+存在问题
+1.我先通过页面关闭通道中 飞书绑定开关，然后扫码绑定微信通道成功后，
+飞书绑定的开关又变回开启状态，又不是必现问题。
+同时存在修改这个通道的启用关闭状态，将其它通道的状态一起修改还原，也不是必现，并且x86本机不会出现，
+在资源较差的arm上面出现的非必现问题
+先排查问题，给出方案我确认
+
+1.应用包中有没有带himalaya工具呢？这是openclaw邮箱常用的终端吧
+2.openclaw的dashborad界面都可以正常发送消息了，怎么A100应用这里
+界面还是显示 Openclaw is starting导致无法操作呢？刷新了界面还是这样
+，差不多5分钟好久才正常，现在启动和重启是
+
+1.现在给openclaw配置已经修改了，并且禁止了opencalw自动升级和版本升级等提示，
+但是通过openclaw的命令去修改这些并且执行升级也会触发升级，现在需要彻底
+让部署包内的openclaw不升级，又不影响其它功能，有什么便捷的方案吗
+
+1.应用中 Mail agent的聊天框中显示提示需要修改：
+1.1 OpenClaw / mail_reader 修改为Email Agent
+1.2 已连接 OpenClaw mail_reader 修改为 邮箱智能体，后面的补充描述不需要
+1.3 聊天输入框中 的提示语修改为：向邮箱智能体发送消息，开始使用相关功能
+1.4 邮箱智能体对应的英文翻译显示为 Email Agent （这块相关的都要一并修改）
+切记不要影响功能
+
+
+现在存在问题：
+1.微信二维码未扫码进行关闭的时候，看到openclaw也在重启，并且关闭的时候也有弹窗
+提示，这块应该是不是不需要重启和提示了呢
+2.现在微信扫码测试时间1分钟，飞书扫码1分钟50秒
+分析以上问题和原因，方案待我们这边确认同步后再确定是否需要修改
+
+上面的问题先不改，先分析如下问题：
+1.WhatsApp的通道绑定时报错：QR generation failed:WhatsApp 二维码生成失败：WhatsApp login failed: Non-Error rejection
+
+
+现在有定制需求，这里打包就需要进行定制，默认打包是当前打包方式：
+1.安富华 方式 当前默认方式
+2.华富   方式 当前应用的区别，只是logo和邮箱地址不一样，logo使用的路径为项目下的
+info/huafu/华富电子logo.png，邮箱使用wangxl@dg-huafu.cn，界面的网站不需要显示，
+其它功能和页面一样
+后续可能还会有其他公司的定制需求，尽量做的通用，最好是把各个公司的定制信息汇总到一起并且区别说明，方便
+资料汇总和打包使用，根据打包参数不同，调用不同的打包脚本进行实现，一定不要有改动引发
+
+分析解决下面两个问题，一定不要有改动引发
+1.应用中的邮箱智能体中 mail account框选择密码的时候，后面不要出现授权码那一个栏目
+同样，选择授权码，就没有密码这个输入框
+2.当前邮箱智能体中，收件箱查看具体内容时报错如下，分析问题并且解决问题
+而是当前 a100_mail 网关层的 IMAP 适配器只暴露了 header，没有实现 BODY 解析或 RFC 2047 解码。
+
+
+部署到本机的163邮箱无法查询到邮件信息，请排查原因，之前是正常的，163授权码为：HFktNC24iZXNg22R
+
+
+1.通道中下面的这个提示是不是可以不要了：每个通道集中显示配置、安装/卸载、启用/停用、扫码绑定和实时状态。
+2.Telegram通道那里的输入框Telegram Bot Token 增加一个可视化
+
+
+
+
+现在本机测试WhatsApp的通道报错如下：
+WhatsApp login failed: decode WhatsApp QR bridge response: invalid character 'W' looking for beginning of value
+
+
+现在有疑惑，测试半天都是如下状况，
+本机启动 v2rayN，并开启 TUN 模式，WhatsApp的通道扫码后，手机app上面显示再次扫描二维码以继续关联
+应用中，一直显示如下，请继续排查清楚问题啊，已经测试了几次，半天都无法打通：
+WhatsApp 扫码二维码
+请在 WhatsApp 的“已关联设备”中扫描
+WhatsApp 二维码已刷新，请扫描最新二维码。 · 自动检查中
+
+1.WhatsApp绑定成功后，再打开二维码报错：QR generation failed:WhatsApp 二维码生成失败：WhatsApp is already linked (+8619168782996). Say “relink” if you want a fresh QR.
+
+
+WhatsApp通道这块有几个问题需要确认：
+1.绑定成功了账号，但是A100界面还是显示：Bundled · Enabled · Bound accounts 0
+2.支持多账号绑定，如果已经绑定了账号，默认打开新账户绑定，新账户绑定可能也支持原账户重新绑定
+3.whatsapp这块正常和异常提示的中英文需要对应上
+一定不要有改动引发，需要保质保量
+
+
+WhatsApp通道这块现在有疑惑：
+本机启动 v2rayN，并开启 TUN 模式：
+1.存在扫码成功
+2.也存在扫码失败，显示登录后无法关联设备
+3.也存在 WhatsApp的通道扫码后，手机app上面显示再次扫描二维码以继续关联
+应用中，一直显示如下，请继续排查清楚问题啊，已经测试了几次，半天都无法打通：
+WhatsApp 扫码二维码
+请在 WhatsApp 的“已关联设备”中扫描
+WhatsApp 二维码已刷新，请扫描最新二维码。 · 自动检查中
+
+
+WhatsApp通道这块现在第一次扫码绑定的时候，然后回提示你要将设备关联到你的WhatsApp
+账户吗？点击继续后，再次扫码就半天没有反应，后面扫码就特别快，不知道什么原因。请仔细
+分析，不然很不好用
+
+WhatsApp的通道扫码后，手机app上面显示再次扫描二维码以继续关联，界面状态如下，然后扫码一直没有反应
+WhatsApp QR code
+Scan from WhatsApp Linked Devices
+Account: default
+Expires at 09/29/2026, 04:51 PM
+The WhatsApp QR was refreshed. Scan the newest code in WhatsApp > Linked Devices. · Auto-checking
+
+
+现在绑定很快，只是绑定成功后，弹窗界面还是显示：
+手机已确认关联，这个一直在转圈圈
+正在保存凭据并建立连接，请勿再次扫码
+
+
+1.模型模块那里的右上角刷新按钮和刷新状态重复了，删除刷新状态
+2.模型模块那里编辑按钮直接删除掉，不影响其它功能
+3.添加模型弹框出来的时候，显示的文字精简一下，并且字体一致现在有大有小，
+能合并的合并一起，不影响其它功能：
+验证会把提供商、Token 和接入区域写入 OpenClaw；测试会发起真实模型调用，只有测试通过的模型才能成为默认模型。
+测试只发起真实模型调用，不保存配置；保存按钮只保存，验证并保存会在测试通过后保存并关闭。
+4.邮箱类型里面有个应用专用密码是干什么的
+5.系统模块里面的 服务健康 这个界面不需要展示
+6.A100应用中界面的OpenClaw版本不需要展示出来
+7.系统模块中，联系我们的网站字体修改成和邮箱一样
+8.升级模块中，升级保护 这一栏直接去掉
+9.增加一个设置模块，然后设置模块下面有openclaw的重启（现在是在系统的openclaw中），增加应用还原，按钮有风险提示，提示确定后还原到初始化openclaw的功能，
+增加一个openclaw记忆插件的功能

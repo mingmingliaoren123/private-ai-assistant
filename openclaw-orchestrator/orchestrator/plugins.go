@@ -1271,6 +1271,7 @@ func (s *Service) addTelegramAccount(ctx context.Context, request ChannelAccount
 		channels := ensureObject(root, "channels")
 		telegram := ensureObject(channels, "telegram")
 		telegram["enabled"] = true
+		configureTelegramNetwork(telegram)
 		if account == "default" {
 			telegram["botToken"] = token
 			if name := strings.TrimSpace(request.Name); name != "" {
@@ -1305,6 +1306,54 @@ func (s *Service) addTelegramAccount(ctx context.Context, request ChannelAccount
 	}
 	result["ready"] = true
 	return result, nil
+}
+
+// ReconnectTelegram reactivates an already persisted Telegram account without
+// requiring the user to paste the Bot Token again. It is deliberately scoped
+// to the Telegram channel and a validated account id; no arbitrary command or
+// shell input is accepted from the web UI.
+func (s *Service) ReconnectTelegram(ctx context.Context, account string) (map[string]any, error) {
+	account, err := normalizeTelegramPairingAccount(account)
+	if err != nil {
+		return nil, err
+	}
+	configured := s.configuredChannelAccounts("telegram")
+	found := false
+	for _, candidate := range configured {
+		if candidate == account {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, fmt.Errorf("Telegram account %s is not configured", account)
+	}
+	if _, err := s.applyChannelConfigMutation(ctx, "A100 Private AI Assistant Telegram network compatibility", func(root map[string]any) error {
+		configureTelegramNetwork(ensureObject(ensureObject(root, "channels"), "telegram"))
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	result := map[string]any{"channel": "telegram", "account": account, "updated": false}
+	if err := s.activateChannelAccounts(ctx, "telegram", []string{account}); err != nil {
+		if isChannelAccountReadinessPending(err) {
+			result["connecting"] = true
+			result["message"] = channelAccountConnectingMessage
+			return result, nil
+		}
+		return nil, err
+	}
+	result["ready"] = true
+	result["message"] = "Telegram 通道已重新连接"
+	return result, nil
+}
+
+// configureTelegramNetwork keeps an existing proxy untouched while avoiding
+// Node's broken-family selection on hosts with an unusable IPv6 route.
+func configureTelegramNetwork(telegram map[string]any) {
+	network := ensureObject(telegram, "network")
+	network["autoSelectFamily"] = false
+	network["dnsResultOrder"] = "ipv4first"
 }
 
 func (s *Service) DeleteChannelAccount(ctx context.Context, channel, account string) (map[string]any, error) {
