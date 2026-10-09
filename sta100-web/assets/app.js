@@ -3277,6 +3277,11 @@ function providerDisplayName(provider='') {
     deepseek: 'DeepSeek', meta: 'Meta', minimax: 'MiniMax', mistral: 'Mistral', moonshot: 'Moonshot',
     novita: 'Novita', nvidia: 'NVIDIA', 'ollama-cloud': 'Ollama Cloud', together: 'Together AI',
     volcengine: 'Volcengine', 'volcengine-plan': 'Volcengine Plan', xiaomi: 'Xiaomi',
+    cerebras: 'Cerebras', chutes: 'Chutes', deepinfra: 'DeepInfra', fireworks: 'Fireworks AI',
+    gmi: 'GMI Cloud', groq: 'Groq', kilocode: 'Kilo Gateway',
+    qianfan: text('百度千帆', 'Baidu Qianfan'), 'qwen-oauth': 'Qwen OAuth',
+    stepfun: text('阶跃星辰', 'StepFun'), 'stepfun-plan': 'StepFun Plan',
+    'tencent-tokenhub': 'Tencent TokenHub', venice: 'Venice AI', zai: text('智谱 Z.AI', 'Z.AI'),
   };
   return names[key] || key || 'OpenClaw';
 }
@@ -3816,7 +3821,9 @@ function renderModelConfigurationForm() {
     return `<option value="${escapeAttr(provider)}" ${provider===selectedProvider?'selected':''}>${escapeHTML(providerDisplayName(provider))}${suffix}</option>`;
   }).join('');
   const modelOptions = providerModels.map(model => `<option value="${escapeAttr(model.key)}" ${model.key===modelValue?'selected':''}>${escapeHTML(model.name || model.key)} · ${escapeHTML(model.key)}</option>`).join('');
-  const credentialHint = providerStatus.apiKeyConfigured && providerHasConfiguredModel(selectedProvider)
+  const credentialHint = selectedProvider === 'qwen-oauth'
+    ? text('使用 portal.qwen.ai 的 Portal Token，不是百炼 API Key。已有凭据可留空复用。', 'Use the Portal Token from portal.qwen.ai, not a DashScope API key. Leave blank to reuse a saved credential.')
+    : providerStatus.apiKeyConfigured && providerHasConfiguredModel(selectedProvider)
     ? text('该 provider 已有 OpenClaw 凭据。留空则继续使用已保存 Token；输入新值会覆盖当前 provider 的默认凭据。', 'This provider already has an OpenClaw credential. Leave blank to reuse it; enter a new value to replace the provider default credential.')
     : text('请输入该 provider 的 API Key 或 Token。保存和测试均不会回显明文。', 'Enter the provider API key or token. Saved credentials are never returned in plaintext.');
   return `<div class="form-grid model-modal-form">

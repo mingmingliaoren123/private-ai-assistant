@@ -294,6 +294,7 @@ func probeModelProvider(ctx context.Context, modelID, apiKey, endpointMode strin
 
 func modelProbeTarget(provider, modelName, apiKey, endpointMode string, providerBaseURLs map[string]string) (modelProbeRequest, error) {
 	request := modelProbeRequest{provider: provider, model: modelName, apiKey: apiKey, kind: "openai"}
+	request.model = orchestrator.ModelRequestID(provider + "/" + modelName)
 	if baseURL := strings.TrimSpace(providerBaseURLs[provider]); baseURL != "" {
 		if provider == "minimax" {
 			request.kind = "minimax-anthropic"
@@ -328,6 +329,9 @@ func modelProbeTarget(provider, modelName, apiKey, endpointMode string, provider
 	case "cohere":
 		request.kind = "cohere"
 		request.baseURLs = []string{"https://api.cohere.com"}
+	case "cerebras", "chutes", "deepinfra", "fireworks", "gmi", "groq", "kilocode", "qianfan", "qwen-oauth", "stepfun", "stepfun-plan", "tencent-tokenhub", "venice", "zai":
+		baseURL, _, _ := orchestrator.ModelProviderEndpoint(provider)
+		request.baseURLs = []string{strings.TrimRight(baseURL, "/")}
 	default:
 		return request, fmt.Errorf("probe unsupported provider %s: 尚未接入真实探测", provider)
 	}

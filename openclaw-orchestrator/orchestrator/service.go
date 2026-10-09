@@ -169,19 +169,22 @@ type ProviderStatus struct {
 }
 
 type Model struct {
-	Key             string   `json:"key"`
-	Name            string   `json:"name"`
-	Input           string   `json:"input"`
-	ContextWindow   int      `json:"contextWindow"`
-	MaxTokens       int      `json:"maxTokens,omitempty"`
-	Local           bool     `json:"local"`
-	Available       bool     `json:"available"`
-	Source          string   `json:"source,omitempty"`
-	Tags            []string `json:"tags"`
-	Missing         bool     `json:"missing"`
-	LastTestStatus  string   `json:"lastTestStatus,omitempty"`
-	LastTestMessage string   `json:"lastTestMessage,omitempty"`
-	LastTestAt      string   `json:"lastTestAt,omitempty"`
+	// Native transport metadata for added providers; never exposed as state.
+	Reasoning       bool           `json:"-"`
+	Compat          map[string]any `json:"-"`
+	Key             string         `json:"key"`
+	Name            string         `json:"name"`
+	Input           string         `json:"input"`
+	ContextWindow   int            `json:"contextWindow"`
+	MaxTokens       int            `json:"maxTokens,omitempty"`
+	Local           bool           `json:"local"`
+	Available       bool           `json:"available"`
+	Source          string         `json:"source,omitempty"`
+	Tags            []string       `json:"tags"`
+	Missing         bool           `json:"missing"`
+	LastTestStatus  string         `json:"lastTestStatus,omitempty"`
+	LastTestMessage string         `json:"lastTestMessage,omitempty"`
+	LastTestAt      string         `json:"lastTestAt,omitempty"`
 }
 
 type Models struct {
@@ -1218,7 +1221,7 @@ func (s *Service) modelsFromConfig() (Models, bool) {
 			providerBaseURLs[provider] = baseURL
 		}
 		for _, item := range definition.Models {
-			key := provider + "/" + strings.TrimSpace(item.ID)
+			key := configuredCatalogModelKey(provider, strings.TrimSpace(item.ID))
 			if item.ID == "" || known[key] {
 				continue
 			}
@@ -2385,7 +2388,7 @@ func ensureConfiguredProviderModels(config map[string]any, selectedModels []stri
 		for _, item := range existing {
 			entry, _ := item.(map[string]any)
 			id := strings.TrimSpace(stringValue(entry["id"]))
-			modelID := provider + "/" + id
+			modelID := configuredCatalogModelKey(provider, id)
 			managed := stringValue(entry["metadataSource"]) == "models-add" || isLegacyManagedMiniMaxModel(provider, entry)
 			if managed {
 				if selected[modelID] {
@@ -2399,13 +2402,14 @@ func ensureConfiguredProviderModels(config map[string]any, selectedModels []stri
 	}
 
 	for _, modelID := range selectedModels {
-		provider, modelName, ok := strings.Cut(strings.TrimSpace(modelID), "/")
+		provider, _, ok := strings.Cut(strings.TrimSpace(modelID), "/")
 		if !ok {
 			continue
 		}
 		if _, found := fixedCatalogModel(modelID); !found {
 			continue
 		}
+		modelName := ModelRequestID(modelID)
 		providerObject := ensureObject(providers, provider)
 		ensureFixedProviderConfig(providerObject, provider)
 		existing, _ := providerObject["models"].([]any)
@@ -2427,7 +2431,7 @@ func ensureConfiguredProviderModels(config map[string]any, selectedModels []stri
 			providerObject["models"] = existing
 			continue
 		}
-		existing = append(existing, configuredCatalogModel(provider+"/"+modelName))
+		existing = append(existing, configuredCatalogModel(modelID))
 		providerObject["models"] = existing
 	}
 }
@@ -2474,13 +2478,23 @@ func ensureFixedProviderConfig(providerObject map[string]any, provider string) {
 
 func configuredCatalogModel(modelID string) map[string]any {
 	model, _ := fixedCatalogModel(modelID)
-	_, modelName, _ := strings.Cut(modelID, "/")
-	return map[string]any{
+	modelName := ModelRequestID(modelID)
+	entry := map[string]any{
 		"id":             modelName,
 		"name":           model.Name,
 		"metadataSource": "models-add",
 		"maxTokens":      modelMaxTokens(model),
 	}
+	provider, _, _ := strings.Cut(modelID, "/")
+	if fixedProviderConfigs[provider].NativeModelMetadata {
+		entry["input"] = strings.Split(model.Input, "+")
+		entry["contextWindow"] = model.ContextWindow
+		entry["reasoning"] = model.Reasoning
+		if model.Compat != nil {
+			entry["compat"] = model.Compat
+		}
+	}
+	return entry
 }
 
 func modelMaxTokens(model Model) int {
