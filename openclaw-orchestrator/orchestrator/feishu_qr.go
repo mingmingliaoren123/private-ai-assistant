@@ -44,6 +44,7 @@ type feishuQRSession struct {
 	Message    string
 	Polling    bool
 	Finalizing bool
+	runtimeCtx context.Context
 }
 
 // StartFeishuQR begins the same device-code registration flow used by the
@@ -104,6 +105,7 @@ func (s *Service) StartFeishuQR(ctx context.Context, channel, account, domain st
 	}
 	session := &feishuQRSession{
 		ID:         sessionID,
+		runtimeCtx: s.runtimeContext(),
 		Channel:    channel,
 		Account:    account,
 		Domain:     domain,
@@ -172,6 +174,10 @@ func (s *Service) PollFeishuQR(ctx context.Context, channel, sessionID string) (
 	})
 
 	s.qrMu.Lock()
+	if s.qrSessions[sessionID] != session {
+		s.qrMu.Unlock()
+		return nil, errors.New("Feishu binding session was discarded by OpenClaw recovery")
+	}
 	session.Polling = false
 	session.NextPoll = time.Now().Add(time.Duration(interval) * time.Second)
 	if err != nil {
@@ -228,7 +234,15 @@ func (s *Service) PollFeishuQR(ctx context.Context, channel, sessionID string) (
 }
 
 func (s *Service) completeFeishuRegistration(sessionID, account, domain, appID, appSecret, openID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), channelBindingVerificationTimeout)
+	s.qrMu.Lock()
+	session := s.qrSessions[sessionID]
+	if session == nil {
+		s.qrMu.Unlock()
+		return
+	}
+	parent := sessionRuntimeContext(session.runtimeCtx)
+	s.qrMu.Unlock()
+	ctx, cancel := context.WithTimeout(parent, channelBindingVerificationTimeout)
 	defer cancel()
 	progress := func(message string) {
 		s.qrMu.Lock()
@@ -243,7 +257,7 @@ func (s *Service) completeFeishuRegistration(sessionID, account, domain, appID, 
 	})
 
 	s.qrMu.Lock()
-	session := s.qrSessions[sessionID]
+	session = s.qrSessions[sessionID]
 	if session == nil {
 		s.qrMu.Unlock()
 		return
@@ -269,7 +283,15 @@ func (s *Service) completeFeishuRegistration(sessionID, account, domain, appID, 
 }
 
 func (s *Service) continueFeishuAccountReadiness(sessionID, account string) {
-	ctx, cancel := context.WithTimeout(context.Background(), channelBindingFollowupTimeout)
+	s.qrMu.Lock()
+	session := s.qrSessions[sessionID]
+	if session == nil {
+		s.qrMu.Unlock()
+		return
+	}
+	parent := sessionRuntimeContext(session.runtimeCtx)
+	s.qrMu.Unlock()
+	ctx, cancel := context.WithTimeout(parent, channelBindingFollowupTimeout)
 	defer cancel()
 	if err := s.waitForChannelAccountsReady(ctx, "feishu", []string{firstNonEmpty(account, "default")}); err != nil {
 		s.qrMu.Lock()

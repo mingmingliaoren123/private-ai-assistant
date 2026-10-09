@@ -50,6 +50,19 @@ func TestOpenClawOperationPathKeepsMailboxConnectionTestAvailable(t *testing.T) 
 	}
 }
 
+func TestRestoreAndMemoryStatusRemainAvailableWithoutReadyGateway(t *testing.T) {
+	service := &openClawService{}
+	if service.isOpenClawOperationPath("openclaw/restore-initial", "POST") {
+		t.Fatal("recovery must work when Gateway is unavailable")
+	}
+	if service.isOpenClawOperationPath("openclaw/memory-core", "GET") {
+		t.Fatal("memory status must remain readable")
+	}
+	if !service.isOpenClawOperationPath("openclaw/memory-core", "POST") {
+		t.Fatal("memory mutation must stay gated")
+	}
+}
+
 func TestWhatsAppQRFailureMessageExplainsNetworkFailure(t *testing.T) {
 	for _, input := range []string{
 		"WhatsApp login failed: Non-Error rejection",

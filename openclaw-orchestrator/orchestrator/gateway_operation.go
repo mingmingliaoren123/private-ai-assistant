@@ -154,8 +154,29 @@ func (s *Service) RequireGatewayReady(ctx context.Context) error {
 }
 
 func (s *Service) runDeferredOpenClawOperation(ctx context.Context, kind, target string, fn func() error) error {
+	runtimeCtx := s.runtimeContext()
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(runtimeCtx, cancel)
+	defer stop()
+	defer cancel()
 	for {
-		err := s.WithOpenClawOperation(ctx, kind, target, fn)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := s.WithOpenClawOperation(ctx, kind, target, func() error {
+			// AfterFunc cancellation is asynchronous. Check the captured runtime
+			// under the operation lease before any old work can write fresh state.
+			if err := runtimeCtx.Err(); err != nil {
+				return err
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if fn == nil {
+				return nil
+			}
+			return fn()
+		})
 		if err == nil {
 			return nil
 		}
@@ -177,6 +198,11 @@ func (s *Service) runDeferredChannelOperation(ctx context.Context, kind, channel
 	if channel != "openclaw-weixin" {
 		return s.runDeferredOpenClawOperation(ctx, kind, channel, fn)
 	}
+	runtimeCtx := s.runtimeContext()
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(runtimeCtx, cancel)
+	defer stop()
+	defer cancel()
 	// QR completion is itself what makes an optional channel account healthy.
 	// Requiring the aggregate /readyz here creates a circular wait: the new
 	// account is reported as stopped until its binding is written and started,
@@ -184,10 +210,21 @@ func (s *Service) runDeferredChannelOperation(ctx context.Context, kind, channel
 	// plane is the correct gate for this narrow follow-up; normal writes still
 	// use WithOpenClawOperation and the full readiness gate.
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		lease, err := s.acquireOperation(kind, channel)
 		if err == nil {
+			if err := ctx.Err(); err != nil {
+				lease.Release()
+				return err
+			}
 			controlErr := s.requireGatewayControlPlane(ctx)
 			if controlErr == nil {
+				if err := runtimeCtx.Err(); err != nil {
+					lease.Release()
+					return err
+				}
 				if fn == nil {
 					lease.Release()
 					return nil
@@ -318,7 +355,7 @@ func (s *Service) GatewayReadiness(ctx context.Context, force bool) GatewayReadi
 }
 
 func (s *Service) overrideRestarting(readiness GatewayReadiness) GatewayReadiness {
-	if operation := s.currentOperationSnapshot(); operation != nil && operation.Kind == "gateway-restart" {
+	if operation := s.currentOperationSnapshot(); operation != nil && (operation.Kind == "gateway-restart" || operation.Kind == "restore-initial") {
 		readiness.State = "restarting"
 		readiness.Ready = false
 	}

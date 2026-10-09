@@ -36,6 +36,7 @@ type whatsAppQRSession struct {
 	bridge                                  *whatsAppQRBridge
 	finalizing                              bool
 	pairingConfirmed                        bool
+	runtimeCtx                              context.Context
 }
 
 type whatsAppQRBridge struct {
@@ -225,7 +226,7 @@ func (s *Service) handleWhatsAppQRStartReply(id, account string, bridge *whatsAp
 		session := &whatsAppQRSession{
 			ID: id, Account: account, Status: "success",
 			Message:   "WhatsApp is already linked and the existing connection is retained.",
-			ExpiresAt: time.Now().Add(whatsAppQRSessionLifetime),
+			ExpiresAt: time.Now().Add(whatsAppQRSessionLifetime), runtimeCtx: s.runtimeContext(),
 		}
 		s.whatsappMu.Lock()
 		s.whatsappSessions[id] = session
@@ -244,7 +245,7 @@ func (s *Service) handleWhatsAppQRStartReply(id, account string, bridge *whatsAp
 	session := &whatsAppQRSession{
 		ID: id, Account: account, Status: "pending",
 		Message:   "WhatsApp QR is ready. Open WhatsApp > Linked Devices and scan it.",
-		QRDataURL: reply.QRDataURL, ExpiresAt: time.Now().Add(whatsAppQRSessionLifetime), bridge: bridge,
+		QRDataURL: reply.QRDataURL, ExpiresAt: time.Now().Add(whatsAppQRSessionLifetime), bridge: bridge, runtimeCtx: s.runtimeContext(),
 	}
 	if reply.Connected {
 		session.finalizing = true
@@ -393,11 +394,12 @@ func (s *Service) finalizeWhatsAppQR(sessionID string) {
 		return
 	}
 	account := session.Account
+	parent := sessionRuntimeContext(session.runtimeCtx)
 	s.whatsappMu.Unlock()
 
 	result := ""
 	readinessPending := false
-	ctx, cancel := context.WithTimeout(context.Background(), channelBindingVerificationTimeout)
+	ctx, cancel := context.WithTimeout(parent, channelBindingVerificationTimeout)
 	defer cancel()
 	err := s.waitForWhatsAppCredentials(ctx, account)
 	if err == nil {
@@ -587,7 +589,15 @@ func (s *Service) whatsAppCredentialAccountIDs() []string {
 }
 
 func (s *Service) continueWhatsAppAccountReadiness(sessionID, account string) {
-	ctx, cancel := context.WithTimeout(context.Background(), channelBindingFollowupTimeout)
+	s.whatsappMu.Lock()
+	session := s.whatsappSessions[sessionID]
+	if session == nil {
+		s.whatsappMu.Unlock()
+		return
+	}
+	parent := sessionRuntimeContext(session.runtimeCtx)
+	s.whatsappMu.Unlock()
+	ctx, cancel := context.WithTimeout(parent, channelBindingFollowupTimeout)
 	defer cancel()
 	err := s.runDeferredChannelOperation(ctx, "qr-recover", "whatsapp", func() error {
 		if err := s.ensureWhatsAppAccountConfigWithContext(ctx, account); err != nil {

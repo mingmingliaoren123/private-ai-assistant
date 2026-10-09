@@ -98,6 +98,9 @@ func main() {
 	protectedAPI.HandleFunc("/api/v1/openclaw/status", openClaw.statusHandler)
 	protectedAPI.HandleFunc("/api/v1/openclaw/operation-state", openClaw.operationStateHandler)
 	protectedAPI.HandleFunc("/api/v1/openclaw/restart", openClaw.restartHandler)
+	protectedAPI.HandleFunc("/api/v1/openclaw/restore-initial", openClaw.restoreInitialHandler)
+	protectedAPI.HandleFunc("/api/v1/openclaw/memory-plugin", openClaw.memoryPluginHandler)
+	protectedAPI.HandleFunc("/api/v1/openclaw/memory-core", openClaw.memoryCoreHandler)
 	protectedAPI.HandleFunc("/api/v1/openclaw/dashboard", openClaw.dashboardHandler)
 	protectedAPI.HandleFunc("/api/v1/openclaw/providers", openClaw.providersHandler)
 	protectedAPI.HandleFunc("/api/v1/openclaw/models", openClaw.modelsHandler)
@@ -201,6 +204,90 @@ func (s *openClawService) restartHandler(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"restarted": true})
 }
 
+func (s *openClawService) restoreInitialHandler(w http.ResponseWriter, r *http.Request) {
+	if !allowMutation(w, r, http.MethodPost) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	result, err := s.service.RestoreInitialConfig(ctx)
+	if err != nil {
+		if errors.Is(err, orchestrator.ErrChannelOperationBusy) {
+			writeOpenClawError(w, err)
+		} else {
+			writeAPIError(w, http.StatusInternalServerError, "OPENCLAW_RESTORE_FAILED", "OpenClaw 还原失败，请检查管理员授权、磁盘空间及 logs/openclaw-restore.log；不会使用旧配置恢复")
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *openClawService) memoryCoreHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		status, err := s.service.BuiltinMemoryStatus(r.Context())
+		if err != nil {
+			writeOpenClawError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, status)
+		return
+	}
+	if !allowMutation(w, r, http.MethodPost) {
+		return
+	}
+	var request struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := decodeJSONBody(w, r, &request); err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	if err := s.service.SetBuiltinMemoryEnabled(ctx, request.Enabled); err != nil {
+		writeOpenClawError(w, err)
+		return
+	}
+	status, err := s.service.BuiltinMemoryStatus(ctx)
+	if err != nil {
+		writeOpenClawError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *openClawService) memoryPluginHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		status, err := s.service.MemoryStatus(r.Context())
+		if err != nil {
+			writeOpenClawError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"installed": status["memoryPluginInstalled"], "enabled": status["memoryPluginEnabled"], "plugin": status["plugin"]})
+		return
+	}
+	if !allowMutation(w, r, http.MethodPost) {
+		return
+	}
+	var request struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := decodeJSONBody(w, r, &request); err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	if err := s.service.SetMemoryPluginEnabled(ctx, request.Enabled); err != nil {
+		writeOpenClawError(w, err)
+		return
+	}
+	status, err := s.service.MemoryStatus(ctx)
+	if err != nil {
+		writeOpenClawError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"installed": status["memoryPluginInstalled"], "enabled": status["memoryPluginEnabled"], "plugin": status["plugin"]})
+}
+
 func (s *openClawService) operationStateHandler(w http.ResponseWriter, r *http.Request) {
 	if !allowMethod(w, r, http.MethodGet) {
 		return
@@ -232,7 +319,7 @@ func (s *openClawService) isOpenClawOperationPath(path, method string) bool {
 	path = strings.Trim(strings.TrimSpace(path), "/")
 	method = strings.ToUpper(strings.TrimSpace(method))
 	if strings.HasPrefix(path, "openclaw/") {
-		if path == "openclaw/status" || path == "openclaw/operation-state" || path == "openclaw/restart" {
+		if path == "openclaw/status" || path == "openclaw/operation-state" || path == "openclaw/restart" || path == "openclaw/restore-initial" {
 			return false
 		}
 		return method != http.MethodGet || path == "openclaw/dashboard"

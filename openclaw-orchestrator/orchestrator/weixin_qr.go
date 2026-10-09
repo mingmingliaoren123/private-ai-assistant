@@ -22,6 +22,7 @@ type channelLoginSession struct {
 	ExpiresAt                                                       time.Time
 	Finalizing                                                      bool
 	bridge                                                          *weixinQRBridge
+	runtimeCtx                                                      context.Context
 }
 
 const (
@@ -119,7 +120,8 @@ func (s *Service) StartWeixinQR(ctx context.Context, account string) (map[string
 	}
 	sess := &channelLoginSession{
 		ID: id, Channel: "openclaw-weixin", Account: account, Status: "pending",
-		Message: "请使用微信扫描二维码确认登录", QRURL: reply.QRURL,
+		runtimeCtx: s.runtimeContext(),
+		Message:    "请使用微信扫描二维码确认登录", QRURL: reply.QRURL,
 		QRDataURL: renderQRDataURL(reply.QRURL), ExpiresAt: time.Now().Add(weixinQRSessionLifetime), bridge: bridge,
 	}
 	s.loginMu.Lock()
@@ -179,7 +181,15 @@ func (s *Service) runWeixinLogin(id string, bridge *weixinQRBridge) {
 }
 
 func (s *Service) finalizeWeixinLogin(id string, accountIDs []string) {
-	ctx, cancel := context.WithTimeout(context.Background(), channelBindingFollowupTimeout)
+	s.loginMu.Lock()
+	session := s.loginSessions[id]
+	if session == nil {
+		s.loginMu.Unlock()
+		return
+	}
+	parent := sessionRuntimeContext(session.runtimeCtx)
+	s.loginMu.Unlock()
+	ctx, cancel := context.WithTimeout(parent, channelBindingFollowupTimeout)
 	defer cancel()
 	err := s.runDeferredChannelOperation(ctx, "qr-finalize", "openclaw-weixin", func() error {
 		if _, err := s.applyChannelConfigMutation(ctx, "A100 Private AI Assistant WeChat account bindings", func(root map[string]any) error {
@@ -403,7 +413,15 @@ func (s *Service) setLoginConnecting(id, message string) {
 }
 
 func (s *Service) continueWeixinAccountReadiness(id string, accountIDs []string) {
-	ctx, cancel := context.WithTimeout(context.Background(), channelBindingFollowupTimeout)
+	s.loginMu.Lock()
+	session := s.loginSessions[id]
+	if session == nil {
+		s.loginMu.Unlock()
+		return
+	}
+	parent := sessionRuntimeContext(session.runtimeCtx)
+	s.loginMu.Unlock()
+	ctx, cancel := context.WithTimeout(parent, channelBindingFollowupTimeout)
 	defer cancel()
 	// The initial finalizer may have timed out while a targeted stop was still
 	// draining the plugin's long poll. Resume with start/readiness only; do not

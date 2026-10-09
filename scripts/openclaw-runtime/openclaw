@@ -5,6 +5,16 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENTRY="${OPENCLAW_ENTRY:-$ROOT/openclaw.mjs}"
 RELEASE_ROOT="$(cd "$ROOT/.." && pwd)"
 
+# Do not let a concurrent CLI invocation recreate state while recovery drains
+# the old runtime. Only the recovery-owned fresh start may proceed.
+if [[ -f "$RELEASE_ROOT/.run/openclaw-restore.active" ]]; then
+  recovery_owner="$(cat "$RELEASE_ROOT/.run/openclaw-restore.active" 2>/dev/null || true)"
+  if [[ "$recovery_owner" =~ ^[0-9]+$ && -d "/proc/$recovery_owner" && "${A100_RESTORE_OWNER_PID:-}" != "$recovery_owner" ]]; then
+    echo 'OpenClaw recovery is in progress; please wait.' >&2
+    exit 1
+  fi
+fi
+
 if [[ -n "${OPENCLAW_NODE:-}" ]]; then
   NODE="$OPENCLAW_NODE"
 elif [[ -x /usr/bin/node ]]; then

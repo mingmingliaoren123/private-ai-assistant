@@ -41,7 +41,7 @@ mkdir -p "$STAGE/opt/$PKG_NAME" "$STAGE/var/lib/$PKG_NAME" "$STAGE/usr/share/app
 echo "building latest repository code..."
 TARGET_NODE_MODULES="${OPENCLAW_NODE_MODULES_DIR:-$ROOT/.deps/openclaw/linux-$TARGET_GOARCH}"
 [[ -d "$TARGET_NODE_MODULES" ]] || "$ROOT/scripts/prepare-openclaw-deps.sh" "$TARGET_GOARCH"
-STA100_DEPLOY_START=0 STA100_OPEN_BROWSER=0 GOOS=linux GOARCH="$TARGET_GOARCH" \
+STA100_DEPLOY_START=0 STA100_OPEN_BROWSER=0 A100_SKIP_RECOVERY_ARCHIVE=1 GOOS=linux GOARCH="$TARGET_GOARCH" \
   A100_VERSION="$VERSION" \
   OPENCLAW_NODE_MODULES_DIR="$TARGET_NODE_MODULES" \
   RELEASE_DIR="$WORK_DIR/release" \
@@ -91,6 +91,8 @@ cp -al "$RELEASE/preinstalled-channel-plugins" "$STAGE/opt/$PKG_NAME/"
 install -m 0755 "$ROOT/scripts/launch-a100.sh" "$STAGE/opt/$PKG_NAME/scripts/launch-a100.sh"
 cp -a "$RELEASE/apps" "$STAGE/opt/$PKG_NAME/"
 install -m 0755 "$RELEASE/scripts/sta100.sh" "$STAGE/opt/$PKG_NAME/scripts/sta100.sh"
+# Generate recovery from the exact production files after staging exclusions.
+bash "$ROOT/scripts/create-openclaw-recovery.sh" "$STAGE/opt/$PKG_NAME"
 # Branding assets are selected by deploy-local-release.sh from the customer
 # profile. Keep these fallbacks only for older releases that lack them.
 if [[ ! -f "$STAGE/opt/$PKG_NAME/assets/branding.json" ]]; then
@@ -124,7 +126,7 @@ Section: net
 Priority: optional
 Architecture: $ARCH
 Maintainer: A100
-Depends: nodejs (>= 22.22.3)
+Depends: nodejs (>= 22.22.3), util-linux, pkexec | policykit-1
 Description: A100 Private AI Assistant
  Local A100 configuration UI with bundled OpenClaw and Mail Agent.
  Node.js is provided by the target system and is not bundled.

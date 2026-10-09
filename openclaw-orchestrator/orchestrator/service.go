@@ -100,6 +100,9 @@ type Service struct {
 	restartDone       chan struct{}
 	restartOutput     []byte
 	restartErr        error
+	runtimeMu         sync.Mutex
+	runtimeCtx        context.Context
+	runtimeCancel     context.CancelFunc
 }
 
 // WithConfigMutation serializes application-owned file updates with native
@@ -889,7 +892,7 @@ func (s *Service) BeginConfiguredModelSync(testedModel string) ModelSyncStatus {
 	}
 	s.modelSyncSequence++
 	sequence := s.modelSyncSequence
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(s.runtimeContext(), 3*time.Minute)
 	s.modelSyncCancel = cancel
 	s.modelSyncStatus = ModelSyncStatus{State: "syncing"}
 	s.modelSyncTarget = defaultModel

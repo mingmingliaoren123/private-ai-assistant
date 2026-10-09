@@ -127,13 +127,13 @@ var mailProviderPresets = []mailProviderPreset{
 	{ID: "tencent-enterprise", Name: "腾讯企业邮箱", NameEN: "Tencent Exmail", Region: "国内", IMAPHost: "imap.exmail.qq.com", IMAPPort: 993, IMAPSecurity: "tls", SMTPHost: "smtp.exmail.qq.com", SMTPPort: 465, SMTPSecurity: "tls", Auth: "password", Note: "管理员可能需要开启 IMAP/SMTP。"},
 	{ID: "netease-enterprise", Name: "网易企业邮箱", NameEN: "NetEase Enterprise Mail", Region: "国内", IMAPHost: "imap.qiye.163.com", IMAPPort: 993, IMAPSecurity: "tls", SMTPHost: "smtp.qiye.163.com", SMTPPort: 465, SMTPSecurity: "tls", Auth: "password", Note: "管理员可能需要开启客户端协议。"},
 	{ID: "chinaemail", Name: "ChinaEmail", NameEN: "ChinaEmail", Region: "国内", Auth: "password", Note: "请按服务商提供的 IMAP/SMTP 主机和端口填写。"},
-	{ID: "gmail", Name: "Gmail / Google Workspace", NameEN: "Gmail / Google Workspace", Region: "国际", IMAPHost: "imap.gmail.com", IMAPPort: 993, IMAPSecurity: "tls", SMTPHost: "smtp.gmail.com", SMTPPort: 465, SMTPSecurity: "tls", Auth: "app-password-or-oauth", Note: "通常需要启用 IMAP 并使用应用专用密码；Workspace OAuth-only 账号需管理员授权。"},
-	{ID: "outlook", Name: "Outlook / Microsoft 365", NameEN: "Outlook / Microsoft 365", Region: "国际", IMAPHost: "outlook.office365.com", IMAPPort: 993, IMAPSecurity: "tls", SMTPHost: "smtp.office365.com", SMTPPort: 587, SMTPSecurity: "starttls", Auth: "oauth-or-password", Note: "租户禁用基本认证时，当前适配器不能用普通密码，请启用 OAuth 连接器或使用受支持的应用密码。"},
+	{ID: "gmail", Name: "Gmail / Google Workspace", NameEN: "Gmail / Google Workspace", Region: "国际", IMAPHost: "imap.gmail.com", IMAPPort: 993, IMAPSecurity: "tls", SMTPHost: "smtp.gmail.com", SMTPPort: 465, SMTPSecurity: "tls", Auth: "authorization-code", Note: "通常需要启用 IMAP 并使用邮箱生成的授权码；Workspace OAuth-only 账号需管理员授权。"},
+	{ID: "outlook", Name: "Outlook / Microsoft 365", NameEN: "Outlook / Microsoft 365", Region: "国际", IMAPHost: "outlook.office365.com", IMAPPort: 993, IMAPSecurity: "tls", SMTPHost: "smtp.office365.com", SMTPPort: 587, SMTPSecurity: "starttls", Auth: "oauth-or-password", Note: "租户禁用基本认证时，当前适配器不能用普通密码，请启用 OAuth 连接器或使用受支持的授权码。"},
 	{ID: "exchange", Name: "Exchange", NameEN: "Exchange", Region: "国际", Auth: "oauth-or-password", Note: "Exchange Online 常为 OAuth-only；请向管理员申请 IMAP OAuth 或使用本地受控适配器。"},
-	{ID: "yahoo", Name: "Yahoo Mail", NameEN: "Yahoo Mail", Region: "国际", IMAPHost: "imap.mail.yahoo.com", IMAPPort: 993, IMAPSecurity: "tls", SMTPHost: "smtp.mail.yahoo.com", SMTPPort: 465, SMTPSecurity: "tls", Auth: "app-password", Note: "需要应用专用密码。"},
-	{ID: "icloud", Name: "iCloud Mail", NameEN: "iCloud Mail", Region: "国际", IMAPHost: "imap.mail.me.com", IMAPPort: 993, IMAPSecurity: "tls", SMTPHost: "smtp.mail.me.com", SMTPPort: 587, SMTPSecurity: "starttls", Auth: "app-password", Note: "需要 Apple 生成的应用专用密码。"},
-	{ID: "zoho", Name: "Zoho Mail", NameEN: "Zoho Mail", Region: "国际", IMAPHost: "imap.zoho.com", IMAPPort: 993, IMAPSecurity: "tls", SMTPHost: "smtp.zoho.com", SMTPPort: 465, SMTPSecurity: "tls", Auth: "app-password", Note: "组织策略可能要求应用专用密码。"},
-	{ID: "fastmail", Name: "Fastmail", NameEN: "Fastmail", Region: "国际", IMAPHost: "imap.fastmail.com", IMAPPort: 993, IMAPSecurity: "tls", SMTPHost: "smtp.fastmail.com", SMTPPort: 465, SMTPSecurity: "tls", Auth: "app-password", Note: "使用 Fastmail app password。"},
+	{ID: "yahoo", Name: "Yahoo Mail", NameEN: "Yahoo Mail", Region: "国际", IMAPHost: "imap.mail.yahoo.com", IMAPPort: 993, IMAPSecurity: "tls", SMTPHost: "smtp.mail.yahoo.com", SMTPPort: 465, SMTPSecurity: "tls", Auth: "authorization-code", Note: "需要在服务商处生成授权码。"},
+	{ID: "icloud", Name: "iCloud Mail", NameEN: "iCloud Mail", Region: "国际", IMAPHost: "imap.mail.me.com", IMAPPort: 993, IMAPSecurity: "tls", SMTPHost: "smtp.mail.me.com", SMTPPort: 587, SMTPSecurity: "starttls", Auth: "authorization-code", Note: "需要使用 Apple 生成的授权码。"},
+	{ID: "zoho", Name: "Zoho Mail", NameEN: "Zoho Mail", Region: "国际", IMAPHost: "imap.zoho.com", IMAPPort: 993, IMAPSecurity: "tls", SMTPHost: "smtp.zoho.com", SMTPPort: 465, SMTPSecurity: "tls", Auth: "authorization-code", Note: "组织策略可能要求使用授权码。"},
+	{ID: "fastmail", Name: "Fastmail", NameEN: "Fastmail", Region: "国际", IMAPHost: "imap.fastmail.com", IMAPPort: 993, IMAPSecurity: "tls", SMTPHost: "smtp.fastmail.com", SMTPPort: 465, SMTPSecurity: "tls", Auth: "authorization-code", Note: "使用 Fastmail 生成的授权码。"},
 	{ID: "proton-bridge", Name: "Proton Mail Bridge", NameEN: "Proton Mail Bridge", Region: "国际", Auth: "bridge", Note: "Proton Mail 必须先在本机运行 Bridge，再填写 Bridge 提供的本地 IMAP/SMTP 主机和凭据。"},
 	{ID: "enterprise", Name: "国内通用企业邮箱", NameEN: "China Enterprise Mail (Generic)", Region: "国内", Auth: "password", Note: "使用企业管理员提供的 IMAP/SMTP 参数。"},
 	{ID: "international", Name: "国际通用邮箱", NameEN: "International Mail (Generic)", Region: "国际", Auth: "password-or-oauth", Note: "使用服务商提供的标准 IMAP/SMTP 参数；OAuth-only 账号需先完成 OAuth 授权。"},
@@ -1918,7 +1918,7 @@ func writeMailCapabilityError(w http.ResponseWriter, err error, account MailAcco
 	msg := err.Error()
 	low := strings.ToLower(msg)
 	if strings.Contains(low, "oauth") || strings.Contains(low, "authentication") || strings.Contains(low, "auth") {
-		msg += "；如果服务商已禁用普通密码，请启用 IMAP/SMTP 应用密码，或完成 OAuth/Bridge 配置后重试。"
+		msg += "；如果服务商已禁用普通密码，请启用 IMAP/SMTP 授权码，或完成 OAuth/Bridge 配置后重试。"
 	}
 	if account.Provider == "proton-bridge" {
 		msg += "；Proton Mail 需要先启动本机 Proton Mail Bridge。"

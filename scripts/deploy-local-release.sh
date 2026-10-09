@@ -131,6 +131,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CMD="${1:-start}"
+if [[ "$CMD" == restore-openclaw ]]; then exec "$ROOT/scripts/restore-openclaw.sh"; fi
 LOG_DIR="$ROOT/logs"
 DATA_DIR="$ROOT/data"
 RUN_DIR="$ROOT/.run"
@@ -165,6 +166,20 @@ SERVICE_USER_FILE="$SERVICE_STATE_DIR/service-user"
 OPENCLAW_INIT_LOCK="$RUN_DIR/openclaw-init.lock"
 OPENCLAW_INIT_LOG="$LOG_DIR/openclaw-init.log"
 CRON_MARKER="# STA100_AUTOSTART"
+
+# Do not allow another desktop start/restart to revive the old Gateway during
+# a user-requested recovery. A dead marker is harmless and removed on demand.
+if [[ "$CMD" != restore-openclaw && -f "$RUN_DIR/openclaw-restore.active" ]]; then
+  restore_owner="$(cat "$RUN_DIR/openclaw-restore.active" 2>/dev/null || true)"
+  if [[ "$restore_owner" =~ ^[0-9]+$ && -d "/proc/$restore_owner" ]]; then
+    case "$CMD" in
+      start|start-gateway|start-gateway-background|restart|restart-gateway|initialize)
+        [[ "${A100_RESTORE_OWNER_PID:-}" == "$restore_owner" ]] || { echo 'OpenClaw recovery is in progress; please wait' >&2; exit 1; } ;;
+    esac
+  else
+    rm -f "$RUN_DIR/openclaw-restore.active"
+  fi
+fi
 
 mkdir -p "$RUN_DIR" "$LOG_DIR" "$DATA_DIR" "$OPENCLAW_HOME" "$OPENCLAW_STATE_DIR" "$ROOT/openclaw/workspace"
 mkdir -p "$ROOT/openclaw/workspace"
@@ -731,6 +746,7 @@ Environment=OPENCLAW_NO_AUTO_UPDATE=1
 Environment=STA100_MAIL_TOOL_URL=http://127.0.0.1:${STA100_ADDR##*:}/api/v1/mail-agent/tool
 Environment=NODE_COMPILE_CACHE=$NODE_COMPILE_CACHE
 Environment=PATH=$ROOT/bin:/usr/local/bin:/usr/bin:/bin
+PassEnvironment=A100_RESTORE_OWNER_PID
 ExecStartPre=-$ROOT/scripts/sta100.sh recover
 ExecStartPre=$ROOT/scripts/sta100.sh initialize
 ExecStart=$ROOT/openclaw/bin/openclaw gateway --port ${OPENCLAW_GATEWAY_PORT}
@@ -781,7 +797,9 @@ case "$CMD" in
   start) start ;;
   initialize) bootstrap_openclaw_state ;;
   start-gateway) start_openclaw_gateway; wait_for_openclaw_gateway 180 ;;
+  start-gateway-background) start_openclaw_gateway ;;
   restart-gateway) restart_openclaw_gateway ;;
+  restore-openclaw) exec "$ROOT/scripts/restore-openclaw.sh" ;;
   recover) recover_interrupted_state ;;
   stop) stop ;;
   restart) stop || true; start ;;
@@ -789,7 +807,7 @@ case "$CMD" in
   logs) logs "${2:-sta100-web}" "${3:-80}" ;;
   install-autostart) install_autostart ;;
   uninstall-autostart) uninstall_autostart ;;
-  *) echo "usage: $0 {start|initialize|start-gateway|restart-gateway|recover|stop|restart|status|logs [name] [lines]|install-autostart|uninstall-autostart}" ; exit 2 ;;
+  *) echo "usage: $0 {start|initialize|start-gateway|restart-gateway|restore-openclaw|recover|stop|restart|status|logs [name] [lines]|install-autostart|uninstall-autostart}" ; exit 2 ;;
 esac
 EOF
   chmod +x "$RELEASE_DIR/scripts/sta100.sh"
@@ -1080,7 +1098,10 @@ copy_runtime() {
     install -m 0755 "$ROOT/scripts/install-desktop-entry.sh" "$RELEASE_DIR/scripts/install-desktop-entry.sh"
   fi
   chmod +x "$RELEASE_DIR/openclaw/scripts/bootstrap-state.sh" 2>/dev/null || true
+  install -m 0755 "$ROOT/scripts/openclaw-runtime/restore-openclaw.sh" "$RELEASE_DIR/scripts/restore-openclaw.sh"
+  install -m 0644 "$ROOT/scripts/openclaw-runtime/recovery-processes.mjs" "$RELEASE_DIR/scripts/recovery-processes.mjs"
   write_release_launcher
+  if [[ "${A100_SKIP_RECOVERY_ARCHIVE:-0}" != 1 ]]; then bash "$ROOT/scripts/create-openclaw-recovery.sh" "$RELEASE_DIR"; fi
   write_release_readme
 }
 

@@ -163,7 +163,7 @@ func (a *businessAPI) emailRouter(w http.ResponseWriter, r *http.Request, parts 
 
 func validateEmailSettings(s EmailSettings) error {
 	if s.Host == "" || s.FromEmail == "" || s.Password == "" {
-		return fmt.Errorf("请填写 SMTP 主机、发件邮箱和应用专用密码")
+		return fmt.Errorf("请填写 SMTP 主机、发件邮箱和密码或授权码")
 	}
 	if !emailAddressPattern.MatchString(s.FromEmail) {
 		return fmt.Errorf("发件人邮箱格式无效")

@@ -53,6 +53,7 @@ func (s *Service) MemoryStatus(ctx context.Context) (map[string]any, error) {
 	result := map[string]any{
 		"defaultMemoryEnabled":  true,
 		"memoryPluginInstalled": false,
+		"memoryPluginEnabled":   false,
 	}
 	if s.configPath == "" {
 		return result, ErrUnavailable
@@ -71,16 +72,97 @@ func (s *Service) MemoryStatus(ctx context.Context) (map[string]any, error) {
 		if enabled, ok := memory["enabled"].(bool); ok {
 			result["defaultMemoryEnabled"] = enabled
 		}
-		if plugin := strings.TrimSpace(fmt.Sprint(memory["plugin"])); plugin != "" {
-			result["memoryPluginInstalled"] = true
+		if plugin := strings.TrimSpace(fmt.Sprint(memory["plugin"])); plugin == "memory-lancedb" {
+			result["memoryPluginInstalled"] = s.memoryLanceDBPresent(config)
+			result["memoryPluginEnabled"] = result["memoryPluginInstalled"].(bool) && memoryBool(memory["enabled"], true)
 			result["plugin"] = plugin
 		}
 	}
-	if skills, err := s.Skills(ctx); err == nil {
+	if s.memoryLanceDBPresent(config) {
+		result["memoryPluginInstalled"] = true
+		result["plugin"] = "memory-lancedb"
+	}
+	if entries, ok := ensureObjectRead(config, "plugins")["entries"].(map[string]any); ok {
+		if entry, ok := entries["memory-lancedb"].(map[string]any); ok {
+			result["memoryPluginInstalled"] = s.memoryLanceDBPresent(config)
+			result["memoryPluginEnabled"] = result["memoryPluginInstalled"].(bool) && memoryBool(entry["enabled"], true)
+			result["plugin"] = "memory-lancedb"
+		}
+	}
+	if skills, err := s.Skills(ctx); err == nil && !result["memoryPluginInstalled"].(bool) {
 		result["skills"] = skills
-		result["memoryPluginInstalled"] = memorySkillInstalled(skills) || result["memoryPluginInstalled"].(bool)
+		// Do not infer an external plugin from generic memory-related skill text.
+		result["memoryPluginInstalled"] = false
 	}
 	return result, nil
+}
+
+func ensureObjectRead(parent map[string]any, key string) map[string]any {
+	if value, ok := parent[key].(map[string]any); ok {
+		return value
+	}
+	return nil
+}
+
+func memoryBool(value any, fallback bool) bool {
+	if b, ok := value.(bool); ok {
+		return b
+	}
+	return fallback
+}
+
+func (s *Service) memoryLanceDBPresent(config map[string]any) bool {
+	if s.pluginDir != "" {
+		if info, err := os.Stat(filepath.Join(s.pluginDir, "memory-lancedb")); err == nil && info.IsDir() {
+			return true
+		}
+	}
+	if s.stateDirPath != "" {
+		if info, err := os.Stat(filepath.Join(s.stateDirPath, "extensions", "memory-lancedb")); err == nil && info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) SetMemoryPluginEnabled(ctx context.Context, enabled bool) error {
+	err := s.WithOpenClawOperation(ctx, "memory-plugin", "memory-lancedb", func() error {
+		s.configMu.Lock()
+		defer s.configMu.Unlock()
+		if s.configPath == "" {
+			return ErrUnavailable
+		}
+		raw, err := os.ReadFile(s.configPath)
+		if err != nil {
+			return err
+		}
+		config := map[string]any{}
+		if err := json.Unmarshal(raw, &config); err != nil {
+			return fmt.Errorf("parse OpenClaw config: %w", err)
+		}
+		if !s.memoryLanceDBPresent(config) {
+			return fmt.Errorf("memory-lancedb is not installed in this release")
+		}
+		plugins := ensureObject(config, "plugins")
+		entries := ensureObject(plugins, "entries")
+		entry := ensureObject(entries, "memory-lancedb")
+		entry["enabled"] = enabled
+		memory := ensureObject(config, "memory")
+		memory["plugin"] = "memory-lancedb"
+		memory["enabled"] = enabled
+		data, err := json.MarshalIndent(config, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := writeFileAtomic(s.configPath, append(data, '\n'), 0600); err != nil {
+			return err
+		}
+		return s.restartGatewayAfterChannelConfigLocked(ctx)
+	})
+	if err != nil {
+		return err
+	}
+	return s.WaitForGatewayReady(ctx)
 }
 
 func (s *Service) defaultSkillAgentID() string {
