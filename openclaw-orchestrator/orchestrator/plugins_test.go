@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -109,6 +110,96 @@ func TestWhatsAppEnabledConfigWithoutCredentialsIsNotBound(t *testing.T) {
 	service := New(Config{ConfigPath: configPath, StateDir: dir})
 	if configured, count := service.configuredChannelState("whatsapp"); configured || count != 0 {
 		t.Fatalf("credential-free WhatsApp state = (%v, %d), want (false, 0)", configured, count)
+	}
+}
+
+func TestAddWeComAccountUsesOfficialBotCredentialShape(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "openclaw.json")
+	if err := os.WriteFile(configPath, []byte(`{"plugins":{"entries":{}},"channels":{},"bindings":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := New(Config{ConfigPath: configPath, StateDir: dir})
+	result, err := service.AddChannelAccount(t.Context(), ChannelAccountRequest{
+		Channel: "wecom", Account: "default", Token: "bot-id", Secret: "bot-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result["ready"] != true {
+		t.Fatalf("WeCom result = %#v, want ready", result)
+	}
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config map[string]any
+	if err := json.Unmarshal(raw, &config); err != nil {
+		t.Fatal(err)
+	}
+	plugins := config["plugins"].(map[string]any)["entries"].(map[string]any)
+	if plugins["wecom-openclaw-plugin"].(map[string]any)["enabled"] != true {
+		t.Fatal("WeCom plugin was not enabled")
+	}
+	wecom := config["channels"].(map[string]any)["wecom"].(map[string]any)
+	if wecom["botId"] != "bot-id" || wecom["secret"] != "bot-secret" || wecom["enabled"] != true {
+		t.Fatalf("WeCom config = %#v", wecom)
+	}
+	if _, exists := wecom["token"]; exists {
+		t.Fatal("generic token key must not be written for WeCom")
+	}
+	bindings := config["bindings"].([]any)
+	if len(bindings) != 1 {
+		t.Fatalf("WeCom bindings = %#v", bindings)
+	}
+}
+
+func TestAddWeComAccountRequiresBothCredentials(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "openclaw.json")
+	if err := os.WriteFile(configPath, []byte(`{"channels":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := New(Config{ConfigPath: configPath, StateDir: dir})
+	if _, err := service.AddChannelAccount(t.Context(), ChannelAccountRequest{Channel: "wecom", Token: "bot-id"}); err == nil {
+		t.Fatal("WeCom account without Secret must be rejected")
+	}
+}
+
+func TestRestoreWeComConfigRemovesFailedCredentialsAndRestoresBindings(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "openclaw.json")
+	const original = `{"plugins":{"entries":{"wecom-openclaw-plugin":{"enabled":false}}},"channels":{"wecom":{"enabled":false}},"bindings":[{"agentId":"main","match":{"channel":"feishu","accountId":"default"}}]}`
+	if err := os.WriteFile(configPath, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := New(Config{ConfigPath: configPath, StateDir: dir})
+	snapshot, err := service.weComConfigSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, []byte(`{"plugins":{"entries":{"wecom-openclaw-plugin":{"enabled":true}}},"channels":{"wecom":{"enabled":true,"botId":"bad","secret":"bad"}},"bindings":[{"agentId":"main","match":{"channel":"wecom","accountId":"default"}}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.restoreWeComConfig(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored map[string]any
+	if err := json.Unmarshal(raw, &restored); err != nil {
+		t.Fatal(err)
+	}
+	wecom := restored["channels"].(map[string]any)["wecom"].(map[string]any)
+	if wecom["enabled"] != false || wecom["botId"] != nil || wecom["secret"] != nil {
+		t.Fatalf("restored WeCom config = %#v", wecom)
+	}
+	bindings := restored["bindings"].([]any)
+	match := bindings[0].(map[string]any)["match"].(map[string]any)
+	if len(bindings) != 1 || match["channel"] != "feishu" {
+		t.Fatalf("restored bindings = %#v", bindings)
 	}
 }
 
@@ -955,6 +1046,31 @@ func TestChannelAccountsReadyAcceptsNumericActivityAndRejectsExplicitFailure(t *
 	}
 }
 
+func TestWeComFatalAuthenticationFailureIsActionable(t *testing.T) {
+	status := map[string]any{
+		"channelAccounts": map[string]any{
+			"wecom": []any{map[string]any{
+				"accountId": "default", "configured": true,
+				"lastError": "Auth failure attempts exhausted (5 attempts). Please check botId/secret configuration.",
+			}},
+		},
+	}
+	message := channelAccountFatalFailure(status, "wecom", map[string]bool{"default": true})
+	if !strings.Contains(message, "Bot ID 或 Secret 无效") {
+		t.Fatalf("WeCom authentication failure = %q", message)
+	}
+	if got := channelAccountFatalFailure(status, "feishu", map[string]bool{"default": true}); got != "" {
+		t.Fatalf("non-WeCom failure was classified as a WeCom credential error: %q", got)
+	}
+}
+
+func TestChannelAuthErrorWrapsDedicatedSentinel(t *testing.T) {
+	err := fmt.Errorf("%w: invalid credentials", ErrChannelAuth)
+	if !errors.Is(err, ErrChannelAuth) {
+		t.Fatal("channel authentication sentinel was not preserved")
+	}
+}
+
 func TestChannelAccountReadinessTimeoutPreservesDeadline(t *testing.T) {
 	dir := t.TempDir()
 	binPath := filepath.Join(dir, "openclaw")
@@ -970,6 +1086,31 @@ func TestChannelAccountReadinessTimeoutPreservesDeadline(t *testing.T) {
 	}
 	if !isChannelAccountReadinessPending(err) {
 		t.Fatalf("readiness timeout was not classified as a connecting state: %v", err)
+	}
+}
+
+func TestWeComPendingReadinessDoesNotReturnSuccess(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "openclaw.json")
+	if err := os.WriteFile(configPath, []byte(`{"channels":{},"bindings":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binPath := filepath.Join(dir, "openclaw")
+	if err := os.WriteFile(binPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	service := New(Config{BinaryPath: binPath, ConfigPath: configPath, StateDir: dir})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := service.finalizeConfiguredChannelAccount(ctx, ChannelAccountRequest{
+		Channel: "wecom",
+		Account: "default",
+	}, map[string]any{"updated": true})
+	if err == nil {
+		t.Fatal("WeCom pending readiness must fail so the caller can roll back credentials")
+	}
+	if !strings.Contains(err.Error(), "已恢复保存前配置") {
+		t.Fatalf("WeCom pending readiness error = %v", err)
 	}
 }
 

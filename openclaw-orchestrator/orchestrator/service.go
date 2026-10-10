@@ -39,6 +39,7 @@ var (
 	ErrInvalidSession   = errors.New("invalid session key")
 	ErrInvalidSource    = errors.New("invalid source policy")
 	ErrInvalidChannel   = errors.New("invalid channel installation")
+	ErrChannelAuth      = errors.New("channel authentication failed")
 	ErrInvalidPairing   = errors.New("invalid or expired pairing request")
 )
 

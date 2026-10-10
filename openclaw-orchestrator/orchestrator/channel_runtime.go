@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -67,7 +68,49 @@ func (s *Service) gatewayInstanceIdentity() string {
 		}
 		return fmt.Sprintf("%d:%s", lock.PID, lock.CreatedAt)
 	}
+	// Portable releases keep the Gateway supervisor PID in .run rather than
+	// OpenClaw's native state lock directory. Use the actual Node child PID so
+	// a Gateway restart cannot be mistaken for the same stable instance.
+	releaseRoot := filepath.Dir(filepath.Dir(s.stateDirPath))
+	pidPath := filepath.Join(releaseRoot, ".run", "openclaw-gateway.pid")
+	rawPID, err := os.ReadFile(pidPath)
+	if err == nil {
+		if supervisorPID, parseErr := strconv.Atoi(strings.TrimSpace(string(rawPID))); parseErr == nil && supervisorPID > 0 {
+			childrenRaw, childrenErr := os.ReadFile(fmt.Sprintf("/proc/%d/task/%d/children", supervisorPID, supervisorPID))
+			if childrenErr == nil {
+				for _, candidate := range strings.Fields(string(childrenRaw)) {
+					childPID, parseErr := strconv.Atoi(candidate)
+					if parseErr != nil || childPID <= 0 || syscall.Kill(childPID, 0) != nil {
+						continue
+					}
+					cmdline, cmdErr := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", childPID))
+					if cmdErr != nil || !strings.Contains(string(cmdline), "openclaw.mjs") {
+						continue
+					}
+					return fmt.Sprintf("%d:%s", childPID, processStartTime(childPID))
+				}
+			}
+		}
+	}
 	return ""
+}
+
+func processStartTime(pid int) string {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return ""
+	}
+	line := string(raw)
+	closeParen := strings.LastIndex(line, ")")
+	if closeParen < 0 || closeParen+2 >= len(line) {
+		return ""
+	}
+	fields := strings.Fields(line[closeParen+2:])
+	// The suffix starts at field 3; starttime is field 22, index 19 here.
+	if len(fields) <= 19 {
+		return ""
+	}
+	return fields[19]
 }
 
 // applyChannelConfigMutation follows the same native config.get/config.patch

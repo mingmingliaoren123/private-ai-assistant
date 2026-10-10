@@ -25,6 +25,7 @@ const (
 	channelQRTimeout        = 5 * time.Minute
 	channelLoginTimeout     = 2 * time.Minute
 	channelStatusTimeout    = 12 * time.Second
+	weComSaveTimeout        = 75 * time.Second
 	modelOperationTimeout   = 5 * time.Minute
 	modelActivationTimeout  = 3 * time.Minute
 )
@@ -1027,7 +1028,14 @@ func (s *openClawService) channelHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	request.Channel = parts[0]
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	saveTimeout := 45 * time.Second
+	if request.Channel == "wecom" {
+		// The official WeCom connector retries authentication five times before
+		// publishing a definitive credential error. Keep this request alive long
+		// enough to report that result and roll back an invalid configuration.
+		saveTimeout = weComSaveTimeout
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), saveTimeout)
 	defer cancel()
 	var result map[string]any
 	err := s.service.WithChannelOperation(ctx, "save-account", request.Channel, func() error {
@@ -1338,6 +1346,8 @@ func writeOpenClawError(w http.ResponseWriter, err error) {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_SOURCE_POLICY", "本次来源或联网白名单格式无效")
 	case errors.Is(err, orchestrator.ErrInvalidChannel):
 		writeAPIError(w, http.StatusBadRequest, "INVALID_CHANNEL_INSTALL", "仅允许安装当前 OpenClaw 6.8 通道目录提供的官方安装包")
+	case errors.Is(err, orchestrator.ErrChannelAuth):
+		writeAPIError(w, http.StatusBadRequest, "CHANNEL_AUTH_FAILED", "企业微信认证失败：Bot ID 或 Secret 无效，请从企业微信管理后台重新复制后重试")
 	case errors.Is(err, orchestrator.ErrInvalidPairing):
 		writeAPIError(w, http.StatusBadRequest, "INVALID_TELEGRAM_PAIRING", "Telegram 配对账号或配对码无效、已过期或已批准")
 	case errors.Is(err, orchestrator.ErrInvalidResponse):

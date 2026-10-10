@@ -57,7 +57,7 @@ func TestTelegramChannelUIProvidesSaveProgressAndPairing(t *testing.T) {
 	}
 	source := string(raw)
 	checks := []string{
-		"if (telegram && isChannelActionLoading(channel, 'save')) return;",
+		"if (isChannelActionLoading(channel, 'save')) return;",
 		"text('保存并连接中','Saving and connecting')",
 		"try { status = await refreshChannelStatus(channel); } catch (_) {}",
 		"if (data.ready || status.connected || status.running)",

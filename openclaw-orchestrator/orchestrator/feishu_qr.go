@@ -479,12 +479,24 @@ func (s *Service) waitForChannelAccountsReady(ctx context.Context, channel strin
 	startedAt := time.Now()
 	delay := time.Second
 	var provisionedEvidence channelProvisionedEvidence
+	var readyEvidence channelProvisionedEvidence
 	for {
 		statusCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		status, err := s.channelStatusSnapshot(statusCtx, channel)
 		cancel()
 		if err == nil {
-			if channelAccountsReady(status, channel, expected) {
+			if failure := channelAccountFatalFailure(status, channel, expected); failure != "" {
+				return fmt.Errorf("%w: %s", ErrChannelAuth, failure)
+			}
+			ready := channelAccountsReady(status, channel, expected)
+			if ready && channel != "wecom" {
+				return nil
+			}
+			// WeCom reports its WebSocket as connected before the server answers
+			// the authentication frame. Require two stable snapshots from the
+			// same Gateway instance so invalid credentials cannot be shown as a
+			// successful save during that brief window.
+			if channel == "wecom" && readyEvidence.observe(ready, s.gatewayInstanceIdentity()) {
 				return nil
 			}
 			provisioned := time.Since(startedAt) >= 10*time.Second && channelAccountsProvisioned(status, channel, expected)
@@ -512,6 +524,32 @@ func (s *Service) waitForChannelAccountsReady(ctx context.Context, channel strin
 			}
 		}
 	}
+}
+
+func channelAccountFatalFailure(status map[string]any, channel string, expected map[string]bool) string {
+	accounts, _ := status["channelAccounts"].(map[string]any)
+	entries, _ := accounts[channel].([]any)
+	for _, raw := range entries {
+		account, _ := raw.(map[string]any)
+		if account == nil {
+			continue
+		}
+		accountID := firstNonEmpty(strings.TrimSpace(jsonString(account["accountId"])), strings.TrimSpace(jsonString(account["id"])))
+		if len(expected) > 0 && accountID != "" && !expected[accountID] {
+			continue
+		}
+		lastError := strings.TrimSpace(jsonString(account["lastError"]))
+		lower := strings.ToLower(lastError)
+		if lower == "" {
+			continue
+		}
+		if channel == "wecom" && (strings.Contains(lower, "invalid bot_id or secret") ||
+			strings.Contains(lower, "auth failure attempts exhausted") ||
+			strings.Contains(lower, "authentication failed")) {
+			return "企业微信认证失败：Bot ID 或 Secret 无效，请从企业微信管理后台重新复制后重试"
+		}
+	}
+	return ""
 }
 
 func (s *Service) channelStatusSnapshot(ctx context.Context, channel string) (map[string]any, error) {

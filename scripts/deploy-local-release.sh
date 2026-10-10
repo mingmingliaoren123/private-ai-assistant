@@ -1087,6 +1087,11 @@ copy_runtime() {
   require_file "$preinstalled_channel_dir/whatsapp/openclaw.plugin.json"
   mkdir -p "$RELEASE_DIR/openclaw/dist/extensions"
   copy_tree_fast "$preinstalled_channel_dir/whatsapp" "$RELEASE_DIR/openclaw/dist/extensions/whatsapp"
+  # QR login imports openclaw/plugin-sdk from the bundled WhatsApp package.
+  # Prepare that resolution while the release tree is still writable; an
+  # installed DEB runs as an unprivileged user and must never mkdir below /opt.
+  rm -rf "$RELEASE_DIR/openclaw/dist/extensions/whatsapp/node_modules/openclaw"
+  ln -s ../../../.. "$RELEASE_DIR/openclaw/dist/extensions/whatsapp/node_modules/openclaw"
   rm -rf "$RELEASE_DIR/offline-provider-plugins"
   require_file "$RELEASE_DIR/openclaw/dist/extensions/minimax/openclaw.plugin.json"
   require_file "$RELEASE_DIR/openclaw/dist/extensions/deepseek/openclaw.plugin.json"
@@ -1098,10 +1103,9 @@ copy_runtime() {
     install -m 0755 "$ROOT/scripts/install-desktop-entry.sh" "$RELEASE_DIR/scripts/install-desktop-entry.sh"
   fi
   chmod +x "$RELEASE_DIR/openclaw/scripts/bootstrap-state.sh" 2>/dev/null || true
-  install -m 0755 "$ROOT/scripts/openclaw-runtime/restore-openclaw.sh" "$RELEASE_DIR/scripts/restore-openclaw.sh"
-  install -m 0644 "$ROOT/scripts/openclaw-runtime/recovery-processes.mjs" "$RELEASE_DIR/scripts/recovery-processes.mjs"
   write_release_launcher
-  if [[ "${A100_SKIP_RECOVERY_ARCHIVE:-0}" != 1 ]]; then bash "$ROOT/scripts/create-openclaw-recovery.sh" "$RELEASE_DIR"; fi
+  rm -rf "$RELEASE_DIR/recovery"
+  rm -f "$RELEASE_DIR/scripts/restore-openclaw.sh" "$RELEASE_DIR/scripts/recovery-processes.mjs"
   write_release_readme
 }
 

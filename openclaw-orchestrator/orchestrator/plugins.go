@@ -1161,6 +1161,11 @@ func (s *Service) AddChannelAccount(ctx context.Context, request ChannelAccountR
 	if request.Channel == "telegram" {
 		return s.addTelegramAccount(ctx, request)
 	}
+	// The official WeCom plugin stores Bot credentials as botId + secret.
+	// OpenClaw's generic token flag does not map token to botId for this plugin.
+	if request.Channel == "wecom" {
+		return s.addWeComAccount(ctx, request)
+	}
 	// A2A and Reef expose structured schemas rather than token flags. Write
 	// the validated native channel object through OpenClaw config set.
 	if len(request.Config) > 0 {
@@ -1236,6 +1241,143 @@ func (s *Service) AddChannelAccount(ctx context.Context, request ChannelAccountR
 	return s.finalizeConfiguredChannelAccount(ctx, request, result)
 }
 
+func (s *Service) addWeComAccount(ctx context.Context, request ChannelAccountRequest) (map[string]any, error) {
+	account := firstNonEmpty(strings.TrimSpace(request.Account), "default")
+	if !agentIDPattern.MatchString(account) {
+		return nil, errors.New("invalid WeCom account id")
+	}
+	botID := strings.TrimSpace(request.Token)
+	secret := strings.TrimSpace(request.Secret)
+	if botID == "" || secret == "" {
+		return nil, errors.New("WeCom Bot ID and Secret are required")
+	}
+	previous, err := s.weComConfigSnapshot()
+	if err != nil {
+		return nil, fmt.Errorf("读取企业微信原配置失败: %w", err)
+	}
+	if s.bin != "" && isExecutable(s.bin) {
+		// Refresh before config.patch can restart the Gateway. A cold start must
+		// see this profile extension in the persisted plugin registry.
+		if _, err := s.run(ctx, nil, "plugins", "registry", "--refresh"); err != nil {
+			return nil, fmt.Errorf("刷新企业微信插件注册表失败: %w", err)
+		}
+	}
+	_, err = s.applyChannelConfigMutation(ctx, "A100 Private AI Assistant WeCom account binding", func(root map[string]any) error {
+		plugins := ensureObject(root, "plugins")
+		entries := ensureObject(plugins, "entries")
+		ensureObject(entries, "wecom-openclaw-plugin")["enabled"] = true
+		channels := ensureObject(root, "channels")
+		wecom := ensureObject(channels, "wecom")
+		wecom["enabled"] = true
+		if account == "default" {
+			wecom["botId"] = botID
+			wecom["secret"] = secret
+		} else {
+			accounts := ensureObject(wecom, "accounts")
+			entry := ensureObject(accounts, account)
+			entry["enabled"] = true
+			entry["botId"] = botID
+			entry["secret"] = secret
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.finalizeConfiguredChannelAccount(ctx, request, map[string]any{
+		"updated": true,
+		"channel": "wecom",
+	})
+	if err == nil {
+		return result, nil
+	}
+	if rollbackErr := s.restoreWeComConfig(previous); rollbackErr != nil {
+		return nil, fmt.Errorf("%w（恢复保存前企业微信配置失败: %v）", err, rollbackErr)
+	}
+	if s.bin != "" && isExecutable(s.bin) {
+		restartCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		restartErr := s.restartGatewayAfterChannelConfig(restartCtx)
+		cancel()
+		if restartErr != nil {
+			return nil, fmt.Errorf("%w（已恢复保存前配置，但 Gateway 恢复失败: %v）", err, restartErr)
+		}
+	}
+	return nil, err
+}
+
+type weComConfigSnapshot struct {
+	channel       map[string]any
+	channelExists bool
+	plugin        map[string]any
+	pluginExists  bool
+	bindings      []any
+}
+
+func (s *Service) weComConfigSnapshot() (weComConfigSnapshot, error) {
+	snapshot := weComConfigSnapshot{}
+	if strings.TrimSpace(s.configPath) == "" {
+		return snapshot, ErrUnavailable
+	}
+	raw, err := os.ReadFile(s.configPath)
+	if err != nil {
+		return snapshot, err
+	}
+	root := map[string]any{}
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return snapshot, err
+	}
+	if channels, _ := root["channels"].(map[string]any); channels != nil {
+		if value, ok := channels["wecom"].(map[string]any); ok {
+			snapshot.channel, err = cloneConfigMap(value)
+			snapshot.channelExists = true
+			if err != nil {
+				return weComConfigSnapshot{}, err
+			}
+		}
+	}
+	if plugins, _ := root["plugins"].(map[string]any); plugins != nil {
+		if entries, _ := plugins["entries"].(map[string]any); entries != nil {
+			if value, ok := entries["wecom-openclaw-plugin"].(map[string]any); ok {
+				snapshot.plugin, err = cloneConfigMap(value)
+				snapshot.pluginExists = true
+				if err != nil {
+					return weComConfigSnapshot{}, err
+				}
+			}
+		}
+	}
+	if bindings, ok := root["bindings"].([]any); ok {
+		encoded, marshalErr := json.Marshal(bindings)
+		if marshalErr != nil {
+			return weComConfigSnapshot{}, marshalErr
+		}
+		if err := json.Unmarshal(encoded, &snapshot.bindings); err != nil {
+			return weComConfigSnapshot{}, err
+		}
+	}
+	return snapshot, nil
+}
+
+func (s *Service) restoreWeComConfig(snapshot weComConfigSnapshot) error {
+	return s.applyChannelConfigMutationFile(func(root map[string]any) error {
+		channels := ensureObject(root, "channels")
+		if snapshot.channelExists {
+			channels["wecom"] = snapshot.channel
+		} else {
+			delete(channels, "wecom")
+		}
+		plugins := ensureObject(root, "plugins")
+		entries := ensureObject(plugins, "entries")
+		if snapshot.pluginExists {
+			entries["wecom-openclaw-plugin"] = snapshot.plugin
+		} else {
+			delete(entries, "wecom-openclaw-plugin")
+		}
+		root["bindings"] = snapshot.bindings
+		return nil
+	})
+}
+
 func (s *Service) finalizeConfiguredChannelAccount(ctx context.Context, request ChannelAccountRequest, result map[string]any) (map[string]any, error) {
 	account := firstNonEmpty(strings.TrimSpace(request.Account), "default")
 	if err := s.ensureChannelBinding(request.Channel, account, "main"); err != nil {
@@ -1244,6 +1386,13 @@ func (s *Service) finalizeConfiguredChannelAccount(ctx context.Context, request 
 	result["account"] = account
 	if err := s.activateChannelAccounts(ctx, request.Channel, []string{account}); err != nil {
 		if isChannelAccountReadinessPending(err) {
+			if strings.EqualFold(strings.TrimSpace(request.Channel), "wecom") {
+				// WeCom briefly reports its socket as connected before official
+				// authentication completes. Never commit an unverified credential as
+				// a successful background connection; addWeComAccount will restore
+				// the previous channel configuration.
+				return nil, fmt.Errorf("企业微信连接验证未完成，已恢复保存前配置: %w", err)
+			}
 			result["connecting"] = true
 			result["message"] = channelAccountConnectingMessage
 			return result, nil

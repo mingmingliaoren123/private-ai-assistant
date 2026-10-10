@@ -86,3 +86,9 @@ func TestGatewayInstanceIdentityReadsLiveGatewayLock(t *testing.T) {
 		t.Fatalf("Gateway identity = %q, want gateway-owner", got)
 	}
 }
+
+func TestProcessStartTimeReadsProcStat(t *testing.T) {
+	if got := processStartTime(os.Getpid()); got == "" {
+		t.Fatal("processStartTime returned empty value for the current process")
+	}
+}

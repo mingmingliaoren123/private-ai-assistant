@@ -810,6 +810,10 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .channel-binding-layout { display: flex; flex-direction: column; gap: 14px; }
 .channel-binding-instructions, .channel-qr-section, .channel-status-section { padding: 12px; border: 1px solid var(--line-soft); border-radius: 6px; background: var(--surface-2); }
 .channel-binding-instructions p { margin: 8px 0 0; color: var(--muted); line-height: 1.65; }
+.channel-existing-warning { margin-top: 10px; align-items: flex-start; justify-content: flex-start; line-height: 1.55; }
+.channel-existing-warning .channel-warning-icon { width: 18px; height: 18px; display: grid; flex: 0 0 18px; place-items: center; }
+.channel-existing-warning .channel-warning-icon svg { width: 17px; height: 17px; display: block; }
+.channel-existing-warning .channel-warning-copy { min-width: 0; display: block; font-style: normal; overflow-wrap: anywhere; }
 .channel-section-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .channel-section-title > span { color: var(--muted); font-size: 12.1px; }
 .channel-binding-fields { margin: 0; }
@@ -819,6 +823,14 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .channel-inline-status.pending svg { color: var(--amber); }
 .channel-inline-status.success { color: var(--green); }
 .channel-inline-status.error { color: #a34b4b; }
+.channel-account-save-status { padding: 13px 14px; display: flex; align-items: flex-start; gap: 9px; border: 1px solid var(--line-soft); border-radius: 6px; line-height: 1.5; }
+.channel-account-save-status[hidden] { display: none; }
+.channel-account-save-status.success { border-color: rgba(44,165,109,.4); color: var(--green); background: var(--green-soft); }
+.channel-account-save-status.error { border-color: rgba(196,90,90,.4); color: var(--red); background: var(--red-soft); }
+.channel-account-save-status > svg { width: 18px; height: 18px; margin-top: 1px; flex: 0 0 18px; }
+.channel-account-save-status > span { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.channel-account-save-status strong { color: var(--text); font-size: 13.2px; }
+.channel-account-save-status small { color: var(--muted); font-size: 12.1px; }
 .telegram-pairing-control { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
 .channel-pairing-account { display: grid; grid-template-columns: auto minmax(140px, 1fr); gap: 8px; align-items: center; margin: 8px 0; color: var(--muted); }
 .telegram-pairing-panel { display: grid; gap: 9px; }

@@ -57,6 +57,15 @@ for channel_plugin in feishu openclaw-weixin wecom-openclaw-plugin whatsapp; do
   manifest="$RELEASE_DIR/preinstalled-channel-plugins/$channel_plugin/openclaw.plugin.json"
   [[ -f "$manifest" ]] || { echo "missing preinstalled channel plugin: $manifest" >&2; exit 1; }
 done
+whatsapp_plugin="$RELEASE_DIR/openclaw/dist/extensions/whatsapp"
+[[ -f "$whatsapp_plugin/node_modules/baileys/package.json" ]] || {
+  echo "bundled WhatsApp dependencies are unavailable: $whatsapp_plugin/node_modules" >&2
+  exit 1
+}
+[[ "$(realpath -e "$whatsapp_plugin/node_modules/openclaw" 2>/dev/null || true)" == "$(realpath -e "$RELEASE_DIR/openclaw")" ]] || {
+  echo "bundled WhatsApp cannot resolve openclaw/plugin-sdk without modifying the installation" >&2
+  exit 1
+}
 for dependency in \
   "$RELEASE_DIR/preinstalled-channel-plugins/openclaw-weixin/node_modules/qrcode-terminal/package.json" \
   "$RELEASE_DIR/preinstalled-channel-plugins/wecom-openclaw-plugin/node_modules/@wecom/aibot-node-sdk/package.json"; do

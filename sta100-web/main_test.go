@@ -1,8 +1,12 @@
 package main
 
 import (
+	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"openclaw-orchestrator/orchestrator"
 )
 
 func TestDisplayArchitecture(t *testing.T) {
@@ -76,5 +80,20 @@ func TestWhatsAppQRFailureMessageExplainsNetworkFailure(t *testing.T) {
 	}
 	if got := whatsAppQRFailureMessage("WhatsApp login failed (status=401): logged out"); strings.Contains(got, "系统代理或 VPN") {
 		t.Fatalf("authentication failure was misclassified as network failure: %q", got)
+	}
+}
+
+func TestChannelAuthenticationErrorIsNotReportedAsModelQuotaFailure(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	writeOpenClawError(recorder, fmt.Errorf("%w: invalid bot credentials", orchestrator.ErrChannelAuth))
+	if recorder.Code != 400 {
+		t.Fatalf("status = %d, want 400", recorder.Code)
+	}
+	body := recorder.Body.String()
+	if !strings.Contains(body, "CHANNEL_AUTH_FAILED") || !strings.Contains(body, "Bot ID 或 Secret 无效") {
+		t.Fatalf("channel authentication response = %s", body)
+	}
+	if strings.Contains(body, "模型配置或账户额度") {
+		t.Fatalf("channel authentication was misreported as a model failure: %s", body)
 	}
 }

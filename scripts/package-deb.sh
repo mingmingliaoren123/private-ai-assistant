@@ -88,11 +88,27 @@ require_path "$RELEASE/preinstalled-channel-plugins/wecom-openclaw-plugin/node_m
 require_path "$RELEASE/preinstalled-channel-plugins/feishu/node_modules"
 require_path "$RELEASE/preinstalled-channel-plugins/whatsapp/node_modules"
 cp -al "$RELEASE/preinstalled-channel-plugins" "$STAGE/opt/$PKG_NAME/"
+# The production OpenClaw tree intentionally excludes nested node_modules.
+# Reuse the complete preinstalled WhatsApp dependency tree through relative
+# links, including the openclaw/plugin-sdk resolution needed by the QR bridge.
+# Both links are created at package time so the service user never writes /opt.
+STAGE_WHATSAPP="$STAGE_OPENCLAW/dist/extensions/whatsapp"
+STAGE_WHATSAPP_PREINSTALLED="$STAGE/opt/$PKG_NAME/preinstalled-channel-plugins/whatsapp"
+require_path "$STAGE_WHATSAPP/openclaw.plugin.json"
+rm -rf "$STAGE_WHATSAPP/node_modules"
+ln -s ../../../../preinstalled-channel-plugins/whatsapp/node_modules "$STAGE_WHATSAPP/node_modules"
+rm -rf "$STAGE_WHATSAPP_PREINSTALLED/node_modules/openclaw"
+ln -s ../../../openclaw "$STAGE_WHATSAPP_PREINSTALLED/node_modules/openclaw"
+[[ "$(realpath -e "$STAGE_WHATSAPP/node_modules/openclaw")" == "$(realpath -e "$STAGE_OPENCLAW")" ]] || {
+  echo "invalid staged WhatsApp OpenClaw module resolution" >&2
+  exit 1
+}
 install -m 0755 "$ROOT/scripts/launch-a100.sh" "$STAGE/opt/$PKG_NAME/scripts/launch-a100.sh"
 cp -a "$RELEASE/apps" "$STAGE/opt/$PKG_NAME/"
 install -m 0755 "$RELEASE/scripts/sta100.sh" "$STAGE/opt/$PKG_NAME/scripts/sta100.sh"
-# Generate recovery from the exact production files after staging exclusions.
-bash "$ROOT/scripts/create-openclaw-recovery.sh" "$STAGE/opt/$PKG_NAME"
+# OpenClaw recovery archives are intentionally not shipped. Runtime upgrades
+# use the signed offline-upgrade transaction and preserve user state.
+rm -rf "$STAGE/opt/$PKG_NAME/recovery"
 # Branding assets are selected by deploy-local-release.sh from the customer
 # profile. Keep these fallbacks only for older releases that lack them.
 if [[ ! -f "$STAGE/opt/$PKG_NAME/assets/branding.json" ]]; then

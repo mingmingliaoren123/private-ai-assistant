@@ -64,6 +64,7 @@ const managedPluginIds=['feishu','openclaw-weixin','wecom-openclaw-plugin','what
 c.plugins ??= {};
 c.plugins.load ??= {};
 c.plugins.entries ??= {};
+c.plugins.entries['memory-core']={...(c.plugins.entries['memory-core']||{}),enabled:true};
 if (!Object.prototype.hasOwnProperty.call(c.plugins.entries,'telegram')) {
   const legacyEnabled=typeof c.channels?.telegram?.enabled==='boolean' ? c.channels.telegram.enabled : true;
   c.plugins.entries.telegram={enabled:legacyEnabled};
@@ -162,6 +163,16 @@ if [[ -n "${OPENCLAW_REPO:-}" ]]; then
     chmod -R u+rwX "$target_dir"
     changed=1
   done
+  policy_fingerprint="$(node - "$CONFIG_PATH" <<'NODE'
+const fs=require('fs'),crypto=require('crypto'),p=process.argv[2];
+const c=JSON.parse(fs.readFileSync(p,'utf8'));
+const ids=['feishu','openclaw-weixin','wecom-openclaw-plugin','whatsapp','a100-mail','memory-core'];
+const entries=c.plugins?.entries||{};
+const policy={paths:c.plugins?.load?.paths||[],entries:Object.fromEntries(ids.map(id=>[id,entries[id]?.enabled]))};
+process.stdout.write(crypto.createHash('sha256').update(JSON.stringify(policy)).digest('hex'));
+NODE
+)"
+  registry_fingerprint="${registry_fingerprint}policy:${policy_fingerprint};"
   marker="$STATE_DIR/extensions/.sta100-preinstalled-registry"
   registered="$(cat "$marker" 2>/dev/null || true)"
   if [[ "$changed" == 1 || "$registry_fingerprint" != "$registered" ]]; then

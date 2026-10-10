@@ -111,7 +111,19 @@ func TestChannelBindingHeaderAndTelegramTokenVisibility(t *testing.T) {
 	checks := []string{
 		`data-action="toggle-channel-secret"`,
 		`data-target="channelToken"`,
+		`data-target="channelSecret"`,
+		`channel==='wecom'?'Bot ID':'Token'`,
+		`class="form-field${channel==='wecom'?' full':''}"><label for="channelToken"`,
+		`class="form-field${channel==='wecom'?' full':''}"><label for="channelSecret"`,
+		`class="form-field${channel==='wecom'?' full':''}"><label for="channelAccount"`,
+		`企业微信需要填写 Bot ID 和 Secret。`,
 		`'toggle-channel-secret':()=>`,
+		`class="model-warning channel-existing-warning"`,
+		`class="channel-warning-icon"`,
+		`class="channel-warning-copy"`,
+		`id="channelAccountSaveStatus"`,
+		`text('企业微信绑定成功', 'WeCom binding successful')`,
+		`function renderChannelAccountSaveStatus(status, title, message)`,
 		`state.whatsappQRCancelPromise`,
 		`state.whatsappQRStartPromise`,
 		`/login/${encodeURIComponent(session.sessionId)}/cancel`,
@@ -119,6 +131,44 @@ func TestChannelBindingHeaderAndTelegramTokenVisibility(t *testing.T) {
 	for _, check := range checks {
 		if !strings.Contains(source, check) {
 			t.Errorf("channel credential/session UI is missing %q", check)
+		}
+	}
+}
+
+func TestChannelBindingFeedbackStylesKeepIconAndCopyAligned(t *testing.T) {
+	raw, err := os.ReadFile("assets/styles.css")
+	if err != nil {
+		t.Fatalf("read frontend styles: %v", err)
+	}
+	styles := string(raw)
+	for _, check := range []string{
+		`.channel-existing-warning {`,
+		`.channel-existing-warning .channel-warning-icon {`,
+		`.channel-existing-warning .channel-warning-copy {`,
+		`.channel-account-save-status.success {`,
+		`.channel-account-save-status[hidden] { display: none; }`,
+	} {
+		if !strings.Contains(styles, check) {
+			t.Errorf("channel binding feedback style is missing %q", check)
+		}
+	}
+}
+
+func TestSettingsHideRestoreAndMemoryControls(t *testing.T) {
+	raw, err := os.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatalf("read frontend source: %v", err)
+	}
+	settings := string(raw)
+	start := strings.Index(settings, "function renderSettings()")
+	end := strings.Index(settings[start:], "function renderSettingsContent(")
+	if start < 0 || end < 0 {
+		t.Fatal("settings renderer not found")
+	}
+	settings = settings[start : start+end]
+	for _, removed := range []string{`data-action="restore-openclaw"`, `data-action="toggle-memory-plugin"`, "OpenClaw 还原", "OpenClaw 记忆"} {
+		if strings.Contains(settings, removed) {
+			t.Errorf("hidden settings control is still rendered: %q", removed)
 		}
 	}
 }
