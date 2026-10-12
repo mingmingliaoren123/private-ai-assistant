@@ -2390,10 +2390,27 @@ func ensureConfiguredProviderModels(config map[string]any, selectedModels []stri
 			entry, _ := item.(map[string]any)
 			id := strings.TrimSpace(stringValue(entry["id"]))
 			modelID := configuredCatalogModelKey(provider, id)
-			managed := stringValue(entry["metadataSource"]) == "models-add" || isLegacyManagedMiniMaxModel(provider, entry)
+			owned := stringValue(entry["metadataSource"]) == "models-add"
+			managed := owned || isLegacyManagedMiniMaxModel(provider, entry)
 			if managed {
 				if selected[modelID] {
-					pruned = append(pruned, configuredCatalogModel(modelID))
+					if owned {
+						// Preserve already-saved model metadata. In particular, the
+						// reasoning default applies when A100 creates a new row, not
+						// when it merely synchronizes an existing selection.
+						pruned = append(pruned, entry)
+					} else {
+						// Legacy MiniMax rows have no ownership marker. Continue the
+						// established migration path before applying later updates, while
+						// retaining their existing reasoning state.
+						migrated := configuredCatalogModel(modelID)
+						if reasoning, present := entry["reasoning"]; present {
+							migrated["reasoning"] = reasoning
+						} else {
+							delete(migrated, "reasoning")
+						}
+						pruned = append(pruned, migrated)
+					}
 				}
 				continue
 			}
@@ -2485,12 +2502,14 @@ func configuredCatalogModel(modelID string) map[string]any {
 		"name":           model.Name,
 		"metadataSource": "models-add",
 		"maxTokens":      modelMaxTokens(model),
+		// OpenClaw treats an omitted value as disabled. A100-managed model
+		// entries default to reasoning enabled when they are added.
+		"reasoning": true,
 	}
 	provider, _, _ := strings.Cut(modelID, "/")
 	if fixedProviderConfigs[provider].NativeModelMetadata {
 		entry["input"] = strings.Split(model.Input, "+")
 		entry["contextWindow"] = model.ContextWindow
-		entry["reasoning"] = model.Reasoning
 		if model.Compat != nil {
 			entry["compat"] = model.Compat
 		}

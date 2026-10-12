@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -106,7 +107,7 @@ func TestLegacyMigrationAndConcurrentAppends(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
-	archives, err := filepath.Glob(filepath.Join(dir, "sta100-web-legacy-*.log"))
+	archives, err := filepath.Glob(filepath.Join(dir, "sta100-web", "sta100-web-legacy-*.log"))
 	if err != nil || len(archives) != 1 {
 		t.Fatal("legacy migration must happen once", archives, err)
 	}
@@ -114,8 +115,12 @@ func TestLegacyMigrationAndConcurrentAppends(t *testing.T) {
 		t.Fatal("legacy content lost")
 	}
 	target, err := os.Readlink(alias)
-	if err != nil || target != "sta100-web-2026-10-10.log" {
+	if err != nil || target != filepath.Join("sta100-web", "sta100-web.log") {
 		t.Fatal(target, err)
+	}
+	serviceAlias, err := os.Readlink(filepath.Join(dir, "sta100-web", "sta100-web.log"))
+	if err != nil || serviceAlias != "sta100-web-2026-10-10.log" {
+		t.Fatal(serviceAlias, err)
 	}
 	content := read(t, alias)
 	for i := 0; i < 12; i++ {
@@ -140,7 +145,7 @@ func TestRolloverWithoutRestartAndLongMessages(t *testing.T) {
 	if _, err := w.Write([]byte(long)); err != nil {
 		t.Fatal(err)
 	}
-	if read(t, filepath.Join(dir, "openclaw-gateway-2026-10-10.log")) != "before midnight\n" || read(t, filepath.Join(dir, "openclaw-gateway.log")) != long {
+	if read(t, filepath.Join(dir, "openclaw-gateway", "openclaw-gateway-2026-10-10.log")) != "before midnight\n" || read(t, filepath.Join(dir, "openclaw-gateway.log")) != long {
 		t.Fatal("rollover lost or truncated output")
 	}
 	// Idle services also rotate through the same maintenance path.
@@ -149,8 +154,27 @@ func TestRolloverWithoutRestartAndLongMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	target, err := os.Readlink(filepath.Join(dir, "openclaw-gateway.log"))
-	if err != nil || target != "openclaw-gateway-2026-10-12.log" {
+	if err != nil || target != filepath.Join("openclaw-gateway", "openclaw-gateway.log") {
 		t.Fatal(target, err)
+	}
+}
+
+func TestPathMigratesManagedRootLogsIntoServiceDirectory(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 10, 10, 12, 0, 0, 0, time.Local)
+	put(t, filepath.Join(dir, "sta100-web-2026-10-09.log"), "older\n")
+	put(t, filepath.Join(dir, "unmanaged-2026-10-09.log"), "leave alone\n")
+	if _, err := Path(dir, "sta100-web", now); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, filepath.Join(dir, "sta100-web", "sta100-web-2026-10-09.log")); got != "older\n" {
+		t.Fatalf("migrated log = %q", got)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "sta100-web-2026-10-09.log")); !os.IsNotExist(err) {
+		t.Fatalf("legacy managed log remains at root: %v", err)
+	}
+	if got := read(t, filepath.Join(dir, "unmanaged-2026-10-09.log")); got != "leave alone\n" {
+		t.Fatalf("unmanaged log changed = %q", got)
 	}
 }
 
@@ -159,7 +183,10 @@ func TestRejectUnsafePathsAndDrainFallback(t *testing.T) {
 	target := filepath.Join(dir, "target")
 	put(t, target, "protected")
 	date := time.Now().Format("2006-01-02")
-	if err := os.Symlink(target, filepath.Join(dir, "sta100-web-"+date+".log")); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, "sta100-web"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, "sta100-web", "sta100-web-"+date+".log")); err != nil {
 		t.Fatal(err)
 	}
 	var fallback bytes.Buffer
@@ -189,7 +216,26 @@ func TestStreamDoesNotTruncateLongOutput(t *testing.T) {
 	if err := Stream(dir, "sta100-web", strings.NewReader(input), &fallback); err != nil {
 		t.Fatal(err)
 	}
-	if read(t, filepath.Join(dir, "sta100-web.log")) != input || fallback.Len() != 0 {
+	content := read(t, filepath.Join(dir, "sta100-web.log"))
+	if !strings.HasPrefix(content, time.Now().Format("2006-01-02")+" ") || !strings.Contains(content, " [INFO] ") || !strings.HasSuffix(content, "final\n") || fallback.Len() != 0 {
 		t.Fatal("stream lost output", fallback.String())
+	}
+}
+
+func TestStreamNormalizesTimestampAndLevel(t *testing.T) {
+	dir := t.TempDir()
+	input := "2026/10/10 16:38:58 server started\n2026-10-10T16:39:00+08:00 [wecom] WARN: disconnected\n"
+	if err := Stream(dir, "sta100-web", strings.NewReader(input), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(read(t, filepath.Join(dir, "sta100-web.log"))), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("line count = %d", len(lines))
+	}
+	if !regexp.MustCompile(`^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[INFO\] server started$`).MatchString(lines[0]) {
+		t.Fatalf("normalized info line = %q", lines[0])
+	}
+	if !regexp.MustCompile(`^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[WARN\] \[wecom\] WARN: disconnected$`).MatchString(lines[1]) {
+		t.Fatalf("normalized warn line = %q", lines[1])
 	}
 }

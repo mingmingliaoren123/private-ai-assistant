@@ -13,6 +13,15 @@ a100_log_path() {
   fi
 }
 
+a100_log_write() {
+  local name="$1"
+  local level="$2"
+  shift 2
+  local path
+  path="$(a100_log_path "$name")"
+  printf '%s [%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$level" "$*" >>"$path"
+}
+
 a100_log_redirect() {
   local name="$1"
   if [[ -x "$ROOT/bin/a100-log" ]]; then

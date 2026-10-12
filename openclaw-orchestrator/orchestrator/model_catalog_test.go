@@ -132,7 +132,7 @@ func TestAddedProviderCatalogMatchesPinnedManifests(t *testing.T) {
 						t.Fatalf("%s reasoning/compat differs from pinned metadata", key)
 					}
 					row := configuredCatalogModel(key)
-					if row["contextWindow"] != native.ContextWindow || row["reasoning"] != native.Reasoning || !reflect.DeepEqual(row["input"], native.Input) {
+					if row["contextWindow"] != native.ContextWindow || row["reasoning"] != true || !reflect.DeepEqual(row["input"], native.Input) {
 						t.Fatalf("%s saved native capabilities differ", key)
 					}
 					savedCompat, _ := json.Marshal(row["compat"])

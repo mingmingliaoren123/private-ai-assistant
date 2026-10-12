@@ -2,12 +2,14 @@
 package dailylog
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -21,6 +23,8 @@ var names = map[string]bool{
 }
 var datedLog = regexp.MustCompile(`^(sta100-web|openclaw-gateway|openclaw-init|desktop-launch|openclaw-restore)(-legacy)?-(\d{4}-\d{2}-\d{2})(\.\d+)?\.log$`)
 var nativeLog = regexp.MustCompile(`^openclaw-(\d{4}-\d{2}-\d{2})(\.\d+)?\.log$`)
+var legacyTimestamp = regexp.MustCompile(`^(?:\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+`)
+var logLevel = regexp.MustCompile(`(?i)\b(DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL)\b`)
 
 func ensureDir(dir string) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -52,6 +56,89 @@ func openAppend(path string) (*os.File, error) {
 	return f, nil
 }
 
+func serviceDir(dir, name string) string {
+	return filepath.Join(dir, name)
+}
+
+func legacyArchiveName(name string, now time.Time) string {
+	return fmt.Sprintf("%s-legacy-%s.%d.log", name, now.Format("2006-01-02"), time.Now().UnixNano())
+}
+
+func moveRegularFile(source, destination string, name string, now time.Time) error {
+	if _, err := os.Lstat(destination); errors.Is(err, os.ErrNotExist) {
+		return os.Rename(source, destination)
+	} else if err != nil {
+		return err
+	}
+	return os.Rename(source, filepath.Join(filepath.Dir(destination), legacyArchiveName(name, now)))
+}
+
+func migrateLegacyRootLogs(dir, name, destinationDir string, now time.Time) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !datedLog.MatchString(entry.Name()) || !strings.HasPrefix(entry.Name(), name+"-") {
+			continue
+		}
+		if err := moveRegularFile(filepath.Join(dir, entry.Name()), filepath.Join(destinationDir, entry.Name()), name, now); err != nil {
+			return err
+		}
+	}
+	alias := filepath.Join(dir, name+".log")
+	info, err := os.Lstat(alias)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode().IsRegular() {
+		return moveRegularFile(alias, filepath.Join(destinationDir, legacyArchiveName(name, now)), name, now)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return os.Remove(alias)
+	}
+	return fmt.Errorf("invalid log alias: %s", alias)
+}
+
+func updateAlias(dir, name, target string, now time.Time) error {
+	alias := filepath.Join(dir, name+".log")
+	if info, err := os.Lstat(alias); err == nil {
+		switch {
+		case info.Mode().IsRegular():
+			if err := os.Rename(alias, filepath.Join(dir, legacyArchiveName(name, now))); err != nil {
+				return err
+			}
+		case info.Mode()&os.ModeSymlink != 0:
+			if err := os.Remove(alias); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("invalid log alias: %s", alias)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".a100-log-link-")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	defer os.Remove(tmpPath)
+	if err := os.Remove(tmpPath); err != nil {
+		return err
+	}
+	if err := os.Symlink(target, tmpPath); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, alias)
+}
+
 // Path prepares a dated file and an atomic compatibility link for old tail commands.
 // A lock serializes first-use migration and concurrent writers' link updates.
 func Path(dir, name string, now time.Time) (string, error) {
@@ -70,42 +157,24 @@ func Path(dir, name string, now time.Time) (string, error) {
 		return "", err
 	}
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	logDir := serviceDir(dir, name)
+	if err := ensureDir(logDir); err != nil {
+		return "", err
+	}
+	if err := migrateLegacyRootLogs(dir, name, logDir, now); err != nil {
+		return "", err
+	}
 	base := name + "-" + now.Format("2006-01-02") + ".log"
-	path := filepath.Join(dir, base)
+	path := filepath.Join(logDir, base)
 	f, err := openAppend(path)
 	if err != nil {
 		return "", err
 	}
 	f.Close()
-	alias := filepath.Join(dir, name+".log")
-	if info, err := os.Lstat(alias); err == nil && info.Mode().IsRegular() {
-		// Preserve legacy contents; their date is the old file's last-write date.
-		archive := fmt.Sprintf("%s-legacy-%s.%d.log", name, info.ModTime().In(now.Location()).Format("2006-01-02"), time.Now().UnixNano())
-		if err := os.Rename(alias, filepath.Join(dir, archive)); err != nil {
-			return "", err
-		}
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	} else if err == nil && info.Mode()&os.ModeSymlink == 0 {
-		return "", fmt.Errorf("invalid log alias: %s", alias)
-	}
-	if target, err := os.Readlink(alias); err == nil && target == base {
-		return path, nil
-	}
-	tmp, err := os.CreateTemp(dir, ".a100-log-link-")
-	if err != nil {
+	if err := updateAlias(logDir, name, base, now); err != nil {
 		return "", err
 	}
-	tmpPath := tmp.Name()
-	tmp.Close()
-	defer os.Remove(tmpPath)
-	if err := os.Remove(tmpPath); err != nil {
-		return "", err
-	}
-	if err := os.Symlink(base, tmpPath); err != nil {
-		return "", err
-	}
-	if err := os.Rename(tmpPath, alias); err != nil {
+	if err := updateAlias(dir, name, filepath.Join(name, name+".log"), now); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -153,6 +222,37 @@ func Cleanup(dir string, now time.Time) error {
 			}
 			if err := os.Remove(filepath.Join(location.dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
 				errs = append(errs, err)
+			}
+		}
+	}
+	for name := range names {
+		location := filepath.Join(dir, name)
+		info, err := os.Lstat(location)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		entries, err := os.ReadDir(location)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, entry := range entries {
+			match := datedLog.FindStringSubmatch(entry.Name())
+			if match == nil || match[1] != name || !entry.Type().IsRegular() {
+				continue
+			}
+			date, err := time.ParseInLocation("2006-01-02", match[3], now.Location())
+			if err == nil && date.Before(cutoff) {
+				if err := os.Remove(filepath.Join(location, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+					errs = append(errs, err)
+				}
 			}
 		}
 	}
@@ -235,6 +335,25 @@ func (w *Writer) Close() error {
 	return err
 }
 
+func formatLogLine(now time.Time, line string) string {
+	hasNewline := strings.HasSuffix(line, "\n")
+	line = strings.TrimSuffix(line, "\n")
+	line = strings.TrimSuffix(line, "\r")
+	line = legacyTimestamp.ReplaceAllString(line, "")
+	level := "INFO"
+	if match := logLevel.FindStringSubmatch(line); len(match) > 1 {
+		level = strings.ToUpper(match[1])
+		if level == "WARNING" {
+			level = "WARN"
+		}
+	}
+	formatted := fmt.Sprintf("%s [%s] %s", now.Format("2006-01-02 15:04:05"), level, line)
+	if hasNewline {
+		return formatted + "\n"
+	}
+	return formatted
+}
+
 // Stream drains stdout/stderr without imposing line-length limits. A logging
 // failure falls back to stderr instead of terminating the application pipe.
 func Stream(dir, name string, input io.Reader, fallback io.Writer) error {
@@ -272,16 +391,17 @@ func Stream(dir, name string, input io.Reader, fallback io.Writer) error {
 			}
 		}
 	}()
-	buf := make([]byte, 32*1024)
+	reader := bufio.NewReader(input)
 	for {
-		n, readErr := input.Read(buf)
-		if n > 0 {
-			written, writeErr := w.Write(buf[:n])
+		line, readErr := reader.ReadString('\n')
+		if len(line) > 0 {
+			formatted := formatLogLine(time.Now(), line)
+			written, writeErr := w.Write([]byte(formatted))
 			if writeErr != nil {
 				fmt.Fprintf(fallback, "A100 log write: %v\n", writeErr)
 			}
-			if written < n {
-				_, _ = fallback.Write(buf[written:n])
+			if written < len(formatted) {
+				_, _ = fallback.Write([]byte(formatted[written:]))
 			}
 		}
 		if readErr != nil {

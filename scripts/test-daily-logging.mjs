@@ -53,6 +53,8 @@ try {
   const result = await new Promise(resolve => first.once('exit', (code, signal) => resolve({ code, signal })));
   assert.deepEqual(result, { code: 17, signal: null }, 'wrapper must preserve exit status');
   await until(() => content(log).includes('first\n'), 'EOF drains final output');
+  assert.match(content(log), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[INFO\] first$/m, 'managed output must include a second-precision timestamp and level');
+  assert.ok(fs.readdirSync(path.join(root, 'logs/sta100-web')).some(name => /^sta100-web-\d{4}-\d{2}-\d{2}\.log$/.test(name)), 'service log must be stored in its own directory');
 
   const pidFile = path.join(root, 'app.pid');
   const child = spawn(wrapper, ['sta100-web', 'bash', '-c', 'trap \'printf "shutdown-tail\\n"; exit 0\' TERM; printf "%s" "$$" > "$1"; printf "ready\\n"; while :; do sleep 0.05; done', 'app', pidFile], { detached: true, stdio: 'ignore' });

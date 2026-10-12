@@ -35,8 +35,12 @@ func TestApplyModelMutationAddsFirstModelAndNativeCredential(t *testing.T) {
 	if deepseek["apiKey"] != "sk-deepseek-test-value" {
 		t.Fatalf("native provider API key was not stored")
 	}
-	if findConfiguredProviderModelForTest(providers, "deepseek", "deepseek-v4-pro") == nil {
+	deepseekModel := findConfiguredProviderModelForTest(providers, "deepseek", "deepseek-v4-pro")
+	if deepseekModel == nil {
 		t.Fatalf("provider model row missing: %#v", deepseek["models"])
+	}
+	if reasoning, ok := deepseekModel["reasoning"].(bool); !ok || !reasoning {
+		t.Fatalf("new A100 model reasoning = %#v, want true", deepseekModel["reasoning"])
 	}
 	profiles := nestedObject(t, nestedObject(t, config, "auth"), "profiles")
 	if _, exists := profiles["deepseek:default"]; exists {
@@ -71,6 +75,39 @@ func TestApplyModelMutationAddsSecondModelWithoutChangingDefault(t *testing.T) {
 	minimax := findConfiguredProviderModelForTest(providers, "minimax", "MiniMax-M3")
 	if minimax == nil || positiveInt(minimax["maxTokens"]) != 131072 {
 		t.Fatalf("MiniMax model must have its native maxTokens value: %#v", minimax)
+	}
+}
+
+func TestModelSynchronizationDoesNotChangeExistingReasoningSetting(t *testing.T) {
+	config := modelMutationTestConfig()
+	providers := nestedObject(t, nestedObject(t, config, "models"), "providers")
+	existing := findConfiguredProviderModelForTest(providers, "deepseek", "deepseek-v4-pro")
+	if existing == nil {
+		t.Fatal("test model row missing")
+	}
+	existing["reasoning"] = false
+	ensureConfiguredProviderModels(config, []string{"deepseek/deepseek-v4-pro", "minimax/MiniMax-M3"})
+	if got := findConfiguredProviderModelForTest(providers, "deepseek", "deepseek-v4-pro")["reasoning"]; got != false {
+		t.Fatalf("existing reasoning = %#v, want false preserved", got)
+	}
+}
+
+func TestLegacyModelMigrationPreservesMissingReasoningSetting(t *testing.T) {
+	config := map[string]any{
+		"models": map[string]any{"providers": map[string]any{
+			"minimax": map[string]any{"models": []any{map[string]any{
+				"api": "anthropic-messages", "id": "MiniMax-M3", "name": "MiniMax M3",
+			}}},
+		}},
+	}
+	ensureConfiguredProviderModels(config, []string{"minimax/MiniMax-M3"})
+	providers := nestedObject(t, nestedObject(t, config, "models"), "providers")
+	migrated := findConfiguredProviderModelForTest(providers, "minimax", "MiniMax-M3")
+	if migrated == nil {
+		t.Fatal("legacy MiniMax row was not migrated")
+	}
+	if _, exists := migrated["reasoning"]; exists {
+		t.Fatalf("legacy missing reasoning was changed: %#v", migrated["reasoning"])
 	}
 }
 

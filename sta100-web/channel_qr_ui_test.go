@@ -230,3 +230,40 @@ func TestWhatsAppBindingMessagesAreLocalized(t *testing.T) {
 		}
 	}
 }
+
+func TestChannelSearchFiltersOnlyLocalizedChannelNamesWithoutReplacingInput(t *testing.T) {
+	raw, err := os.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatalf("read frontend source: %v", err)
+	}
+	js := string(raw)
+	checks := []string{
+		"function localizedChannelNames(channel)",
+		"return normalizeSearch([channel?.name,...localizedChannelNames(channel)].filter(Boolean).join(' '));",
+		"function refreshChannelSearchResults()",
+		"id=\"channelSearchResults\"",
+		"state.channelSearch=e.target.value; refreshChannelSearchResults();",
+	}
+	for _, check := range checks {
+		if !strings.Contains(js, check) {
+			t.Errorf("channel search behavior is missing %q", check)
+		}
+	}
+	if strings.Contains(js, "[channel.id,channel.name,channel.description,channel.origin,channel.status]") {
+		t.Fatal("channel search must not match IDs, descriptions, origins, or statuses")
+	}
+	if strings.Contains(js, "state.channelSearch=e.target.value; renderPage()") {
+		t.Fatal("channel search input must not replace itself while the user is typing")
+	}
+}
+
+func TestWeComBindingDialogStatesOneToOneBinding(t *testing.T) {
+	raw, err := os.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatalf("read frontend source: %v", err)
+	}
+	js := string(raw)
+	if !strings.Contains(js, "channel === 'wecom' ? text('一个企业微信账户只能绑定一个 OpenClaw，一个 OpenClaw 同时只能绑定一个企业微信账户。'") {
+		t.Fatal("WeCom binding dialog must state the one-to-one binding constraint")
+	}
+}

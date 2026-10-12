@@ -2659,10 +2659,33 @@ function renderChannelSettings() {
   const channels = state.openClawChannels || [];
   if (state.openClawChannelsLoading && !channels.length) return `<section class="panel"><div class="empty-state">${icon('loader-circle')}<div><h3>${text('正在读取 OpenClaw 通道目录', 'Loading OpenClaw channel catalog')}</h3><p>${text('读取当前固定版本支持的聊天通道和账号状态。', 'Reading supported chat channels and account status from the pinned OpenClaw version.')}</p></div></div></section>`;
   if (state.openClawChannelsError && !channels.length) return `<section class="panel"><header class="panel-head"><div><h3>💬 ${text('通道绑定', 'Channel Binding')}</h3><p>${text('OpenClaw 通道目录未能加载。', 'OpenClaw channel catalog could not be loaded.')}</p></div><button class="icon-button" data-action="refresh-openclaw-channels" title="${text('重试读取通道', 'Retry channels')}" aria-label="${text('重试读取通道', 'Retry channels')}">${icon('refresh-cw')}</button></header><div class="model-warning error"><span>${icon('triangle-alert')} ${text('通道读取失败', 'Channel load failed')}：${escapeHTML(state.openClawChannelsError)}</span></div><div class="empty-state"><p>${text('请重试；如果仍失败，请检查 OpenClaw CLI 和服务状态。', 'Retry; if it still fails, check OpenClaw CLI and service status.')}</p></div></section>`;
+  const { visibleChannels } = channelSearchResults();
+  return `<section class="panel"><header class="panel-head"><div><h3>💬 ${text('通道绑定', 'Channel Binding')}</h3></div><div class="inline-actions"><button class="icon-button" data-action="refresh-openclaw-channels">${icon('refresh-cw')}</button></div></header><div class="model-warning model-warning-inline"><span>${icon('info')}</span><span>${text('若需要更多的通道绑定，请进入 OpenClaw 界面进行通道下载和绑定。', 'For additional channels, open the OpenClaw interface to download and bind them.')}</span></div><div class="settings-filter-row"><label class="field-search">${icon('search')}<input id="channelSearch" value="${escapeAttr(state.channelSearch)}" placeholder="${text('搜索通道', 'Search channels')}"></label><span id="channelSearchResultCount" class="result-count">${channelSearchResultCount(visibleChannels.length, channels.length)}</span></div><div id="channelSearchResults" class="settings-subsection">${renderChannelSearchRows(visibleChannels)}</div></section>`;
+}
+
+function channelSearchResults() {
+  const channels = state.openClawChannels || [];
   const query = normalizeSearch(state.channelSearch);
   const orderedChannels = [...channels].sort(compareChannelDisplayOrder);
-  const visibleChannels = query ? orderedChannels.filter(channel=>channelSearchText(channel).includes(query)) : orderedChannels;
-  return `<section class="panel"><header class="panel-head"><div><h3>💬 ${text('通道绑定', 'Channel Binding')}</h3></div><div class="inline-actions"><button class="icon-button" data-action="refresh-openclaw-channels">${icon('refresh-cw')}</button></div></header><div class="model-warning model-warning-inline"><span>${icon('info')}</span><span>${text('若需要更多的通道绑定，请进入 OpenClaw 界面进行通道下载和绑定。', 'For additional channels, open the OpenClaw interface to download and bind them.')}</span></div><div class="settings-filter-row"><label class="field-search">${icon('search')}<input id="channelSearch" value="${escapeAttr(state.channelSearch)}" placeholder="${text('搜索通道', 'Search channels')}"></label><span class="result-count">${text(`当前显示 ${visibleChannels.length}/${channels.length} 个通道`, `Showing ${visibleChannels.length}/${channels.length} channels`)}</span></div><div class="settings-subsection">${visibleChannels.map(renderChannelSettingRow).join('')||`<div class="empty-state"><p>${text('暂无可用通道', 'No channels available')}</p></div>`}</div></section>`;
+  return { channels, visibleChannels: query ? orderedChannels.filter(channel=>channelSearchText(channel).includes(query)) : orderedChannels };
+}
+
+function channelSearchResultCount(visibleCount, totalCount) {
+  return text(`当前显示 ${visibleCount}/${totalCount} 个通道`, `Showing ${visibleCount}/${totalCount} channels`);
+}
+
+function renderChannelSearchRows(channels) {
+  return channels.map(renderChannelSettingRow).join('') || `<div class="empty-state"><p>${text('暂无可用通道', 'No channels available')}</p></div>`;
+}
+
+function refreshChannelSearchResults() {
+  const { channels, visibleChannels } = channelSearchResults();
+  const count = document.getElementById('channelSearchResultCount');
+  const rows = document.getElementById('channelSearchResults');
+  if (!count || !rows) return;
+  count.textContent = channelSearchResultCount(visibleChannels.length, channels.length);
+  rows.innerHTML = renderChannelSearchRows(visibleChannels);
+  applyIcons();
 }
 
 function renderChannelAccountRow(channel) {
@@ -2967,6 +2990,11 @@ function channelLabel(channel) {
 }
 
 function localizedChannelName(channel) {
+  const [zh, en] = localizedChannelNames(channel);
+  return text(zh, en);
+}
+
+function localizedChannelNames(channel) {
   const id = String(channel?.id || channel || '').toLowerCase();
   const names = {
     'openclaw-weixin': ['微信', 'WeChat'],
@@ -2978,8 +3006,7 @@ function localizedChannelName(channel) {
     whatsapp: ['WhatsApp', 'WhatsApp'],
   };
   const pair = names[id];
-  if (pair) return text(pair[0], pair[1]);
-  return channel?.name || id;
+  return pair || [channel?.name || id];
 }
 
 function channelSkillAgentNames() {
@@ -3037,7 +3064,7 @@ async function deleteChannelSkillRoute(id) {
 }
 
 function channelSearchText(channel) {
-  return normalizeSearch([channel.id,channel.name,channel.description,channel.origin,channel.status].join(' '));
+  return normalizeSearch([channel?.name,...localizedChannelNames(channel)].filter(Boolean).join(' '));
 }
 
 function compareChannelDisplayOrder(left, right) {
@@ -4012,7 +4039,7 @@ function openChannelBinding(channel) {
     body:`<div class="channel-binding-layout">
       ${!installed?`<div class="model-warning"><span>${icon('triangle-alert')} ${text('当前通道包尚未安装，请先返回列表安装。','This channel package is not installed. Return to the list and install it first.')}</span></div>`:''}
       ${channel==='wecom' && info?.lastError && !isChannelNoiseError(info.lastError)?`<div class="channel-inline-status error">${icon('triangle-alert')}<span>${escapeHTML(channelLocalizedMessage(info.lastError))}</span></div>`:''}
-      <section class="channel-binding-instructions"><div class="channel-section-title"><strong>${isTelegram?text('配置流程','Setup flow'):text('绑定方式','Binding method')}</strong><span>${isTelegram?text('账号 → 连接 → 配对','Account → Connection → Pairing'):isQR?text('扫码授权','QR authorization'):isLogin?text('OpenClaw 登录','OpenClaw login'):text('账号配置','Account setup')}</span></div><p>${isQR ? (isWeixin ? text('请使用微信扫描下方二维码并确认登录。登录完成后，系统会自动写入 OpenClaw、启动账号连接并复核就绪状态。','Scan the QR code with WeChat and confirm login. After approval, the system writes to OpenClaw, starts the account connection, and verifies readiness.') : isWhatsApp ? text('请在 WhatsApp 的“已关联设备”中扫描下方二维码。手机确认关联后无需再次扫码，系统会自动保存凭据并建立连接。','Open WhatsApp > Linked Devices and scan the QR code below. After confirming on the phone, do not scan again; credentials and the account connection will be completed automatically.') : text('请使用飞书移动端扫描下方二维码并确认授权。授权完成后，系统会自动写入 OpenClaw、启动账号连接并复核就绪状态。','Scan the QR code with the Feishu mobile app and confirm authorization. After approval, the system writes to OpenClaw, starts the account connection, and verifies readiness.')) : isLogin ? text('点击登录后，系统会调用 OpenClaw 的通道登录流程；如果 OpenClaw 返回二维码、网页登录或终端提示，请按返回提示完成。','After you click login, the system will call the OpenClaw channel login flow. If OpenClaw returns a QR code, web login, or terminal prompt, follow the returned instructions.') : channel === 'telegram' ? text('先保存 Bot Token 并确认连接，再向机器人发送一条私聊消息，最后在本弹窗批准配对。弹窗会保持打开并自动检查请求。','Save the Bot Token and confirm the connection, then send the bot a direct message and approve the pairing in this dialog. The dialog stays open and checks automatically.') : text('填写该通道所需的账号凭据，系统会调用 OpenClaw channels add 写入配置。','Fill in the credentials required by this channel. The system will call OpenClaw channels add to write the configuration.')} </p>${alreadyBound?`<div class="model-warning channel-existing-warning"><span class="channel-warning-icon">${icon('info')}</span><span class="channel-warning-copy">${isWhatsApp?text('当前已有 WhatsApp 账号。为避免重复连接，打开弹窗不会自动生成二维码；请明确选择“绑定新账号”或“重新绑定已有账号”。','WhatsApp accounts are already linked. To avoid duplicate connections, opening this dialog does not generate a QR automatically; explicitly choose “Bind new account” or “Rebind”.'):isTelegram?text('已进入现有 Telegram 账号的连接和私聊配对管理。只有明确点击“添加新账号”时才会创建新的账号标识。','You are managing an existing Telegram account and its direct-message pairing. A new account ID is created only after you explicitly click “Add account”.'):text('当前通道已有绑定账号；重新绑定会按 OpenClaw 通道规则覆盖或新增账号，建议先确认是否需要更换账号。','This channel already has bound accounts. Rebinding may overwrite or add accounts according to OpenClaw channel rules, so confirm before proceeding.')}</span></div>`:''}</section>
+      <section class="channel-binding-instructions"><div class="channel-section-title"><strong>${isTelegram?text('配置流程','Setup flow'):text('绑定方式','Binding method')}</strong><span>${isTelegram?text('账号 → 连接 → 配对','Account → Connection → Pairing'):isQR?text('扫码授权','QR authorization'):isLogin?text('OpenClaw 登录','OpenClaw login'):text('账号配置','Account setup')}</span></div><p>${isQR ? (isWeixin ? text('请使用微信扫描下方二维码并确认登录。登录完成后，系统会自动写入 OpenClaw、启动账号连接并复核就绪状态。','Scan the QR code with WeChat and confirm login. After approval, the system writes to OpenClaw, starts the account connection, and verifies readiness.') : isWhatsApp ? text('请在 WhatsApp 的“已关联设备”中扫描下方二维码。手机确认关联后无需再次扫码，系统会自动保存凭据并建立连接。','Open WhatsApp > Linked Devices and scan the QR code below. After confirming on the phone, do not scan again; credentials and the account connection will be completed automatically.') : text('请使用飞书移动端扫描下方二维码并确认授权。授权完成后，系统会自动写入 OpenClaw、启动账号连接并复核就绪状态。','Scan the QR code with the Feishu mobile app and confirm authorization. After approval, the system writes to OpenClaw, starts the account connection, and verifies readiness.')) : isLogin ? text('点击登录后，系统会调用 OpenClaw 的通道登录流程；如果 OpenClaw 返回二维码、网页登录或终端提示，请按返回提示完成。','After you click login, the system will call the OpenClaw channel login flow. If OpenClaw returns a QR code, web login, or terminal prompt, follow the returned instructions.') : channel === 'telegram' ? text('先保存 Bot Token 并确认连接，再向机器人发送一条私聊消息，最后在本弹窗批准配对。弹窗会保持打开并自动检查请求。','Save the Bot Token and confirm the connection, then send the bot a direct message and approve the pairing in this dialog. The dialog stays open and checks automatically.') : channel === 'wecom' ? text('一个企业微信账户只能绑定一个 OpenClaw，一个 OpenClaw 同时只能绑定一个企业微信账户。','A WeCom account can be bound to only one OpenClaw instance, and an OpenClaw instance can have only one WeCom account bound at a time.') : text('填写该通道所需的账号凭据，系统会调用 OpenClaw channels add 写入配置。','Fill in the credentials required by this channel. The system will call OpenClaw channels add to write the configuration.')} </p>${alreadyBound?`<div class="model-warning channel-existing-warning"><span class="channel-warning-icon">${icon('info')}</span><span class="channel-warning-copy">${isWhatsApp?text('当前已有 WhatsApp 账号。为避免重复连接，打开弹窗不会自动生成二维码；请明确选择“绑定新账号”或“重新绑定已有账号”。','WhatsApp accounts are already linked. To avoid duplicate connections, opening this dialog does not generate a QR automatically; explicitly choose “Bind new account” or “Rebind”.'):isTelegram?text('已进入现有 Telegram 账号的连接和私聊配对管理。只有明确点击“添加新账号”时才会创建新的账号标识。','You are managing an existing Telegram account and its direct-message pairing. A new account ID is created only after you explicitly click “Add account”.'):text('当前通道已有绑定账号；重新绑定会按 OpenClaw 通道规则覆盖或新增账号，建议先确认是否需要更换账号。','This channel already has bound accounts. Rebinding may overwrite or add accounts according to OpenClaw channel rules, so confirm before proceeding.')}</span></div>`:''}</section>
       <div class="form-grid channel-binding-fields">
         ${isTelegram?`<div class="form-field full"><label for="channelAccount">${text('1. Telegram 账号','1. Telegram account')}</label><div class="channel-rebind-control" id="telegramAccountControl"></div><small id="telegramAccountHint"></small></div>`:`<div class="form-field${channel==='wecom'?' full':''}"><label for="channelAccount">${isWhatsApp && alreadyBound ? text('新账号标识','New account ID') : text('账号','Account')}</label><input class="input" id="channelAccount" value="${escapeAttr(account)}" placeholder="${text('OpenClaw 账号标识','OpenClaw account ID')}"></div>`}
         ${isWhatsApp&&configuredAccounts.length?`<div class="form-field"><label for="whatsappRebindAccount">${text('重新绑定已有账号','Rebind an existing account')}</label><div class="channel-rebind-control"><select class="select" id="whatsappRebindAccount">${configuredAccounts.map(id=>`<option value="${escapeAttr(id)}">${escapeHTML(id)}</option>`).join('')}</select><button type="button" class="button danger" data-action="rebind-whatsapp-account">${icon('refresh-cw')}${text('重新绑定','Rebind')}</button></div></div>`:''}
@@ -4901,7 +4928,7 @@ function wirePageSpecific() {
   const modelVersionSelect = document.getElementById('modelVersionSelect');
   if (modelVersionSelect) modelVersionSelect.addEventListener('change', updateModelSelection);
   const channelSearch = document.getElementById('channelSearch');
-  if (channelSearch) channelSearch.addEventListener('input', e => { state.channelSearch=e.target.value; renderPage(); requestAnimationFrame(()=>{ const input=document.getElementById('channelSearch'); if(input){input.focus();input.setSelectionRange(input.value.length,input.value.length);} }); });
+  if (channelSearch) channelSearch.addEventListener('input', e => { state.channelSearch=e.target.value; refreshChannelSearchResults(); });
   const fileSearch = document.getElementById('fileSearch');
   if (fileSearch) fileSearch.addEventListener('input', e => { state.fileSearch=e.target.value; renderPage(); requestAnimationFrame(()=>{ const input=document.getElementById('fileSearch'); if(input){input.focus();input.setSelectionRange(input.value.length,input.value.length);} }); });
   document.querySelectorAll('[data-select-all]').forEach(header => {

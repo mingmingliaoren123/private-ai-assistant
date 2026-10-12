@@ -137,6 +137,7 @@ if [[ -f "$ROOT/scripts/logging.sh" ]]; then
   source "$ROOT/scripts/logging.sh"
 else
   a100_log_path() { printf '%s/%s.log\n' "$LOG_DIR" "$1"; }
+  a100_log_write() { printf '%s [%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$2" "$3" >>"$(a100_log_path "$1")"; }
 fi
 DATA_DIR="$ROOT/data"
 RUN_DIR="$ROOT/.run"
@@ -362,7 +363,7 @@ openclaw_gateway_status_text() {
 
 bootstrap_openclaw_state_unlocked() {
   OPENCLAW_INIT_LOG="$(a100_log_path openclaw-init)"
-  printf '%s OpenClaw static initialization started\n' "$(date -Iseconds)" >>"$OPENCLAW_INIT_LOG" || echo 'A100 init log write failed' >&2
+  a100_log_write openclaw-init INFO 'OpenClaw static initialization started' || echo 'A100 init log write failed' >&2
   if [[ -x "$ROOT/openclaw/scripts/bootstrap-state.sh" ]]; then
     if [[ -x "$ROOT/bin/a100-log" ]]; then
       OPENCLAW_REPO="$ROOT/openclaw" "$ROOT/scripts/run-with-logs.sh" openclaw-init "$ROOT/openclaw/scripts/bootstrap-state.sh"
@@ -397,7 +398,7 @@ JSON
   # packaged plugin preparation; the Gateway creates a pristine canonical
   # database under the same systemd start transaction.
   OPENCLAW_INIT_LOG="$(a100_log_path openclaw-init)"
-  printf '%s OpenClaw static initialization completed\n' "$(date -Iseconds)" >>"$OPENCLAW_INIT_LOG" || echo 'A100 init log write failed' >&2
+  a100_log_write openclaw-init INFO 'OpenClaw static initialization completed' || echo 'A100 init log write failed' >&2
 }
 
 bootstrap_openclaw_state() {
@@ -454,13 +455,13 @@ while [[ ! -e "$GATEWAY_SUPERVISOR_STOP_FILE" ]]; do
   "$OPENCLAW_BIN" gateway --port "$OPENCLAW_GATEWAY_PORT"
   status=$?
   [[ -e "$GATEWAY_SUPERVISOR_STOP_FILE" ]] && exit 0
-  printf '%s OpenClaw gateway exited with status %s; retrying in 5s\n' "$(date -Iseconds)" "$status"
+  printf 'WARNING: OpenClaw gateway exited with status %s; retrying in 5s\n' "$status"
   sleep 5
   done
 SUPERVISOR_EOF
   chmod 700 "$GATEWAY_SUPERVISOR_SCRIPT"
   export GATEWAY_SUPERVISOR_STOP_FILE OPENCLAW_BIN OPENCLAW_GATEWAY_PORT LOG_DIR
-  printf '%s start request at %s\n' "openclaw-gateway" "$(date -Iseconds)" >>"$(a100_log_path openclaw-gateway)" || echo 'A100 gateway log write failed' >&2
+  a100_log_write openclaw-gateway INFO 'OpenClaw Gateway start requested' || echo 'A100 gateway log write failed' >&2
   if [[ -x "$ROOT/bin/a100-log" ]]; then
     nohup setsid "$ROOT/scripts/run-with-logs.sh" openclaw-gateway "$GATEWAY_SUPERVISOR_SCRIPT" >/dev/null 2>&1 </dev/null &
   else
@@ -556,7 +557,7 @@ start() {
   # The configuration UI does not depend on the gateway being ready. Starting
   # it immediately keeps the desktop launcher responsive while OpenClaw loads
   # its bundled plugins in the background.
-  printf '%s start request at %s\n' "sta100-web" "$(date -Iseconds)" >>"$(a100_log_path sta100-web)" || echo 'A100 web log write failed' >&2
+  a100_log_write sta100-web INFO 'A100 web service start requested' || echo 'A100 web log write failed' >&2
   if [[ -x "$ROOT/bin/a100-log" ]]; then
     nohup setsid "$ROOT/scripts/run-with-logs.sh" sta100-web "$BIN" -addr "$STA100_ADDR" >/dev/null 2>&1 </dev/null &
   else
@@ -874,9 +875,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PORT="${STA100_PORT:-18080}"
 export STA100_OPEN_BROWSER=0
 LOG_DIR="$ROOT/logs"
-LOG_FILE="$LOG_DIR/desktop-launch.log"
 mkdir -p "$LOG_DIR"
-exec >>"$LOG_FILE" 2>&1
+if [[ -f "$ROOT/scripts/logging.sh" ]]; then
+  source "$ROOT/scripts/logging.sh"
+  a100_log_redirect desktop-launch
+else
+  exec >>"$LOG_DIR/desktop-launch.log" 2>&1
+fi
 printf '%s desktop launch requested\n' "$(date -Iseconds)"
 "$ROOT/scripts/sta100.sh" start >/dev/null
 web_ready=false
