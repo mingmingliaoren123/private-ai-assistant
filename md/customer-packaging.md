@@ -4,7 +4,7 @@
 
 | Profile | 用途 | Logo | 系统页邮箱 | 网站 |
 | --- | --- | --- | --- | --- |
-| `anfu` | 默认安富华方式，保持现有行为 | `logo.jpeg` | `support@avwainfo.com` | 显示 `https://www.avwainfo.com` |
+| `anfu` | 默认安富华方式，Logo 与图标统一维护 | `info/anfu/安富华logo.png` | `support@avwainfo.com` | 显示 `https://www.avwainfo.com` |
 | `huafu` | 华富电子方式 | `info/huafu/华富电子logo.png` | `wangxl@dg-huafu.cn` | 不显示 |
 
 ## 打包

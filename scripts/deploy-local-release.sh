@@ -2,6 +2,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT/scripts/version.sh"
+PROJECT_VERSION="$(a100_project_version "$ROOT")"
 RELEASE_DIR="${RELEASE_DIR:-$ROOT/release/sta100-release}"
 GOOS="${GOOS:-linux}"
 GOARCH="${GOARCH:-arm64}"
@@ -1195,7 +1197,7 @@ build_binaries() {
   fi
   echo "building sta100-web..."
   mkdir -p "$RELEASE_DIR/bin"
-  local build_version="${A100_VERSION:-1.0.0}"
+  local build_version="$PROJECT_VERSION"
   local build_time="${A100_BUILD_TIME:-$(date -Iseconds)}"
   (cd "$STA100_WEB_DIR" && CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w -X=main.appVersion=$build_version -X=main.appBuildTime=$build_time" -o "$RELEASE_DIR/bin/sta100-web" .)
 }

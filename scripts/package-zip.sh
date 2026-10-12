@@ -2,8 +2,10 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT/scripts/version.sh"
+VERSION="$(a100_project_version "$ROOT")"
 RELEASE_DIR="${RELEASE_DIR:-$ROOT/release/sta100-release}"
-ARCHIVE_PATH="${ARCHIVE_PATH:-$ROOT/release/a100-private-ai-assistant-linux-arm64.zip}"
+ARCHIVE_PATH="${ARCHIVE_PATH:-$ROOT/release/a100-private-ai-assistant-${VERSION}-linux-arm64.zip}"
 REBUILD_RELEASE="${STA100_PACKAGE_REBUILD_RELEASE:-0}"
 
 if [[ "$REBUILD_RELEASE" == "1" ]]; then

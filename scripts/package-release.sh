@@ -2,8 +2,10 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT/scripts/version.sh"
+VERSION="$(a100_project_version "$ROOT")"
 RELEASE_DIR="${RELEASE_DIR:-$ROOT/release/sta100-release}"
-ARCHIVE_NAME="${ARCHIVE_NAME:-a100-private-ai-assistant-linux-arm64-$(date +%Y%m%d-%H%M%S).tar.gz}"
+ARCHIVE_NAME="${ARCHIVE_NAME:-a100-private-ai-assistant-${VERSION}-linux-arm64-$(date +%Y%m%d-%H%M%S).tar.gz}"
 ARCHIVE_PATH="${ARCHIVE_PATH:-$ROOT/release/$ARCHIVE_NAME}"
 REBUILD_RELEASE="${STA100_PACKAGE_REBUILD_RELEASE:-1}"
 

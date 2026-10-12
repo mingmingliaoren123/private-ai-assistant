@@ -231,6 +231,28 @@ func TestWhatsAppBindingMessagesAreLocalized(t *testing.T) {
 	}
 }
 
+func TestWeComChannelMessagesAreLocalizedForEnglishUI(t *testing.T) {
+	source, err := os.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatalf("read frontend source: %v", err)
+	}
+	js := string(source)
+	checks := []string{
+		"['企业微信 Bot 已被另一实例连接，当前连接已被服务端断开。请停止其它设备、旧部署或测试环境中使用同一 Bot ID 的企业微信通道；仅保留一个实例后，再重启当前 OpenClaw Gateway。', 'This WeCom Bot is connected by another instance",
+		"['企业微信认证失败：Bot ID 或 Secret 无效，请从企业微信管理后台重新复制后重试', 'WeCom authentication failed:",
+		"['企业微信配置已保存，连接尚未确认；请稍后查看通道状态，无需重复保存。', 'WeCom configuration was saved",
+		"['读取企业微信原配置失败:', 'Failed to read the existing WeCom configuration:']",
+		"['刷新企业微信插件注册表失败:', 'Failed to refresh the WeCom plugin registry:']",
+		"['恢复保存前企业微信配置失败:', 'Failed to restore the previous WeCom configuration:']",
+		"['已恢复保存前配置，但 Gateway 恢复失败:', 'The previous configuration was restored, but the Gateway failed to recover:']",
+	}
+	for _, check := range checks {
+		if !strings.Contains(js, check) {
+			t.Errorf("frontend WeCom localization is missing %q", check)
+		}
+	}
+}
+
 func TestChannelSearchFiltersOnlyLocalizedChannelNamesWithoutReplacingInput(t *testing.T) {
 	raw, err := os.ReadFile("assets/app.js")
 	if err != nil {

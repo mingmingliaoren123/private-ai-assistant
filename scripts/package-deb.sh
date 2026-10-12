@@ -6,7 +6,8 @@ set -euo pipefail
 # supported Node.js runtime as a Debian dependency.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${A100_VERSION:-1.0.0}"
+source "$ROOT/scripts/version.sh"
+VERSION="$(a100_project_version "$ROOT")"
 ARCH="${A100_DEB_ARCH:-arm64}"
 CUSTOMER_PROFILE="${A100_CUSTOMER_PROFILE:-anfu}"
 case "$ARCH" in
@@ -42,7 +43,6 @@ echo "building latest repository code..."
 TARGET_NODE_MODULES="${OPENCLAW_NODE_MODULES_DIR:-$ROOT/.deps/openclaw/linux-$TARGET_GOARCH}"
 [[ -d "$TARGET_NODE_MODULES" ]] || "$ROOT/scripts/prepare-openclaw-deps.sh" "$TARGET_GOARCH"
 STA100_DEPLOY_START=0 STA100_OPEN_BROWSER=0 A100_SKIP_RECOVERY_ARCHIVE=1 GOOS=linux GOARCH="$TARGET_GOARCH" \
-  A100_VERSION="$VERSION" \
   OPENCLAW_NODE_MODULES_DIR="$TARGET_NODE_MODULES" \
   RELEASE_DIR="$WORK_DIR/release" \
   "$ROOT/scripts/deploy-local-release.sh" >/dev/null
