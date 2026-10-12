@@ -6,6 +6,23 @@ import (
 	"testing"
 )
 
+func TestWeComDuplicateConnectionIsVisibleInChannelUI(t *testing.T) {
+	raw, err := os.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatalf("read frontend source: %v", err)
+	}
+	source := string(raw)
+	for _, check := range []string{
+		"await refreshChannelStatus('wecom')",
+		"const weComConflict = channel.id === 'wecom' && channel.lastError",
+		"channel==='wecom' && info?.lastError && !isChannelNoiseError(info.lastError)",
+	} {
+		if !strings.Contains(source, check) {
+			t.Errorf("WeCom duplicate connection UI is missing %q", check)
+		}
+	}
+}
+
 func TestChannelQRModalCloseGuardCoversUserClosePaths(t *testing.T) {
 	source, err := os.ReadFile("assets/app.js")
 	if err != nil {

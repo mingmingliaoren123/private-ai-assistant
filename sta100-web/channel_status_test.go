@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestNormalizeChannelStatusResponsePreservesNotInstalledState(t *testing.T) {
 	raw := map[string]any{
@@ -66,5 +69,30 @@ func TestNormalizeChannelStatusResponseDoesNotHideExplicitAccountError(t *testin
 	}
 	if got := result["label"]; got != "通道异常" {
 		t.Fatalf("label = %v, want 通道异常", got)
+	}
+}
+
+func TestNormalizeChannelStatusResponseExplainsWeComDuplicateConnection(t *testing.T) {
+	raw := map[string]any{
+		"channels": map[string]any{"wecom": map[string]any{"configured": true, "running": false}},
+		"channelAccounts": map[string]any{
+			"wecom": []any{map[string]any{
+				"accountId": "default", "configured": true, "running": false,
+				"lastError": "Kicked by server: a new connection was established elsewhere.",
+			}},
+		},
+	}
+
+	result := normalizeChannelStatusResponse("wecom", raw)
+	message, _ := result["lastError"].(string)
+	if !strings.Contains(message, "另一实例连接") || !strings.Contains(message, "同一 Bot ID") {
+		t.Fatalf("WeCom duplicate connection message = %q", message)
+	}
+	if got := result["label"]; got != "通道异常" {
+		t.Fatalf("label = %v, want 通道异常", got)
+	}
+	accounts := result["accounts"].([]map[string]any)
+	if got, _ := accounts[0]["lastError"].(string); got != message {
+		t.Fatalf("account error = %q, want %q", got, message)
 	}
 }

@@ -1095,6 +1095,9 @@ func normalizeChannelStatusResponse(channel string, raw map[string]any) map[stri
 				if channel == "telegram" {
 					accountLastError = telegramChannelDiagnostic(accountLastError)
 				}
+				if channel == "wecom" {
+					accountLastError = weComChannelDiagnostic(accountLastError)
+				}
 				accountLastInboundAt := channelStatusValueString(account["lastInboundAt"])
 				accountLastOutboundAt := channelStatusValueString(account["lastOutboundAt"])
 				normalizedAccountError := normalizeChannelLastError(accountLastError)
@@ -1152,6 +1155,9 @@ func normalizeChannelStatusResponse(channel string, raw map[string]any) map[stri
 		if lastError == "" && queryError != "" {
 			lastError = telegramChannelDiagnostic(queryError)
 		}
+	}
+	if channel == "wecom" {
+		lastError = weComChannelDiagnostic(lastError)
 	}
 	if strings.TrimSpace(lastError) == "" {
 		lastError = accountError
@@ -1222,6 +1228,22 @@ func telegramChannelDiagnostic(value string) string {
 	default:
 		return value
 	}
+}
+
+// weComChannelDiagnostic turns the connector's explicit single-connection
+// rejection into an operator action. It does not change the connector state.
+func weComChannelDiagnostic(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	lower := strings.ToLower(value)
+	if strings.Contains(lower, "kicked by server") ||
+		strings.Contains(lower, "new connection was established elsewhere") ||
+		strings.Contains(lower, "disconnected_event") {
+		return "企业微信 Bot 已被另一实例连接，当前连接已被服务端断开。请停止其它设备、旧部署或测试环境中使用同一 Bot ID 的企业微信通道；仅保留一个实例后，再重启当前 OpenClaw Gateway。"
+	}
+	return value
 }
 
 func channelStatusValueString(value any) string {
