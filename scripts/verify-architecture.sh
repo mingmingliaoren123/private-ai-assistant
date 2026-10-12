@@ -32,6 +32,7 @@ check_no_portable_link_placeholders() {
 }
 
 check_file "$RELEASE_DIR/bin/sta100-web"
+check_file "$RELEASE_DIR/bin/a100-log"
 check_file "$RELEASE_DIR/bin/himalaya"
 host_arch="$(uname -m)"
 case "$TARGET:$host_arch" in

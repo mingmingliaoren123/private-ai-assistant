@@ -30,6 +30,8 @@ const (
 	weixinInitialQRTimeout  = 60 * time.Second
 )
 
+var errWeixinChannelDisabled = errors.New("Weixin channel was disabled while login was in progress")
+
 //go:embed weixin_qr_bridge.mjs
 var weixinQRBridgeSource []byte
 
@@ -124,9 +126,26 @@ func (s *Service) StartWeixinQR(ctx context.Context, account string) (map[string
 		Message:    "请使用微信扫描二维码确认登录", QRURL: reply.QRURL,
 		QRDataURL: renderQRDataURL(reply.QRURL), ExpiresAt: time.Now().Add(weixinQRSessionLifetime), bridge: bridge,
 	}
+	var replaced []*weixinQRBridge
 	s.loginMu.Lock()
+	for sessionID, existing := range s.loginSessions {
+		if sessionID == id || existing == nil || existing.Channel != "openclaw-weixin" {
+			continue
+		}
+		if existing.Status == "pending" || existing.Status == "connecting" || existing.Status == "finalizing" {
+			existing.Status = "cancelled"
+			existing.Message = "该微信绑定会话已被新的绑定操作替换"
+			existing.Finalizing = false
+			if existing.bridge != nil {
+				replaced = append(replaced, existing.bridge)
+			}
+		}
+	}
 	s.loginSessions[id] = sess
 	s.loginMu.Unlock()
+	for _, previous := range replaced {
+		previous.close()
+	}
 	response := s.weixinLoginResponse(sess)
 	go s.runWeixinLogin(id, bridge)
 	return response, nil
@@ -162,6 +181,9 @@ func (s *Service) runWeixinLogin(id string, bridge *weixinQRBridge) {
 		}
 		break
 	}
+	if !s.weixinLoginSessionActive(id) {
+		return
+	}
 	// The plugin persists QR-login identities in
 	// data/openclaw-state/openclaw-weixin/accounts.json.  The requested
 	// account (`default`) is only a CLI placeholder; inbound events carry the
@@ -191,7 +213,23 @@ func (s *Service) finalizeWeixinLogin(id string, accountIDs []string) {
 	s.loginMu.Unlock()
 	ctx, cancel := context.WithTimeout(parent, channelBindingFollowupTimeout)
 	defer cancel()
+	if err := s.requireActiveWeixinLogin(id); err != nil {
+		return
+	}
+	if err := s.requireWeixinChannelEnabled(); err != nil {
+		s.finishLogin(id, "cancelled", "微信通道已停用，本次绑定收尾已取消")
+		return
+	}
+	// Hold the global mutation lease only while writing bindings. Account
+	// startup and readiness checks can take minutes on constrained ARM hosts
+	// and must not block unrelated model or channel operations.
 	err := s.runDeferredChannelOperation(ctx, "qr-finalize", "openclaw-weixin", func() error {
+		if err := s.requireActiveWeixinLogin(id); err != nil {
+			return err
+		}
+		if err := s.requireWeixinChannelEnabled(); err != nil {
+			return err
+		}
 		if _, err := s.applyChannelConfigMutation(ctx, "A100 Private AI Assistant WeChat account bindings", func(root map[string]any) error {
 			for _, accountID := range accountIDs {
 				ensureChannelBindingInConfig(root, "openclaw-weixin", accountID, "main")
@@ -200,9 +238,28 @@ func (s *Service) finalizeWeixinLogin(id string, accountIDs []string) {
 		}); err != nil {
 			return err
 		}
-		return s.activateWeixinAccounts(ctx, accountIDs, nil)
+		return nil
 	})
 	if err != nil {
+		if errors.Is(err, errWeixinChannelDisabled) || !s.weixinLoginSessionActive(id) {
+			s.finishLogin(id, "cancelled", "微信通道已停用或绑定会话已取消")
+			return
+		}
+		s.finishLogin(id, "error", "微信授权和配置已保存，但账号连接未就绪，请检查 Gateway 和通道日志后重试: "+err.Error())
+		return
+	}
+	if err := s.requireActiveWeixinLogin(id); err != nil {
+		return
+	}
+	if err := s.requireWeixinChannelEnabled(); err != nil {
+		s.finishLogin(id, "cancelled", "微信通道已停用，本次绑定收尾已取消")
+		return
+	}
+	if err := s.activateWeixinAccounts(ctx, accountIDs, nil); err != nil {
+		if errors.Is(err, errWeixinChannelDisabled) || !s.weixinLoginSessionActive(id) {
+			s.finishLogin(id, "cancelled", "微信通道已停用或绑定会话已取消")
+			return
+		}
 		s.finishLogin(id, "error", "微信授权和配置已保存，但账号连接未就绪，请检查 Gateway 和通道日志后重试: "+err.Error())
 		return
 	}
@@ -386,16 +443,72 @@ func (s *Service) finishLogin(id, status, message string) {
 	s.loginMu.Lock()
 	defer s.loginMu.Unlock()
 	if sess := s.loginSessions[id]; sess != nil {
+		if sess.Status == "cancelled" && status != "cancelled" {
+			return
+		}
 		sess.Status = status
 		sess.Message = message
 		sess.Finalizing = false
 	}
 }
 
+func (s *Service) weixinLoginSessionActive(id string) bool {
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	session := s.loginSessions[strings.TrimSpace(id)]
+	if session == nil || session.Channel != "openclaw-weixin" {
+		return false
+	}
+	return session.Status == "pending" || session.Status == "connecting" || session.Status == "finalizing"
+}
+
+func (s *Service) requireActiveWeixinLogin(id string) error {
+	if !s.weixinLoginSessionActive(id) {
+		return context.Canceled
+	}
+	return nil
+}
+
+func (s *Service) weixinChannelEnabled() (bool, error) {
+	if s.configPath == "" {
+		return false, ErrUnavailable
+	}
+	raw, err := os.ReadFile(s.configPath)
+	if err != nil {
+		return false, err
+	}
+	var root map[string]any
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return false, fmt.Errorf("%w: OpenClaw configuration is invalid", ErrInvalidResponse)
+	}
+	channels, _ := root["channels"].(map[string]any)
+	weixin, _ := channels["openclaw-weixin"].(map[string]any)
+	plugins, _ := root["plugins"].(map[string]any)
+	entries, _ := plugins["entries"].(map[string]any)
+	plugin, _ := entries["openclaw-weixin"].(map[string]any)
+	channelEnabled, _ := weixin["enabled"].(bool)
+	pluginEnabled, _ := plugin["enabled"].(bool)
+	return channelEnabled && pluginEnabled, nil
+}
+
+func (s *Service) requireWeixinChannelEnabled() error {
+	enabled, err := s.weixinChannelEnabled()
+	if err != nil {
+		return err
+	}
+	if !enabled {
+		return errWeixinChannelDisabled
+	}
+	return nil
+}
+
 func (s *Service) setLoginPending(id, message string) {
 	s.loginMu.Lock()
 	defer s.loginMu.Unlock()
 	if sess := s.loginSessions[id]; sess != nil {
+		if sess.Status == "cancelled" {
+			return
+		}
 		sess.Status = "pending"
 		sess.Message = message
 		sess.Finalizing = true
@@ -406,6 +519,9 @@ func (s *Service) setLoginConnecting(id, message string) {
 	s.loginMu.Lock()
 	defer s.loginMu.Unlock()
 	if sess := s.loginSessions[id]; sess != nil {
+		if sess.Status == "cancelled" {
+			return
+		}
 		sess.Status = "connecting"
 		sess.Message = message
 		sess.Finalizing = false
@@ -423,6 +539,13 @@ func (s *Service) continueWeixinAccountReadiness(id string, accountIDs []string)
 	s.loginMu.Unlock()
 	ctx, cancel := context.WithTimeout(parent, channelBindingFollowupTimeout)
 	defer cancel()
+	if err := s.requireActiveWeixinLogin(id); err != nil {
+		return
+	}
+	if err := s.requireWeixinChannelEnabled(); err != nil {
+		s.finishLogin(id, "cancelled", "微信通道已停用，本次绑定收尾已取消")
+		return
+	}
 	// The initial finalizer may have timed out while a targeted stop was still
 	// draining the plugin's long poll. Resume with start/readiness only; do not
 	// stop the account a second time on constrained ARM systems.
@@ -472,6 +595,9 @@ func weixinAccountIDsNeedingReload(accountIDs, existingAccountIDs []string, comp
 // messages cannot be received. OpenClaw's start operation is idempotent for a
 // running account; the explicit already-running response is handled below.
 func (s *Service) activateWeixinAccounts(ctx context.Context, accountIDs, _ []string) error {
+	if err := s.requireWeixinChannelEnabled(); err != nil {
+		return err
+	}
 	if err := s.activateChannelAccounts(ctx, "openclaw-weixin", accountIDs); err != nil {
 		return err
 	}
@@ -483,6 +609,57 @@ func (s *Service) activateWeixinAccounts(ctx context.Context, accountIDs, _ []st
 		return fmt.Errorf("%w: 微信账号已连接，正在同步 OpenClaw Agent 路由", errChannelAccountPending)
 	}
 	return nil
+}
+
+func (s *Service) CancelWeixinQR(sessionID string) (map[string]any, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return nil, errors.New("Weixin login session id is required")
+	}
+	s.loginMu.Lock()
+	session := s.loginSessions[sessionID]
+	if session == nil || session.Channel != "openclaw-weixin" {
+		s.loginMu.Unlock()
+		return nil, errors.New("微信登录会话不存在或已失效")
+	}
+	if session.Status != "pending" && session.Status != "connecting" && session.Status != "finalizing" {
+		response := s.weixinLoginResponse(session)
+		s.loginMu.Unlock()
+		return response, nil
+	}
+	session.Status = "cancelled"
+	session.Message = "微信绑定会话已取消"
+	session.Finalizing = false
+	bridge := session.bridge
+	response := s.weixinLoginResponse(session)
+	s.loginMu.Unlock()
+	if bridge != nil {
+		bridge.close()
+	}
+	return response, nil
+}
+
+func (s *Service) CancelActiveWeixinLogins() {
+	var bridges []*weixinQRBridge
+	s.loginMu.Lock()
+	for _, session := range s.loginSessions {
+		if session == nil || session.Channel != "openclaw-weixin" {
+			continue
+		}
+		if session.Status != "pending" && session.Status != "connecting" && session.Status != "finalizing" {
+			continue
+		}
+		session.Status = "cancelled"
+		session.Message = "微信通道已停用，本次绑定会话已取消"
+		session.Finalizing = false
+		if session.bridge != nil {
+			bridges = append(bridges, session.bridge)
+		}
+	}
+	s.loginMu.Unlock()
+	for _, bridge := range bridges {
+		bridge.close()
+	}
 }
 
 func channelAccountAlreadyStopped(err error) bool {

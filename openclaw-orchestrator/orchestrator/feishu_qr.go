@@ -436,6 +436,17 @@ func (s *Service) restartGatewayAfterChannelConfig(ctx context.Context) error {
 	return s.restartGatewayAfterChannelConfigLocked(ctx)
 }
 
+func (s *Service) restartGatewayAfterWeixinConfig(ctx context.Context) error {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	if err := s.requireWeixinChannelEnabled(); err != nil {
+		return err
+	}
+	s.gatewayRecoveryMu.Lock()
+	defer s.gatewayRecoveryMu.Unlock()
+	return s.restartGatewayAfterChannelConfigLocked(ctx)
+}
+
 func (s *Service) restartGatewayAfterChannelConfigLocked(ctx context.Context) error {
 	launcher := s.releaseGatewayLauncher()
 	if launcher == "" {
@@ -480,11 +491,32 @@ func (s *Service) waitForChannelAccountsReady(ctx context.Context, channel strin
 	delay := time.Second
 	var provisionedEvidence channelProvisionedEvidence
 	var readyEvidence channelProvisionedEvidence
+	var missingEvidence channelMissingEvidence
 	for {
+		if channel == "openclaw-weixin" {
+			enabled, configErr := s.weixinChannelEnabled()
+			if configErr == nil && !enabled {
+				return errWeixinChannelDisabled
+			}
+			if configErr != nil {
+				lastErr = configErr
+			}
+		}
+		identityBefore := ""
+		if channel == "wecom" {
+			identityBefore = s.gatewayInstanceIdentity()
+		}
 		statusCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		status, err := s.channelStatusSnapshot(statusCtx, channel)
 		cancel()
 		if err == nil {
+			missingEvidence.observe(false, "", false)
+			identity := s.gatewayInstanceIdentity()
+			if channel == "wecom" && identity != identityBefore {
+				// Do not attribute an old process's RPC snapshot to the replacement
+				// Gateway when a restart occurs while that RPC is in flight.
+				identity = ""
+			}
 			if failure := channelAccountFatalFailure(status, channel, expected); failure != "" {
 				return fmt.Errorf("%w: %s", ErrChannelAuth, failure)
 			}
@@ -496,17 +528,29 @@ func (s *Service) waitForChannelAccountsReady(ctx context.Context, channel strin
 			// the authentication frame. Require two stable snapshots from the
 			// same Gateway instance so invalid credentials cannot be shown as a
 			// successful save during that brief window.
-			if channel == "wecom" && readyEvidence.observe(ready, s.gatewayInstanceIdentity()) {
+			if channel == "wecom" && readyEvidence.observe(ready, identity) {
 				return nil
 			}
 			provisioned := time.Since(startedAt) >= 10*time.Second && channelAccountsProvisioned(status, channel, expected)
-			if provisionedEvidence.observe(provisioned, s.gatewayInstanceIdentity()) {
+			if provisionedEvidence.observe(provisioned, identity) {
 				return nil
 			}
 			lastErr = errors.New("网关已启动，但通道账号尚未就绪")
 		} else {
 			provisionedEvidence.observe(false, "")
+			if channel == "wecom" {
+				readyEvidence.observe(false, "")
+			}
 			lastErr = err
+			if channel == "openclaw-weixin" && channelPluginMissingFromGateway(err) {
+				readiness := s.GatewayReadiness(ctx, true)
+				identity := s.gatewayInstanceIdentity()
+				if missingEvidence.observe(readiness.Ready, identity, time.Since(startedAt) >= 10*time.Second) {
+					return fmt.Errorf("微信通道插件未在已就绪的 Gateway 中加载（连续确认 3 次）: %w", err)
+				}
+			} else {
+				missingEvidence.observe(false, "", false)
+			}
 		}
 
 		select {

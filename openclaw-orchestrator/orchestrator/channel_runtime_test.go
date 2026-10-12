@@ -1,7 +1,9 @@
 package orchestrator
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -90,5 +92,44 @@ func TestGatewayInstanceIdentityReadsLiveGatewayLock(t *testing.T) {
 func TestProcessStartTimeReadsProcStat(t *testing.T) {
 	if got := processStartTime(os.Getpid()); got == "" {
 		t.Fatal("processStartTime returned empty value for the current process")
+	}
+}
+
+func TestGatewayInstanceIdentityReadsNativeLockWithoutPortablePID(t *testing.T) {
+	stateDir := t.TempDir()
+	configPath := filepath.Join(stateDir, "openclaw.json")
+	tmpDir := t.TempDir()
+	t.Setenv("TMPDIR", tmpDir)
+	lockDir := filepath.Join(tmpDir, "openclaw-"+strconv.Itoa(os.Getuid()))
+	if err := os.MkdirAll(lockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(configPath)))
+	lockPath := filepath.Join(lockDir, "gateway."+hash[:8]+".lock")
+	startTime := processStartTime(os.Getpid())
+	service := New(Config{ConfigPath: configPath, StateDir: stateDir})
+	for _, tc := range []struct {
+		name  string
+		path  string
+		start json.Number
+		want  string
+	}{
+		{"native systemd layout, no port or ownerId", configPath, json.Number(startTime), fmt.Sprintf("%d:%s", os.Getpid(), startTime)},
+		{"another profile", configPath + ".other", json.Number(startTime), ""},
+		{"reused PID", configPath, json.Number("1"), ""},
+		{"missing process start time", configPath, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload, err := json.Marshal(map[string]any{"pid": os.Getpid(), "createdAt": "2026-10-10T00:00:00Z", "configPath": tc.path, "startTime": tc.start})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(lockPath, payload, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got := service.gatewayInstanceIdentity(); got != tc.want {
+				t.Fatalf("identity = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

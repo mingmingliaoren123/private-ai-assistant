@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"openclaw-orchestrator/orchestrator"
 )
@@ -21,6 +22,12 @@ func TestDisplayArchitecture(t *testing.T) {
 		if got := displayArchitecture(input); got != want {
 			t.Errorf("displayArchitecture(%q) = %q, want %q", input, got, want)
 		}
+	}
+}
+
+func TestWeComSaveTimeoutAllowsSlowARMStartup(t *testing.T) {
+	if got, want := weComSaveTimeout, 300*time.Second; got != want {
+		t.Fatalf("WeCom save timeout = %s, want %s", got, want)
 	}
 }
 

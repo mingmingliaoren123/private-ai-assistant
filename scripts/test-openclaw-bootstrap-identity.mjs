@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const bootstrap = path.join(root, 'scripts/openclaw-runtime/bootstrap-state.sh');
+
+function fixture(t, config, identity) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'a100-bootstrap-identity-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const state = path.join(dir, 'state');
+  const home = path.join(dir, 'home');
+  const configPath = path.join(state, 'openclaw.json');
+  const workspace = path.join(home, '.openclaw', 'workspace-sta100');
+  fs.mkdirSync(state, { recursive: true });
+  if (config !== undefined) fs.writeFileSync(configPath, JSON.stringify(config));
+  if (identity !== undefined) {
+    fs.mkdirSync(workspace, { recursive: true });
+    fs.writeFileSync(path.join(workspace, 'IDENTITY.md'), identity);
+  }
+  execFileSync('bash', [bootstrap], {
+    env: { ...process.env, OPENCLAW_STATE_DIR: state, OPENCLAW_CONFIG_PATH: configPath, OPENCLAW_HOME: home, OPENCLAW_PROFILE: 'sta100' },
+  });
+  return {
+    config: JSON.parse(fs.readFileSync(configPath, 'utf8')),
+    identity: fs.readFileSync(path.join(workspace, 'IDENTITY.md'), 'utf8'),
+  };
+}
+
+test('fresh initialization gives the main Agent the A100 identity', t => {
+  const result = fixture(t);
+  const main = result.config.agents.list.find(agent => agent.id === 'main');
+  assert.equal(main.identity.name, 'A100 助手');
+  assert.match(result.identity, /\*\*Name:\*\* A100 助手/);
+  assert.match(result.identity, /不要使用内部 Profile、目录或技术代号/);
+});
+
+test('migration fills blank main identity without changing unrelated configuration', t => {
+  const result = fixture(t, {
+    gateway: { mode: 'local' },
+    agents: { defaults: { maxConcurrent: 2 }, list: [{ id: 'main', identity: {} }, { id: 'other', identity: { name: 'Other' } }] },
+    channels: { telegram: { enabled: false } },
+    custom: { keep: true },
+  }, '# IDENTITY.md - Who Am I?\n\n- **Name:**\n  _(pick something you like)_\n');
+  assert.equal(result.config.agents.list.find(agent => agent.id === 'main').identity.name, 'A100 助手');
+  assert.equal(result.config.agents.list.find(agent => agent.id === 'other').identity.name, 'Other');
+  assert.equal(result.config.channels.telegram.enabled, false);
+  assert.deepEqual(result.config.custom, { keep: true });
+  assert.match(result.identity, /\*\*Name:\*\* A100 助手/);
+});
+
+test('explicit custom main identity and workspace file are preserved', t => {
+  const customIdentity = '# IDENTITY.md\n\n- **Name:** 企业自定义助手\n- **Role:** Custom role\n';
+  const result = fixture(t, {
+    agents: { defaults: {}, list: [{ id: 'main', identity: { name: '企业自定义助手', emoji: 'custom' } }] },
+  }, customIdentity);
+  const main = result.config.agents.list.find(agent => agent.id === 'main');
+  assert.deepEqual(main.identity, { name: '企业自定义助手', emoji: 'custom' });
+  assert.equal(result.identity, customIdentity);
+});
+
+test('free-form identity files without a Name field are preserved', t => {
+  const customIdentity = '# My Identity\n\nI am a deliberately customized company assistant.\n';
+  const result = fixture(t, {
+    agents: { defaults: {}, list: [{ id: 'main' }] },
+  }, customIdentity);
+  assert.equal(result.config.agents.list.find(agent => agent.id === 'main').identity.name, 'A100 助手');
+  assert.equal(result.identity, customIdentity);
+});

@@ -25,7 +25,7 @@ const (
 	channelQRTimeout        = 5 * time.Minute
 	channelLoginTimeout     = 2 * time.Minute
 	channelStatusTimeout    = 12 * time.Second
-	weComSaveTimeout        = 75 * time.Second
+	weComSaveTimeout        = 300 * time.Second
 	modelOperationTimeout   = 5 * time.Minute
 	modelActivationTimeout  = 3 * time.Minute
 )
@@ -922,19 +922,29 @@ func (s *openClawService) channelHandler(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		if err != nil {
-			writeOpenClawError(w, err)
+			if parts[0] == "whatsapp" {
+				writeWhatsAppQRError(w, err)
+			} else {
+				writeOpenClawError(w, err)
+			}
 			return
 		}
 		writeJSON(w, http.StatusOK, result)
 		return
 	}
-	if len(parts) == 4 && parts[0] == "whatsapp" && parts[1] == "login" && parts[3] == "cancel" {
+	if len(parts) == 4 && (parts[0] == "openclaw-weixin" || parts[0] == "whatsapp") && parts[1] == "login" && parts[3] == "cancel" {
 		if !allowMutation(w, r, http.MethodPost) {
 			return
 		}
-		result, err := s.service.CancelWhatsAppQR(parts[2])
+		var result map[string]any
+		var err error
+		if parts[0] == "openclaw-weixin" {
+			result, err = s.service.CancelWeixinQR(parts[2])
+		} else {
+			result, err = s.service.CancelWhatsAppQR(parts[2])
+		}
 		if err != nil {
-			writeWhatsAppQRError(w, err)
+			writeOpenClawError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, result)

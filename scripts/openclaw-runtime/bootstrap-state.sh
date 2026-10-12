@@ -38,7 +38,7 @@ if [[ ! -f "$CONFIG_PATH" ]]; then
   cat >"$CONFIG_PATH" <<'JSON'
 {
   "gateway": {"mode": "local", "port": 18789, "bind": "loopback", "auth": {"mode": "none"}},
-  "agents": {"defaults": {}, "list": [{"id": "main"}, {"id": "mail_reader", "workspace": "~/.openclaw/workspace-mail-reader", "name": "mail_reader", "identity": {"name": "Mail Reader", "emoji": "mail"}}]},
+  "agents": {"defaults": {}, "list": [{"id": "main", "identity": {"name": "A100 助手"}}, {"id": "mail_reader", "workspace": "~/.openclaw/workspace-mail-reader", "name": "mail_reader", "identity": {"name": "Mail Reader", "emoji": "mail"}}]},
   "channels": {},
   "plugins": {},
   "update": {"checkOnStart": false, "auto": {"enabled": false}}
@@ -60,6 +60,12 @@ c.update.auto={...(c.update.auto||{}), enabled:false};
 const stateDir=path.resolve(process.argv[3]);
 const openclawRepo=process.env.OPENCLAW_REPO;
 const sta100Root=openclawRepo?path.resolve(path.dirname(openclawRepo)):'';
+if (sta100Root) {
+  c.logging ??= {};
+  const now=new Date();
+  const date=[now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0')].join('-');
+  c.logging.file=path.join(sta100Root,'logs','openclaw',`openclaw-${date}.log`);
+}
 const managedPluginIds=['feishu','openclaw-weixin','wecom-openclaw-plugin','whatsapp','a100-mail'];
 c.plugins ??= {};
 c.plugins.load ??= {};
@@ -115,9 +121,14 @@ if (!Array.isArray(c.agents.list)) {
   const entries=c.agents.entries && typeof c.agents.entries==='object' ? c.agents.entries : {};
   c.agents.list=Object.entries(entries).map(([id,value])=>({id,...(value && typeof value==='object'?value:{})}));
 }
-if (!c.agents.list.some(a=>a && a.id==='main')) c.agents.list.unshift({id:'main'});
+if (!c.agents.list.some(a=>a && a.id==='main')) c.agents.list.unshift({id:'main',identity:{name:'A100 助手'}});
 if (!c.agents.list.some(a=>a && a.id==='mail_reader')) c.agents.list.push({id:'mail_reader',workspace:'~/.openclaw/workspace-mail-reader',name:'mail_reader',identity:{name:'Mail Reader',emoji:'mail'}});
 for (const agent of c.agents.list) {
+  if (agent && agent.id==='main') {
+    const identity=agent.identity && typeof agent.identity==='object' && !Array.isArray(agent.identity) ? agent.identity : {};
+    if (typeof identity.name!=='string' || !identity.name.trim()) identity.name='A100 助手';
+    agent.identity=identity;
+  }
   if (agent && agent.id==='mail_reader') delete agent.tools;
 }
 for (const agent of c.agents.list) if (agent && agent.id==='main') delete agent.model;
@@ -138,6 +149,42 @@ if (c.ui && typeof c.ui==='object') delete c.ui.prefs;
 fs.writeFileSync(p,JSON.stringify(c,null,2)+'\n');
 NODE
 chmod 600 "$CONFIG_PATH"
+
+# Give the default Agent a deterministic product identity. OpenClaw creates an
+# empty IDENTITY.md template for a fresh profile; replace only that blank
+# template (or a missing file), and preserve any identity the user customized.
+OPENCLAW_HOME="${OPENCLAW_HOME:-$HOME}"
+OPENCLAW_PROFILE="${OPENCLAW_PROFILE:-sta100}"
+MAIN_WORKSPACE="$OPENCLAW_HOME/.openclaw/workspace-$OPENCLAW_PROFILE"
+MAIN_IDENTITY="$MAIN_WORKSPACE/IDENTITY.md"
+mkdir -p "$MAIN_WORKSPACE"
+write_main_identity=0
+if [[ ! -f "$MAIN_IDENTITY" ]]; then
+  write_main_identity=1
+elif node - "$MAIN_IDENTITY" <<'NODE'
+const fs=require('fs');
+const text=fs.readFileSync(process.argv[2],'utf8');
+const match=text.match(/^\s*-\s*\*\*Name:\*\*\s*(.*)$/mi);
+if (!match) process.exit(1);
+const value=match[1].trim();
+const blank=!value || /^_?\(pick something you like\)_?$/i.test(value);
+process.exit(blank ? 0 : 1);
+NODE
+then
+  write_main_identity=1
+fi
+if [[ "$write_main_identity" == 1 ]]; then
+  umask 077
+  cat >"$MAIN_IDENTITY" <<'EOF'
+# IDENTITY.md - A100 助手
+
+- **Name:** A100 助手
+- **Nature:** A100 应用的默认 AI 助手
+- **Role:** 通过 OpenClaw 为用户提供聊天、通道和工具能力
+
+自我介绍或说明身份时，统一使用“A100 助手”，不要使用内部 Profile、目录或技术代号作为产品名称。
+EOF
+fi
 
 if [[ -n "${OPENCLAW_REPO:-}" ]]; then
   STA100_ROOT="$(cd "$(dirname "$OPENCLAW_REPO")" && pwd)"

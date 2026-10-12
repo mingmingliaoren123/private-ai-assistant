@@ -216,8 +216,14 @@ func TestSetChannelEnabledUsesConfigMutationAndPreservesAccountState(t *testing.
 		t.Fatal(err)
 	}
 	service := New(Config{ConfigPath: configPath, StateDir: dir})
+	service.loginSessions["pending-weixin"] = &channelLoginSession{
+		ID: "pending-weixin", Channel: "openclaw-weixin", Status: "pending",
+	}
 	if err := service.SetChannelEnabled(context.Background(), "openclaw-weixin", false); err != nil {
 		t.Fatal(err)
+	}
+	if service.loginSessions["pending-weixin"].Status != "cancelled" {
+		t.Fatalf("pending Weixin login was not cancelled on disable: %#v", service.loginSessions["pending-weixin"])
 	}
 	raw, err := os.ReadFile(configPath)
 	if err != nil {
@@ -1102,15 +1108,68 @@ func TestWeComPendingReadinessDoesNotReturnSuccess(t *testing.T) {
 	service := New(Config{BinaryPath: binPath, ConfigPath: configPath, StateDir: dir})
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := service.finalizeConfiguredChannelAccount(ctx, ChannelAccountRequest{
+	result, err := service.finalizeConfiguredChannelAccount(ctx, ChannelAccountRequest{
 		Channel: "wecom",
 		Account: "default",
 	}, map[string]any{"updated": true})
-	if err == nil {
-		t.Fatal("WeCom pending readiness must fail so the caller can roll back credentials")
+	if err != nil {
+		t.Fatalf("pending readiness must retain saved configuration: %v", err)
 	}
-	if !strings.Contains(err.Error(), "已恢复保存前配置") {
-		t.Fatalf("WeCom pending readiness error = %v", err)
+	if result["connecting"] != true || result["ready"] == true {
+		t.Fatalf("pending readiness must not claim a successful binding: %#v", result)
+	}
+}
+
+func TestAddWeComAccountTimeoutRetainsCredentialsWithoutRestart(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "openclaw.json")
+	const original = `{"plugins":{"entries":{}},"channels":{"feishu":{"enabled":false},"telegram":{"botToken":"existing-token"}},"bindings":[{"agentId":"main","match":{"channel":"telegram","accountId":"default"}}],"models":{"providers":{}}}`
+	if err := os.WriteFile(configPath, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binPath := filepath.Join(dir, "openclaw")
+	callsPath := filepath.Join(dir, "calls")
+	t.Setenv("WECOM_TEST_CALLS", callsPath)
+	if err := os.WriteFile(binPath, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$WECOM_TEST_CALLS\"\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	service := New(Config{BinaryPath: binPath, ConfigPath: configPath, StateDir: dir})
+	service.startupProbe = func(context.Context) bool { return false }
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	result, err := service.AddChannelAccount(ctx, ChannelAccountRequest{Channel: "wecom", Account: "default", Token: "fixture-bot", Secret: "fixture-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result["connecting"] != true || result["ready"] == true {
+		t.Fatalf("result = %#v", result)
+	}
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(raw, &root); err != nil {
+		t.Fatal(err)
+	}
+	channels := root["channels"].(map[string]any)
+	wecom := channels["wecom"].(map[string]any)
+	if wecom["botId"] != "fixture-bot" || wecom["secret"] != "fixture-secret" {
+		t.Fatal("timeout discarded persisted credentials")
+	}
+	if channels["feishu"].(map[string]any)["enabled"] != false || channels["telegram"].(map[string]any)["botToken"] != "existing-token" || root["models"] == nil {
+		t.Fatal("unrelated configuration changed")
+	}
+	bindings := root["bindings"].([]any)
+	if len(bindings) != 2 || bindings[0].(map[string]any)["match"].(map[string]any)["channel"] != "telegram" {
+		t.Fatal("existing routing was overwritten")
+	}
+	calls, err := os.ReadFile(callsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(calls), "restart") {
+		t.Fatalf("timeout restarted the Gateway: %s", calls)
 	}
 }
 

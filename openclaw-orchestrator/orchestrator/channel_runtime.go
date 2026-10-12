@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,27 @@ var errChannelAccountPending = errors.New("channel account is still connecting")
 type channelProvisionedEvidence struct {
 	identity string
 	count    int
+}
+
+type channelMissingEvidence struct {
+	identity string
+	count    int
+}
+
+func (e *channelMissingEvidence) observe(ready bool, identity string, graceElapsed bool) bool {
+	identity = strings.TrimSpace(identity)
+	if !ready || !graceElapsed || identity == "" {
+		e.identity = ""
+		e.count = 0
+		return false
+	}
+	if identity != e.identity {
+		e.identity = identity
+		e.count = 1
+		return false
+	}
+	e.count++
+	return e.count >= 3
 }
 
 func (e *channelProvisionedEvidence) observe(provisioned bool, identity string) bool {
@@ -44,6 +66,22 @@ func (s *Service) gatewayInstanceIdentity() string {
 	}
 	if s.stateDirPath == "" {
 		return ""
+	}
+	// OpenClaw 2026.6.8 uses a per-user native lock in os.tmpdir(), including
+	// under systemd (which has no portable supervisor PID file). Match this
+	// profile and the process start time; an old lock/PID must not supply ready
+	// evidence for a replacement process or another OpenClaw installation.
+	configPath := firstNonEmpty(s.configPath, filepath.Join(s.stateDirPath, "openclaw.json"))
+	configPath, err := filepath.Abs(configPath)
+	if err == nil {
+		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(configPath)))
+		lockName := "gateway." + hash[:8] + ".lock"
+		for _, tmpDir := range []string{os.TempDir(), "/tmp", filepath.Join(s.stateDirPath, "tmp")} {
+			lockPath := filepath.Join(tmpDir, "openclaw-"+strconv.Itoa(os.Getuid()), lockName)
+			if identity := nativeGatewayLockIdentity(lockPath, configPath); identity != "" {
+				return identity
+			}
+		}
 	}
 	paths, _ := filepath.Glob(filepath.Join(s.stateDirPath, "tmp", "openclaw-*", "gateway.state.lock"))
 	for _, path := range paths {
@@ -93,6 +131,26 @@ func (s *Service) gatewayInstanceIdentity() string {
 		}
 	}
 	return ""
+}
+
+func nativeGatewayLockIdentity(lockPath, configPath string) string {
+	raw, err := os.ReadFile(lockPath)
+	if err != nil {
+		return ""
+	}
+	var lock struct {
+		PID        int         `json:"pid"`
+		ConfigPath string      `json:"configPath"`
+		StartTime  json.Number `json:"startTime"`
+	}
+	if json.Unmarshal(raw, &lock) != nil || lock.PID <= 0 || lock.ConfigPath != configPath || syscall.Kill(lock.PID, 0) != nil {
+		return ""
+	}
+	startTime := processStartTime(lock.PID)
+	if startTime == "" || lock.StartTime.String() != startTime {
+		return ""
+	}
+	return fmt.Sprintf("%d:%s", lock.PID, startTime)
 }
 
 func processStartTime(pid int) string {
@@ -360,10 +418,34 @@ func (s *Service) activateChannelAccounts(ctx context.Context, channel string, a
 		if !channelPluginMissingFromGateway(err) {
 			return fmt.Errorf("启动通道账号 %s/%s 失败: %w", channel, accountID, err)
 		}
+		if channel == "openclaw-weixin" {
+			if enabled, configErr := s.weixinChannelEnabled(); configErr != nil {
+				return configErr
+			} else if !enabled {
+				return errWeixinChannelDisabled
+			}
+			// The Gateway control plane can become reachable before a slow ARM
+			// host finishes registering external plugins. Confirm the absence on
+			// one stable, ready Gateway before using the single restart fallback.
+			if waitErr := s.waitForChannelAccountsReady(ctx, channel, accountIDs); waitErr == nil {
+				return nil
+			} else if !channelPluginMissingFromGateway(waitErr) {
+				return waitErr
+			}
+			if err := s.requireWeixinChannelEnabled(); err != nil {
+				return err
+			}
+		}
 		// A full process restart is reserved for the one case hot reload cannot
 		// repair: the running Gateway has no registration for the packaged plugin.
-		if err := s.restartGatewayAfterChannelConfig(ctx); err != nil {
-			return err
+		var restartErr error
+		if channel == "openclaw-weixin" {
+			restartErr = s.restartGatewayAfterWeixinConfig(ctx)
+		} else {
+			restartErr = s.restartGatewayAfterChannelConfig(ctx)
+		}
+		if restartErr != nil {
+			return restartErr
 		}
 		if err := s.WaitForGatewayRPC(ctx); err != nil {
 			return err

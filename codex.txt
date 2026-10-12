@@ -53,8 +53,8 @@ cat ~/.codex/auth.json
 
 
 
-163邮箱配置测试
-15872372996@163.com
+  163邮箱配置测试
+  15872372996@163.com
 HFktNC24iZXNg22R
 
 2909807976@qq.com
@@ -123,3 +123,8 @@ tLzC1OsUWRfwKj7G
 
 
 8824507685:AAFfMg-31Ii1Aw2Q10H5wi28MLm6IwF5BVw
+
+Secret
+LHC3nDFGNbnfDaU1G17GlDk9m5IbaYRmVoA2ZK1XXv2
+botID
+aibJRwURUd8_1C-WLO4ab4lSFD4fEcKpcTH

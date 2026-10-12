@@ -133,6 +133,11 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CMD="${1:-start}"
 if [[ "$CMD" == restore-openclaw ]]; then exec "$ROOT/scripts/restore-openclaw.sh"; fi
 LOG_DIR="$ROOT/logs"
+if [[ -f "$ROOT/scripts/logging.sh" ]]; then
+  source "$ROOT/scripts/logging.sh"
+else
+  a100_log_path() { printf '%s/%s.log\n' "$LOG_DIR" "$1"; }
+fi
 DATA_DIR="$ROOT/data"
 RUN_DIR="$ROOT/.run"
 ASSET_DIR="$ROOT/assets"
@@ -188,6 +193,7 @@ export OPENCLAW_BIN OPENCLAW_HOME OPENCLAW_STATE_DIR OPENCLAW_CONFIG_PATH OPENCL
 export STA100_DB_PATH STA100_MAIL_TOOL_URL
 export OPENCLAW_NO_RESPAWN="${OPENCLAW_NO_RESPAWN:-1}"
 export OPENCLAW_NO_AUTO_UPDATE=1
+export A100_OPENCLAW_LOG_DIR="$LOG_DIR/openclaw"
 if [[ -z "${NODE_COMPILE_CACHE:-}" ]]; then
   cache_seed="$(cat "$ROOT/openclaw/package.json" "$ROOT/openclaw/pnpm-lock.yaml" 2>/dev/null; node --version 2>/dev/null || true)"
   cache_fingerprint="$(printf '%s' "$cache_seed" | sha256sum | cut -c1-16)"
@@ -355,9 +361,14 @@ openclaw_gateway_status_text() {
 }
 
 bootstrap_openclaw_state_unlocked() {
-  printf '%s OpenClaw static initialization started\n' "$(date -Iseconds)" >>"$OPENCLAW_INIT_LOG"
+  OPENCLAW_INIT_LOG="$(a100_log_path openclaw-init)"
+  printf '%s OpenClaw static initialization started\n' "$(date -Iseconds)" >>"$OPENCLAW_INIT_LOG" || echo 'A100 init log write failed' >&2
   if [[ -x "$ROOT/openclaw/scripts/bootstrap-state.sh" ]]; then
-    OPENCLAW_REPO="$ROOT/openclaw" "$ROOT/openclaw/scripts/bootstrap-state.sh" >>"$OPENCLAW_INIT_LOG" 2>&1
+    if [[ -x "$ROOT/bin/a100-log" ]]; then
+      OPENCLAW_REPO="$ROOT/openclaw" "$ROOT/scripts/run-with-logs.sh" openclaw-init "$ROOT/openclaw/scripts/bootstrap-state.sh"
+    else
+      OPENCLAW_REPO="$ROOT/openclaw" "$ROOT/openclaw/scripts/bootstrap-state.sh" >>"$OPENCLAW_INIT_LOG" 2>&1
+    fi
   fi
   if [[ ! -f "$OPENCLAW_AGENT_MANIFEST" ]]; then
     cat > "$OPENCLAW_AGENT_MANIFEST" <<'JSON'
@@ -385,7 +396,8 @@ JSON
   # moving SQLite files. Keep this phase limited to static configuration and
   # packaged plugin preparation; the Gateway creates a pristine canonical
   # database under the same systemd start transaction.
-  printf '%s OpenClaw static initialization completed\n' "$(date -Iseconds)" >>"$OPENCLAW_INIT_LOG"
+  OPENCLAW_INIT_LOG="$(a100_log_path openclaw-init)"
+  printf '%s OpenClaw static initialization completed\n' "$(date -Iseconds)" >>"$OPENCLAW_INIT_LOG" || echo 'A100 init log write failed' >&2
 }
 
 bootstrap_openclaw_state() {
@@ -442,14 +454,18 @@ while [[ ! -e "$GATEWAY_SUPERVISOR_STOP_FILE" ]]; do
   "$OPENCLAW_BIN" gateway --port "$OPENCLAW_GATEWAY_PORT"
   status=$?
   [[ -e "$GATEWAY_SUPERVISOR_STOP_FILE" ]] && exit 0
-  printf '%s OpenClaw gateway exited with status %s; retrying in 5s\n' "$(date -Iseconds)" "$status" >>"$LOG_DIR/openclaw-gateway.log"
+  printf '%s OpenClaw gateway exited with status %s; retrying in 5s\n' "$(date -Iseconds)" "$status"
   sleep 5
   done
 SUPERVISOR_EOF
   chmod 700 "$GATEWAY_SUPERVISOR_SCRIPT"
   export GATEWAY_SUPERVISOR_STOP_FILE OPENCLAW_BIN OPENCLAW_GATEWAY_PORT LOG_DIR
-  printf '%s start request at %s\n' "openclaw-gateway" "$(date -Iseconds)" >>"$LOG_DIR/openclaw-gateway.log"
-  nohup setsid "$GATEWAY_SUPERVISOR_SCRIPT" >>"$LOG_DIR/openclaw-gateway.log" 2>&1 </dev/null &
+  printf '%s start request at %s\n' "openclaw-gateway" "$(date -Iseconds)" >>"$(a100_log_path openclaw-gateway)" || echo 'A100 gateway log write failed' >&2
+  if [[ -x "$ROOT/bin/a100-log" ]]; then
+    nohup setsid "$ROOT/scripts/run-with-logs.sh" openclaw-gateway "$GATEWAY_SUPERVISOR_SCRIPT" >/dev/null 2>&1 </dev/null &
+  else
+    nohup setsid "$GATEWAY_SUPERVISOR_SCRIPT" >>"$LOG_DIR/openclaw-gateway.log" 2>&1 </dev/null &
+  fi
   echo $! > "$GATEWAY_PID_FILE"
   sleep 0.8
   if ! kill -0 "$(cat "$GATEWAY_PID_FILE")" 2>/dev/null; then
@@ -540,8 +556,12 @@ start() {
   # The configuration UI does not depend on the gateway being ready. Starting
   # it immediately keeps the desktop launcher responsive while OpenClaw loads
   # its bundled plugins in the background.
-  printf '%s start request at %s\n' "sta100-web" "$(date -Iseconds)" >>"$LOG_DIR/sta100-web.log"
-  nohup setsid "$BIN" -addr "$STA100_ADDR" >>"$LOG_DIR/sta100-web.log" 2>&1 </dev/null &
+  printf '%s start request at %s\n' "sta100-web" "$(date -Iseconds)" >>"$(a100_log_path sta100-web)" || echo 'A100 web log write failed' >&2
+  if [[ -x "$ROOT/bin/a100-log" ]]; then
+    nohup setsid "$ROOT/scripts/run-with-logs.sh" sta100-web "$BIN" -addr "$STA100_ADDR" >/dev/null 2>&1 </dev/null &
+  else
+    nohup setsid "$BIN" -addr "$STA100_ADDR" >>"$LOG_DIR/sta100-web.log" 2>&1 </dev/null &
+  fi
   echo $! > "$PID_FILE"
   sleep 0.5
   if ! kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
@@ -677,12 +697,16 @@ status() {
 }
 
 logs() {
+  case "${1:-sta100-web}" in
+    sta100-web|openclaw-gateway|openclaw-init|desktop-launch|openclaw-restore) ;;
+    *) echo "unknown A100 log name" >&2; return 1 ;;
+  esac
   tail -n "${2:-80}" "$LOG_DIR/${1:-sta100-web}.log"
 }
 
 install_autostart() {
   command -v systemctl >/dev/null 2>&1 || { echo "systemctl not found; Ubuntu systemd is required for autostart" >&2; return 1; }
-  local service_user service_group tmp_gateway
+  local service_user service_group tmp_gateway tmp_log_service tmp_log_timer
   service_user="${STA100_SERVICE_USER:-${SUDO_USER:-}}"
   if [[ -z "$service_user" && -r "$SERVICE_USER_FILE" ]]; then
     service_user="$(head -n1 "$SERVICE_USER_FILE" 2>/dev/null || true)"
@@ -722,7 +746,9 @@ fi
   fi
 
   tmp_gateway="$(mktemp)"
-  trap 'rm -f "$tmp_gateway"' RETURN
+  tmp_log_service="$(mktemp)"
+  tmp_log_timer="$(mktemp)"
+  trap 'rm -f "$tmp_gateway" "$tmp_log_service" "$tmp_log_timer"' RETURN
 
   cat > "$tmp_gateway" <<SERVICE
 [Unit]
@@ -749,27 +775,55 @@ Environment=PATH=$ROOT/bin:/usr/local/bin:/usr/bin:/bin
 PassEnvironment=A100_RESTORE_OWNER_PID
 ExecStartPre=-$ROOT/scripts/sta100.sh recover
 ExecStartPre=$ROOT/scripts/sta100.sh initialize
-ExecStart=$ROOT/openclaw/bin/openclaw gateway --port ${OPENCLAW_GATEWAY_PORT}
+ExecStart=$ROOT/scripts/run-with-logs.sh openclaw-gateway $ROOT/openclaw/bin/openclaw gateway --port ${OPENCLAW_GATEWAY_PORT}
 Restart=always
 RestartSec=10s
 TimeoutStartSec=300s
 KillMode=control-group
-StandardOutput=append:$ROOT/logs/openclaw-gateway.log
-StandardError=append:$ROOT/logs/openclaw-gateway.log
+StandardOutput=journal
+StandardError=journal
 
 [Install]
 WantedBy=multi-user.target
 SERVICE
+  cat > "$tmp_log_service" <<SERVICE
+[Unit]
+Description=A100 expired log cleanup
+
+[Service]
+Type=oneshot
+User=$service_user
+Group=$service_group
+ExecStart=$ROOT/bin/a100-log cleanup --dir $ROOT/logs
+Nice=10
+IOSchedulingClass=idle
+SERVICE
+  cat > "$tmp_log_timer" <<'TIMER'
+[Unit]
+Description=A100 daily log retention
+
+[Timer]
+OnCalendar=*-*-* 00:05:00
+Persistent=true
+RandomizedDelaySec=30
+Unit=sta100-log-cleanup.service
+
+[Install]
+WantedBy=timers.target
+TIMER
 	# Upgrade migration is different from the desktop `stop` command: remove
 	# any old directly launched Gateway before systemd becomes the sole owner.
 	run_root systemctl stop "$GATEWAY_SERVICE_NAME" 2>/dev/null || true
 	stop_direct_openclaw_gateway || true
 	stop || true
   run_root install -m 0644 "$tmp_gateway" "$SYSTEMD_DIR/$GATEWAY_SERVICE_NAME"
+  run_root install -m 0644 "$tmp_log_service" "$SYSTEMD_DIR/sta100-log-cleanup.service"
+  run_root install -m 0644 "$tmp_log_timer" "$SYSTEMD_DIR/sta100-log-cleanup.timer"
   run_root systemctl disable --now "$SERVICE_NAME" 2>/dev/null || true
   run_root rm -f "$SYSTEMD_DIR/$SERVICE_NAME"
   run_root systemctl daemon-reload
   run_root systemctl enable "$GATEWAY_SERVICE_NAME"
+  run_root systemctl enable --now sta100-log-cleanup.timer
   run_root systemctl restart "$GATEWAY_SERVICE_NAME"
   echo "autostart installed for $GATEWAY_SERVICE_NAME only"
   echo "user: $service_user"
@@ -779,11 +833,13 @@ uninstall_autostart() {
   if command -v systemctl >/dev/null 2>&1; then
     if [[ "$(id -u)" -eq 0 ]]; then
       systemctl disable --now "$GATEWAY_SERVICE_NAME" 2>/dev/null || true
-      rm -f "$SYSTEMD_DIR/$SERVICE_NAME" "$SYSTEMD_DIR/$GATEWAY_SERVICE_NAME"
+      systemctl disable --now sta100-log-cleanup.timer 2>/dev/null || true
+      rm -f "$SYSTEMD_DIR/$SERVICE_NAME" "$SYSTEMD_DIR/$GATEWAY_SERVICE_NAME" "$SYSTEMD_DIR/sta100-log-cleanup.service" "$SYSTEMD_DIR/sta100-log-cleanup.timer"
       systemctl daemon-reload 2>/dev/null || true
     else
       sudo systemctl disable --now "$GATEWAY_SERVICE_NAME" 2>/dev/null || true
-      sudo rm -f "$SYSTEMD_DIR/$SERVICE_NAME" "$SYSTEMD_DIR/$GATEWAY_SERVICE_NAME"
+      sudo systemctl disable --now sta100-log-cleanup.timer 2>/dev/null || true
+      sudo rm -f "$SYSTEMD_DIR/$SERVICE_NAME" "$SYSTEMD_DIR/$GATEWAY_SERVICE_NAME" "$SYSTEMD_DIR/sta100-log-cleanup.service" "$SYSTEMD_DIR/sta100-log-cleanup.timer"
       sudo systemctl daemon-reload 2>/dev/null || true
     fi
   fi
@@ -935,10 +991,12 @@ sudo systemctl status sta100-openclaw-gateway.service
 - 邮箱使用方式：Mail Agent 通过 OpenClaw 的 mail_reader Agent 和受控邮箱适配器工作。密码或授权码仅在独立安全弹窗中输入，不进入聊天上下文、日志或 RAG。
 - 首次启动不会预置模型或 API Key，需要在设置中配置模型并测试通过。飞书、微信、企业微信通道插件已随包预装，默认停用，可在通道页面启用后完成绑定。
 - 启动只初始化 OpenClaw 原生状态并拉起 Gateway；不会创建或同步 A100 自建 Agent。
-- `install-autostart` 只安装并启用 `sta100-openclaw-gateway.service`；`sta100-web` 由桌面图标按需启动，避免后台占用端口和资源。
+- `install-autostart` 安装并启用 `sta100-openclaw-gateway.service` 和每日清理日志的定时任务；`sta100-web` 由桌面图标按需启动，避免后台占用端口和资源。
 - systemd 服务会使用执行安装命令的用户运行应用，并自动修正 `data/`、`logs/`、`.run/` 目录权限；如需指定用户，可执行 `sudo STA100_SERVICE_USER=your_user ./scripts/sta100.sh install-autostart`。
 - 部署包自带 emoji 字体；执行 `install-autostart` 时会尝试安装到 `/usr/local/share/fonts/sta100` 并刷新字体缓存。前端也带本地图标兜底，目标机缺少系统 emoji 字体时不会空白。
-- OpenClaw systemd 日志可用 `sudo journalctl -u sta100-openclaw-gateway.service -n 120 --no-pager` 查看；sta100-web 由桌面启动器拉起，日志写入 `./logs/sta100-web.log`。
+- 应用日志按本机日期保存到 `./logs/服务名-YYYY-MM-DD.log`；`服务名.log` 链接到当天日志，原查看命令继续可用。OpenClaw 内部日志位于 `./logs/openclaw/`。
+- 日志只保留包含当天的最近 30 个日期；跨天自动切换，无需重启。运行时及每日 systemd 定时任务清理过期日志，停机错过任务会在开机后补执行；仅清理受管理的日志文件。
+- systemd 的 `journalctl` 可查看服务启动和日志写入异常，其保留策略由操作系统管理，不修改其它服务的系统日志。
 - 异常排查优先查看：`./scripts/sta100.sh logs sta100-web 160`、`./scripts/sta100.sh logs openclaw-gateway 160`。
 - 打包脚本会从当前部署目录生成归档，并排除 `data/`、`logs/`、`.run/` 测试数据。
 EOF
@@ -986,6 +1044,8 @@ copy_runtime() {
   mkdir -p "$RELEASE_DIR/openclaw/bin" "$RELEASE_DIR/openclaw/scripts"
   install -m 0755 "$ROOT/scripts/openclaw-runtime/openclaw" "$RELEASE_DIR/openclaw/bin/openclaw"
   install -m 0755 "$ROOT/scripts/openclaw-runtime/bootstrap-state.sh" "$RELEASE_DIR/openclaw/scripts/bootstrap-state.sh"
+  install -m 0755 "$ROOT/scripts/logging.sh" "$RELEASE_DIR/scripts/logging.sh"
+  install -m 0755 "$ROOT/scripts/run-with-logs.sh" "$RELEASE_DIR/scripts/run-with-logs.sh"
   local node_modules_source="${OPENCLAW_NODE_MODULES_DIR:-}"
   if [[ -z "$node_modules_source" ]]; then
     local prepared_node_modules="$ROOT/.deps/openclaw/linux-$GOARCH"
@@ -1006,6 +1066,7 @@ copy_runtime() {
   # policy, including amd64 and arm64 builds.
   require_file "$ROOT/scripts/patch-openclaw-no-update.sh"
   "$ROOT/scripts/patch-openclaw-no-update.sh" "$RELEASE_DIR/openclaw"
+  "$ROOT/scripts/patch-openclaw-log-retention.sh" "$RELEASE_DIR/openclaw"
 
   # Only the requested external channels are materialized in the release.
   # MiniMax, DeepSeek, and Telegram are compiled into OpenClaw 2026.6.8 under
@@ -1110,6 +1171,8 @@ copy_runtime() {
 }
 
 build_binaries() {
+  mkdir -p "$RELEASE_DIR/bin"
+  (cd "$STA100_WEB_DIR" && CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "$RELEASE_DIR/bin/a100-log" ./cmd/a100-log)
   if [[ "${STA100_DEPLOY_SKIP_BUILD:-0}" == "1" ]]; then
     echo "skipping Go build (using existing binaries)"
     require_file "$STA100_WEB_DIR/sta100-web"

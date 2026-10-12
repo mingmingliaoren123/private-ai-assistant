@@ -169,6 +169,82 @@ func TestChannelAccountAlreadyRunning(t *testing.T) {
 	}
 }
 
+func TestCancelWeixinQRStopsPendingSessionWithoutTouchingOtherChannels(t *testing.T) {
+	service := New(Config{})
+	service.loginSessions["weixin"] = &channelLoginSession{
+		ID: "weixin", Channel: "openclaw-weixin", Status: "pending", Finalizing: true,
+	}
+	service.loginSessions["other"] = &channelLoginSession{
+		ID: "other", Channel: "feishu", Status: "pending",
+	}
+	response, err := service.CancelWeixinQR("weixin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response["status"] != "cancelled" || service.weixinLoginSessionActive("weixin") {
+		t.Fatalf("cancel response/session = %#v / %#v", response, service.loginSessions["weixin"])
+	}
+	if service.loginSessions["other"].Status != "pending" {
+		t.Fatalf("unrelated login session changed: %#v", service.loginSessions["other"])
+	}
+	service.setLoginConnecting("weixin", "late bridge progress")
+	service.setLoginPending("weixin", "late finalizer progress")
+	service.finishLogin("weixin", "success", "late success")
+	if service.loginSessions["weixin"].Status != "cancelled" {
+		t.Fatalf("late QR callbacks revived cancelled session: %#v", service.loginSessions["weixin"])
+	}
+}
+
+func TestChannelMissingEvidenceToleratesSlowOrRestartingARMGateway(t *testing.T) {
+	var evidence channelMissingEvidence
+	if evidence.observe(true, "gateway-a", false) {
+		t.Fatal("missing plugin was confirmed during ARM grace period")
+	}
+	if evidence.observe(true, "gateway-a", true) {
+		t.Fatal("one missing response was treated as terminal")
+	}
+	if evidence.observe(true, "gateway-a", true) {
+		t.Fatal("two missing responses were treated as terminal")
+	}
+	if !evidence.observe(true, "gateway-a", true) {
+		t.Fatal("three missing responses from one ready Gateway were not confirmed")
+	}
+	if evidence.observe(true, "gateway-b", true) {
+		t.Fatal("new Gateway instance inherited stale missing evidence")
+	}
+	if evidence.observe(false, "gateway-b", true) {
+		t.Fatal("starting Gateway was treated as terminal")
+	}
+}
+
+func TestWeixinChannelEnabledRequiresBothConfigSignals(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "openclaw.json")
+	service := New(Config{ConfigPath: configPath, StateDir: dir})
+	for _, test := range []struct {
+		name    string
+		config  string
+		enabled bool
+	}{
+		{"both enabled", `{"plugins":{"entries":{"openclaw-weixin":{"enabled":true}}},"channels":{"openclaw-weixin":{"enabled":true}}}`, true},
+		{"channel disabled", `{"plugins":{"entries":{"openclaw-weixin":{"enabled":true}}},"channels":{"openclaw-weixin":{"enabled":false}}}`, false},
+		{"plugin disabled", `{"plugins":{"entries":{"openclaw-weixin":{"enabled":false}}},"channels":{"openclaw-weixin":{"enabled":true}}}`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := os.WriteFile(configPath, []byte(test.config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			enabled, err := service.weixinChannelEnabled()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if enabled != test.enabled {
+				t.Fatalf("enabled = %v, want %v", enabled, test.enabled)
+			}
+		})
+	}
+}
+
 func TestWeixinQRBridgeUsesStructuredPluginAPI(t *testing.T) {
 	service := newWeixinBridgeTestService(t, `
 export const weixinPlugin = { gateway: {

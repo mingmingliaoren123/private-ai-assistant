@@ -95,6 +95,8 @@ const state = {
   channelQR: null,
   channelQRPollTimer: null,
   channelQRStartedAt: 0,
+  weixinQRCancelPromise: null,
+  weixinQRStartPromise: null,
   whatsappQRCancelPromise: null,
   whatsappQRStartPromise: null,
   telegramPairingPollTimer: null,
@@ -4009,11 +4011,11 @@ function openChannelBinding(channel) {
         ${!isQR&&!isLogin?credentialFields:''}
       </div>
       ${channel==='wecom'?`<div id="channelAccountSaveStatus" class="channel-account-save-status" role="status" aria-live="polite" hidden></div>`:''}
-      ${isQR?`<section class="channel-qr-section"><div class="channel-section-title"><strong>${text('二维码','QR code')}</strong><span>${isWhatsApp&&alreadyBound?text('等待选择','Waiting for action'):text('自动生成','Auto-generated')}</span></div><div class="channel-qr-panel" id="channelQRPanel"><div class="channel-qr-empty">${icon('qrcode')}<strong>${isWhatsApp&&alreadyBound?text('请选择绑定操作','Choose a binding action'):text('正在生成二维码...','Generating QR code...')}</strong><span>${isWhatsApp&&alreadyBound?text('绑定不同手机号请点击“绑定新账号”；更换已有账号请点击对应的“重新绑定”。','Choose “Bind new account” for a different phone number, or use “Rebind” to replace an existing account.'):isWhatsApp?text('请在 WhatsApp 的“已关联设备”中扫描。二维码会自动刷新。','Scan it from WhatsApp Linked Devices. The code refreshes automatically.') : text('二维码只在本次绑定会话内有效。','The QR code is only valid for this binding session.')}</span></div></div></section>`:''}
+      ${isQR?`<section class="channel-qr-section"><div class="channel-section-title"><strong>${text('二维码','QR code')}</strong><span>${(isWhatsApp||isWeixin)&&alreadyBound?text('等待选择','Waiting for action'):text('自动生成','Auto-generated')}</span></div><div class="channel-qr-panel" id="channelQRPanel"><div class="channel-qr-empty">${icon('qrcode')}<strong>${(isWhatsApp||isWeixin)&&alreadyBound?text('请选择绑定操作','Choose a binding action'):text('正在生成二维码...','Generating QR code...')}</strong><span>${isWhatsApp&&alreadyBound?text('绑定不同手机号请点击“绑定新账号”；更换已有账号请点击对应的“重新绑定”。','Choose “Bind new account” for a different phone number, or use “Rebind” to replace an existing account.'):isWeixin&&alreadyBound?text('当前微信连接保持不变；只有点击“重新绑定”才会生成新二维码。','The current WeChat connection remains unchanged. A new QR code is generated only after you click “Rebind”.'):isWhatsApp?text('请在 WhatsApp 的“已关联设备”中扫描。二维码会自动刷新。','Scan it from WhatsApp Linked Devices. The code refreshes automatically.') : text('二维码只在本次绑定会话内有效。','The QR code is only valid for this binding session.')}</span></div></div></section>`:''}
       ${isLogin?`<section class="channel-qr-section"><div class="channel-section-title"><strong>${text('登录绑定','Login binding')}</strong><span>${alreadyBound?text('可重新绑定','Can rebind'):text('等待操作','Waiting')}</span></div><div class="channel-qr-panel" id="channelLoginPanel"><div class="channel-qr-empty">${icon('log-in')}<strong>${alreadyBound?text('当前已有绑定账号','Binding already exists'):text('点击下方登录绑定','Click login binding below')}</strong><span>${alreadyBound?text('如需更换账号，点击重新绑定后按 OpenClaw 返回提示操作。','To change the account, click rebind and follow the OpenClaw prompt.'):text('未绑定账号时不会先报错，点击登录绑定后再读取 OpenClaw 返回的扫码或网页登录提示。','No error appears before binding. Click login binding, then follow the QR or web prompt returned by OpenClaw.')}</span></div></div></section>`:''}
       ${channel==='telegram'?`<section class="channel-status-section"><div class="channel-section-title"><strong>${text('2. 连接状态','2. Connection status')}</strong><span id="telegramConnectionLabel">${info?.connected?text('已连接','Connected'):info?.configured?text('已配置','Configured'):text('等待保存','Waiting to save')}</span><button type="button" class="button small" id="telegramReconnect" data-action="reconnect-telegram" ${configuredAccounts.length?'':'disabled'}>${icon('refresh-cw')}${text('重新连接','Reconnect')}</button></div><div id="telegramConnectionPanel" class="channel-inline-status">${info?.connected?`${icon('check-circle-2')}<span>${text('Telegram Bot 已连接，可以继续完成私聊配对。','The Telegram bot is connected. Continue with direct-message pairing.')}</span>`:`${icon('info')}<span>${text('保存后会自动等待并复核 long polling 连接。','After saving, the long-polling connection is checked automatically.')}</span>`}</div></section><section class="channel-status-section"><div class="channel-section-title"><strong>${text('3. 私聊配对','3. Direct-message pairing')}</strong><button type="button" class="button small" id="telegramPairingRefresh" data-action="refresh-telegram-pairing">${icon('refresh-cw')}${text('立即检查','Check now')}</button></div><p class="channel-section-note">${text('连接成功后，请在 Telegram 中打开 Bot 并发送 /start（或任意私聊消息）。系统会自动发现 8 位配对请求；确认用户后点击批准。','After the connection succeeds, open the bot in Telegram and send /start (or any direct message). The app will detect the 8-character pairing request; verify the user and approve it.')}</p><label class="channel-pairing-account"><span>${text('配对账号','Pairing account')}</span><select class="select" id="telegramPairingAccount"></select></label><div id="telegramPairingPanel" class="telegram-pairing-panel"><span class="secondary-text">${configuredAccounts.length?text('正在等待私聊配对请求...','Waiting for a direct-message pairing request...'):text('请先保存 Bot Token。','Save the Bot Token first.')}</span></div></section>`:''}
     </div>`,
-    footer:`<button class="button" data-action="close-modal">${text('关闭','Close')}</button>${isWhatsApp&&alreadyBound?`<button class="button primary" ${installed?'':'disabled'} data-action="start-whatsapp-new-binding">${icon('plus')}${text('绑定新账号','Bind new account')}</button>`:isLogin?`<button class="button primary" ${installed?'':'disabled'} data-action="login-channel" data-channel="${escapeAttr(channel)}">${icon(alreadyBound?'refresh-cw':'log-in')}${alreadyBound?text('重新绑定','Rebind'):text('登录绑定','Login binding')}</button>`:!isQR?`<button class="button primary" ${installed?'':'disabled'} data-action="save-channel-account" data-channel="${escapeAttr(channel)}">${icon('save')}${isTelegram?(configuredAccounts.length?text('更新 Bot Token','Update Bot Token'):text('保存并继续配对','Save and continue pairing')):text('保存配置','Save configuration')}</button>`:''}`,
+    footer:`<button class="button" data-action="close-modal">${text('关闭','Close')}</button>${isWhatsApp&&alreadyBound?`<button class="button primary" ${installed?'':'disabled'} data-action="start-whatsapp-new-binding">${icon('plus')}${text('绑定新账号','Bind new account')}</button>`:isWeixin&&alreadyBound?`<button class="button primary" ${installed?'':'disabled'} data-action="start-weixin-rebinding">${icon('refresh-cw')}${text('重新绑定','Rebind')}</button>`:isLogin?`<button class="button primary" ${installed?'':'disabled'} data-action="login-channel" data-channel="${escapeAttr(channel)}">${icon(alreadyBound?'refresh-cw':'log-in')}${alreadyBound?text('重新绑定','Rebind'):text('登录绑定','Login binding')}</button>`:!isQR?`<button class="button primary" ${installed?'':'disabled'} data-action="save-channel-account" data-channel="${escapeAttr(channel)}">${icon('save')}${isTelegram?(configuredAccounts.length?text('更新 Bot Token','Update Bot Token'):text('保存并继续配对','Save and continue pairing')):text('保存配置','Save configuration')}</button>`:''}`,
     context: isQR
       ? { kind: 'channel-qr', channel, token: `${channel}-${Date.now()}-${Math.random().toString(16).slice(2)}` }
       : channel === 'telegram'
@@ -4024,7 +4026,7 @@ function openChannelBinding(channel) {
     renderTelegramAccountControl(configuredAccounts.length ? 'existing' : 'new', account);
     syncTelegramPairingAccounts(account);
   }
-  if (isQR && installed && !(isWhatsApp && alreadyBound)) setTimeout(()=>void saveChannelBinding(channel), 0);
+  if (isQR && installed && !((isWhatsApp || isWeixin) && alreadyBound)) setTimeout(()=>void saveChannelBinding(channel), 0);
   if (isTelegram && installed && configuredAccounts.length) setTimeout(()=>startTelegramPairingPoll(account), 0);
 }
 
@@ -4125,6 +4127,8 @@ async function saveChannelBinding(channel, options = {}) {
   try {
     const isWeixin = channel === 'openclaw-weixin';
     const isWhatsApp = channel === 'whatsapp';
+    if (isWeixin && state.weixinQRStartPromise) return;
+    if (isWeixin && state.weixinQRCancelPromise) await state.weixinQRCancelPromise;
     if (isWhatsApp && state.whatsappQRStartPromise) await state.whatsappQRStartPromise.catch(()=>null);
     if (isWhatsApp && state.whatsappQRCancelPromise) await state.whatsappQRCancelPromise;
     const endpoint = isWeixin || isWhatsApp
@@ -4136,14 +4140,17 @@ async function saveChannelBinding(channel, options = {}) {
     // Feishu-only region/domain field.
     if (!isWeixin && !isWhatsApp) payload.domain = document.getElementById('channelDomain')?.value || 'feishu';
     const request = apiFetch(endpoint,{method:'POST',body:JSON.stringify(payload)});
+    if (isWeixin) state.weixinQRStartPromise = request;
     if (isWhatsApp) state.whatsappQRStartPromise = request;
     let data;
     try {
       data = await request;
     } finally {
+      if (isWeixin && state.weixinQRStartPromise === request) state.weixinQRStartPromise = null;
       if (isWhatsApp && state.whatsappQRStartPromise === request) state.whatsappQRStartPromise = null;
     }
     if (!channelQRModalActive(channel, modalToken)) {
+      if (isWeixin) await cancelPendingChannelQR('openclaw-weixin', data);
       if (isWhatsApp) await cancelPendingWhatsAppQR(data);
       return;
     }
@@ -4337,10 +4344,23 @@ async function saveChannelAccount(channel) {
         toast(text('Telegram 配置已保存','Telegram configuration saved'),text('正在后台连接。连接成功后，请向 Bot 发送 /start，本弹窗会自动检查配对请求。','Connecting in the background. Once connected, send /start to the bot; this dialog will check for the pairing request automatically.'),'success');
         return;
       }
+    } else if (channel === 'wecom') {
+      // The save response is authoritative. A status refresh during Gateway
+      // startup must not turn persisted configuration into a failed save.
+      try { await refreshChannelStatus(channel); } catch (_) {}
     } else {
       await refreshChannelStatus(channel);
     }
     if (channel === 'wecom') {
+      if (!data.ready) {
+        renderChannelAccountSaveStatus(
+          'pending',
+          text('企业微信配置已保存，连接待确认', 'WeCom configuration saved; connection pending'),
+          text('OpenClaw 尚未确认账号连接。配置已保留，无需重复保存；请稍后查看通道状态，若仍未连接，请检查网络和 Bot ID、Secret。', 'OpenClaw has not confirmed the account connection. Configuration is retained; do not save it again. Check channel status shortly. If it remains disconnected, check the network, Bot ID and Secret.'),
+        );
+        toast(text('企业微信配置已保存', 'WeCom configuration saved'), text('连接尚未确认，请稍后查看通道状态。', 'Connection is not yet confirmed. Check channel status shortly.'), 'warning');
+        return;
+      }
       renderChannelAccountSaveStatus(
         'success',
         text('企业微信绑定成功', 'WeCom binding successful'),
@@ -4990,9 +5010,16 @@ function confirmChoice({ title, question, yesLabel='是', noLabel='否', descrip
 }
 function channelQRCloseWarning() {
   if (state.modalContext?.kind !== 'channel-qr') return '';
+  if (!state.channelQR?.sessionId) return '';
   const status = String(state.channelQR?.status || '').toLowerCase();
   if (status === 'success' || status === 'error' || status === 'expired') return '';
   if (status === 'connecting' || status === 'finalizing' || Boolean(state.channelQR?.finalizing)) {
+    if (state.modalContext.channel === 'openclaw-weixin') {
+      return text(
+        '微信扫码授权已确认，OpenClaw 正在完成配置和账号连接。现在关闭会取消本次后台收尾，确定关闭吗？',
+        'WeChat authorization is confirmed and OpenClaw is completing configuration and account connection. Closing now cancels this background finalization. Close anyway?',
+      );
+    }
     return text(
       '扫码授权已确认，OpenClaw 正在完成配置和账号连接。建议等待绑定成功后再关闭；现在关闭将无法看到最终结果，但不会中断后台处理。确定关闭吗？',
       'The QR authorization is confirmed and OpenClaw is completing configuration and account connection. We recommend waiting for binding to succeed. Closing now hides the final result but does not interrupt background processing. Close anyway?',
@@ -5023,9 +5050,23 @@ function cancelPendingWhatsAppQR(session) {
   return tracked;
 }
 
+function cancelPendingChannelQR(channel, session) {
+  const status = String(session?.status || '').toLowerCase();
+  if (channel !== 'openclaw-weixin' || !session?.sessionId || !['pending', 'connecting', 'finalizing'].includes(status)) return Promise.resolve();
+  const request = apiFetch(`/api/v1/openclaw/channels/${encodeURIComponent(channel)}/login/${encodeURIComponent(session.sessionId)}/cancel`, {
+    method: 'POST', body: '{}',
+  }).catch(() => null);
+  const tracked = request.finally(() => {
+    if (state.weixinQRCancelPromise === tracked) state.weixinQRCancelPromise = null;
+  });
+  state.weixinQRCancelPromise = tracked;
+  return tracked;
+}
+
 function closeModal() {
   const closedQRChannel = state.modalContext?.kind === 'channel-qr' ? state.modalContext.channel : '';
   const closedTelegramAccount = state.modalContext?.kind === 'channel-account' && state.modalContext.channel === 'telegram';
+  const pendingWeixinQR = closedQRChannel === 'openclaw-weixin' ? { ...(state.channelQR || {}) } : null;
   const pendingWhatsAppQR = closedQRChannel === 'whatsapp' ? { ...(state.channelQR || {}) } : null;
   stopChannelQRPoll();
   if (closedTelegramAccount) stopTelegramPairingPoll();
@@ -5036,6 +5077,7 @@ function closeModal() {
   state.mailAgentSetupDraft=null;
   document.getElementById('modalBackdrop').hidden = true;
   syncOverlayScroll();
+  cancelPendingChannelQR('openclaw-weixin', pendingWeixinQR);
   cancelPendingWhatsAppQR(pendingWhatsAppQR);
   if (closedQRChannel) void loadOpenClawChannels(true).catch(()=>null);
 }
@@ -8009,6 +8051,7 @@ document.addEventListener('click', e => {
     'open-channel-binding':()=>openChannelBinding(el.dataset.channel),
 	    'save-channel-binding':()=>void saveChannelBinding(el.dataset.channel),
 	    'rebind-whatsapp-account':()=>void rebindWhatsAppAccount(),
+	    'start-weixin-rebinding':()=>void saveChannelBinding('openclaw-weixin'),
 	    'start-whatsapp-new-binding':()=>void saveChannelBinding('whatsapp'),
 	    'save-channel-account':()=>void saveChannelAccount(el.dataset.channel),
 	    'start-telegram-new-account':()=>startTelegramNewAccount(),

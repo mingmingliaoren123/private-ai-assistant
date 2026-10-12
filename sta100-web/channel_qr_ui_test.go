@@ -78,7 +78,7 @@ func TestWhatsAppMultiAccountAndRelinkUI(t *testing.T) {
 		"其他 WhatsApp 账号不受影响。",
 		`data-action="start-whatsapp-new-binding"`,
 		`'start-whatsapp-new-binding':()=>void saveChannelBinding('whatsapp')`,
-		"if (isQR && installed && !(isWhatsApp && alreadyBound))",
+		"if (isQR && installed && !((isWhatsApp || isWeixin) && alreadyBound))",
 		"opening this dialog does not generate a QR automatically",
 		"const pairingConfirmed = isWhatsApp && inProgress && Boolean(data.pairingConfirmed);",
 		"正在保存凭据并建立连接，请勿再次扫码。",
@@ -90,6 +90,27 @@ func TestWhatsAppMultiAccountAndRelinkUI(t *testing.T) {
 	}
 	if strings.Contains(js, "检测到已有${localizedChannelName(info||{id:channel})}") || strings.Contains(js, "重新绑定会先退出所选账号并清理其现有凭据") {
 		t.Fatal("WhatsApp account field helper notices should not be rendered in the binding modal")
+	}
+}
+
+func TestBoundWeixinRequiresExplicitRebindAndPendingCloseCancelsSession(t *testing.T) {
+	raw, err := os.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatalf("read frontend source: %v", err)
+	}
+	source := string(raw)
+	checks := []string{
+		`data-action="start-weixin-rebinding"`,
+		`'start-weixin-rebinding':()=>void saveChannelBinding('openclaw-weixin')`,
+		"if (isQR && installed && !((isWhatsApp || isWeixin) && alreadyBound))",
+		"function cancelPendingChannelQR(channel, session)",
+		"cancelPendingChannelQR('openclaw-weixin', pendingWeixinQR)",
+		"if (!state.channelQR?.sessionId) return '';",
+	}
+	for _, check := range checks {
+		if !strings.Contains(source, check) {
+			t.Errorf("Weixin session lifecycle UI is missing %q", check)
+		}
 	}
 }
 

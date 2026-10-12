@@ -843,6 +843,12 @@ func (s *Service) SetChannelEnabled(ctx context.Context, channel string, enabled
 	if err != nil {
 		return err
 	}
+	if channel == "openclaw-weixin" && !enabled {
+		// A QR bridge can outlive the dialog that created it. Once the user
+		// explicitly disables Weixin, stop those stale sessions before they can
+		// re-enable or restart the channel during delayed QR completion.
+		s.CancelActiveWeixinLogins()
+	}
 	s.invalidatePluginInventory()
 	return nil
 }
@@ -1291,6 +1297,12 @@ func (s *Service) addWeComAccount(ctx context.Context, request ChannelAccountReq
 	if err == nil {
 		return result, nil
 	}
+	// A slow/restarting Gateway does not invalidate persisted credentials. Only
+	// an explicit authentication rejection warrants reverting them; otherwise
+	// retain the account so it can finish connecting or be corrected in place.
+	if !errors.Is(err, ErrChannelAuth) {
+		return nil, err
+	}
 	if rollbackErr := s.restoreWeComConfig(previous); rollbackErr != nil {
 		return nil, fmt.Errorf("%w（恢复保存前企业微信配置失败: %v）", err, rollbackErr)
 	}
@@ -1386,15 +1398,11 @@ func (s *Service) finalizeConfiguredChannelAccount(ctx context.Context, request 
 	result["account"] = account
 	if err := s.activateChannelAccounts(ctx, request.Channel, []string{account}); err != nil {
 		if isChannelAccountReadinessPending(err) {
-			if strings.EqualFold(strings.TrimSpace(request.Channel), "wecom") {
-				// WeCom briefly reports its socket as connected before official
-				// authentication completes. Never commit an unverified credential as
-				// a successful background connection; addWeComAccount will restore
-				// the previous channel configuration.
-				return nil, fmt.Errorf("企业微信连接验证未完成，已恢复保存前配置: %w", err)
-			}
 			result["connecting"] = true
 			result["message"] = channelAccountConnectingMessage
+			if strings.EqualFold(strings.TrimSpace(request.Channel), "wecom") {
+				result["message"] = "企业微信配置已保存，连接尚未确认；请稍后查看通道状态，无需重复保存。"
+			}
 			return result, nil
 		}
 		return nil, err

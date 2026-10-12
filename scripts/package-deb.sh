@@ -49,6 +49,7 @@ STA100_DEPLOY_START=0 STA100_OPEN_BROWSER=0 A100_SKIP_RECOVERY_ARCHIVE=1 GOOS=li
 
 RELEASE="$WORK_DIR/release"
 require_path "$RELEASE/bin/sta100-web"
+require_path "$RELEASE/bin/a100-log"
 require_path "$RELEASE/bin/himalaya"
 require_path "$RELEASE/openclaw/package.json"
 require_path "$RELEASE/openclaw/dist"
@@ -232,6 +233,26 @@ fi
 exit 0
 EOF
 chmod 0755 "$STAGE/DEBIAN/postinst"
+
+# Remove only the log timer added by this package. Retain application data
+# and logs, and leave the existing Gateway uninstall behavior unchanged.
+cat > "$STAGE/DEBIAN/postrm" <<'EOF'
+#!/bin/sh
+set -e
+case "${1:-}" in
+  remove|purge)
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl disable --now sta100-log-cleanup.timer 2>/dev/null || true
+    fi
+    rm -f /etc/systemd/system/sta100-log-cleanup.service /etc/systemd/system/sta100-log-cleanup.timer
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl daemon-reload 2>/dev/null || true
+    fi
+    ;;
+esac
+exit 0
+EOF
+chmod 0755 "$STAGE/DEBIAN/postrm"
 
 rm -f "$DEB_PATH"
 dpkg-deb --build --root-owner-group "$STAGE" "$DEB_PATH" >/dev/null

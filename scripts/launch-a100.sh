@@ -24,7 +24,12 @@ export STA100_OPEN_BROWSER=0
 LOG_DIR="$ROOT/logs"
 LOG_FILE="$LOG_DIR/desktop-launch.log"
 mkdir -p "$LOG_DIR"
-exec >>"$LOG_FILE" 2>&1
+if [[ -f "$ROOT/scripts/logging.sh" ]]; then
+  source "$ROOT/scripts/logging.sh"
+  a100_log_redirect desktop-launch
+else
+  exec >>"$LOG_FILE" 2>&1
+fi
 
 printf '%s desktop launch requested\n' "$(date -Iseconds)"
 "$STA100" start >/dev/null
@@ -53,7 +58,9 @@ launch_browser() {
   local browser="$1"
   shift
   echo "opening $URL with $browser"
-  setsid "$browser" "$@" "$URL" < /dev/null &
+  # Browser output is not an A100 log; do not let its long-lived processes
+  # keep the desktop launcher's logging pipe alive after launch completes.
+  setsid "$browser" "$@" "$URL" < /dev/null > /dev/null 2>&1 &
 }
 
 if [[ -n "${STA100_BROWSER:-}" ]]; then
