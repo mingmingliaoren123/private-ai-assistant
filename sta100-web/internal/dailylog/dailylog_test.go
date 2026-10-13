@@ -40,8 +40,8 @@ func TestRetentionCalendarAndScope(t *testing.T) {
 	if err := os.Mkdir(native, 0700); err != nil {
 		t.Fatal(err)
 	}
-	keep := []string{"sta100-web-2026-11-10.log", "sta100-web-2026-10-12.log", "openclaw-gateway-2026-11-11.log", "sta100-web-2026-02-30.log", "account-2026-01-01.log", "openclaw/openclaw-2026-10-12.2.log"}
-	remove := []string{"sta100-web-2026-10-11.log", "openclaw-gateway-2026-01-01.log", "openclaw-init-legacy-2026-10-11.123.log", "openclaw/openclaw-2026-10-11.log", "openclaw/openclaw-2026-10-11.1.log"}
+	keep := []string{"a100-web-2026-11-10.log", "a100-web-2026-10-12.log", "openclaw-gateway-2026-11-11.log", "a100-web-2026-02-30.log", "account-2026-01-01.log", "openclaw/openclaw-2026-10-12.2.log"}
+	remove := []string{"a100-web-2026-10-11.log", "openclaw-gateway-2026-01-01.log", "openclaw-init-legacy-2026-10-11.123.log", "openclaw/openclaw-2026-10-11.log", "openclaw/openclaw-2026-10-11.1.log"}
 	for _, name := range append(keep, remove...) {
 		put(t, filepath.Join(dir, name), "log")
 	}
@@ -61,7 +61,7 @@ func TestRetentionCalendarAndScope(t *testing.T) {
 	if err := os.Mkdir(sub, 0700); err != nil {
 		t.Fatal(err)
 	}
-	put(t, filepath.Join(sub, "sta100-web-2026-01-01.log"), "nested")
+	put(t, filepath.Join(sub, "a100-web-2026-01-01.log"), "nested")
 	if err := Cleanup(dir, now); err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestRetentionCalendarAndScope(t *testing.T) {
 	if _, err := os.Lstat(link); err != nil || read(t, target) != "protected" {
 		t.Fatal("link or its target was affected", err)
 	}
-	if read(t, filepath.Join(sub, "sta100-web-2026-01-01.log")) != "nested" {
+	if read(t, filepath.Join(sub, "a100-web-2026-01-01.log")) != "nested" {
 		t.Fatal("cleanup must not recurse")
 	}
 }
@@ -86,7 +86,7 @@ func TestRetentionCalendarAndScope(t *testing.T) {
 func TestLegacyMigrationAndConcurrentAppends(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 10, 10, 12, 0, 0, 0, time.Local)
-	alias := filepath.Join(dir, "sta100-web.log")
+	alias := filepath.Join(dir, "a100-web.log")
 	put(t, alias, "legacy contents\n")
 	if err := os.Chtimes(alias, now, now); err != nil {
 		t.Fatal(err)
@@ -96,7 +96,7 @@ func TestLegacyMigrationAndConcurrentAppends(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			w := &Writer{dir: dir, name: "sta100-web", now: func() time.Time { return now }}
+			w := &Writer{dir: dir, name: "a100-web", now: func() time.Time { return now }}
 			defer w.Close()
 			for j := 0; j < 30; j++ {
 				if _, err := w.Write([]byte(fmt.Sprintf("writer=%d item=%d\n", i, j))); err != nil {
@@ -107,7 +107,7 @@ func TestLegacyMigrationAndConcurrentAppends(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
-	archives, err := filepath.Glob(filepath.Join(dir, "sta100-web", "sta100-web-legacy-*.log"))
+	archives, err := filepath.Glob(filepath.Join(dir, "a100-web", "a100-web-legacy-*.log"))
 	if err != nil || len(archives) != 1 {
 		t.Fatal("legacy migration must happen once", archives, err)
 	}
@@ -115,11 +115,11 @@ func TestLegacyMigrationAndConcurrentAppends(t *testing.T) {
 		t.Fatal("legacy content lost")
 	}
 	target, err := os.Readlink(alias)
-	if err != nil || target != filepath.Join("sta100-web", "sta100-web.log") {
+	if err != nil || target != filepath.Join("a100-web", "a100-web.log") {
 		t.Fatal(target, err)
 	}
-	serviceAlias, err := os.Readlink(filepath.Join(dir, "sta100-web", "sta100-web.log"))
-	if err != nil || serviceAlias != "sta100-web-2026-10-10.log" {
+	serviceAlias, err := os.Readlink(filepath.Join(dir, "a100-web", "a100-web.log"))
+	if err != nil || serviceAlias != "a100-web-2026-10-10.log" {
 		t.Fatal(serviceAlias, err)
 	}
 	content := read(t, alias)
@@ -162,15 +162,15 @@ func TestRolloverWithoutRestartAndLongMessages(t *testing.T) {
 func TestPathMigratesManagedRootLogsIntoServiceDirectory(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 10, 10, 12, 0, 0, 0, time.Local)
-	put(t, filepath.Join(dir, "sta100-web-2026-10-09.log"), "older\n")
+	put(t, filepath.Join(dir, "a100-web-2026-10-09.log"), "older\n")
 	put(t, filepath.Join(dir, "unmanaged-2026-10-09.log"), "leave alone\n")
-	if _, err := Path(dir, "sta100-web", now); err != nil {
+	if _, err := Path(dir, "a100-web", now); err != nil {
 		t.Fatal(err)
 	}
-	if got := read(t, filepath.Join(dir, "sta100-web", "sta100-web-2026-10-09.log")); got != "older\n" {
+	if got := read(t, filepath.Join(dir, "a100-web", "a100-web-2026-10-09.log")); got != "older\n" {
 		t.Fatalf("migrated log = %q", got)
 	}
-	if _, err := os.Lstat(filepath.Join(dir, "sta100-web-2026-10-09.log")); !os.IsNotExist(err) {
+	if _, err := os.Lstat(filepath.Join(dir, "a100-web-2026-10-09.log")); !os.IsNotExist(err) {
 		t.Fatalf("legacy managed log remains at root: %v", err)
 	}
 	if got := read(t, filepath.Join(dir, "unmanaged-2026-10-09.log")); got != "leave alone\n" {
@@ -183,15 +183,15 @@ func TestRejectUnsafePathsAndDrainFallback(t *testing.T) {
 	target := filepath.Join(dir, "target")
 	put(t, target, "protected")
 	date := time.Now().Format("2006-01-02")
-	if err := os.Mkdir(filepath.Join(dir, "sta100-web"), 0700); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, "a100-web"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(target, filepath.Join(dir, "sta100-web", "sta100-web-"+date+".log")); err != nil {
+	if err := os.Symlink(target, filepath.Join(dir, "a100-web", "a100-web-"+date+".log")); err != nil {
 		t.Fatal(err)
 	}
 	var fallback bytes.Buffer
 	input := strings.Repeat("message without newline", 10000)
-	if err := Stream(dir, "sta100-web", strings.NewReader(input), &fallback); err != nil {
+	if err := Stream(dir, "a100-web", strings.NewReader(input), &fallback); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasSuffix(fallback.String(), input) || read(t, target) != "protected" {
@@ -213,10 +213,10 @@ func TestStreamDoesNotTruncateLongOutput(t *testing.T) {
 	dir := t.TempDir()
 	input := strings.Repeat("log", 100000) + "\nfinal\n"
 	var fallback bytes.Buffer
-	if err := Stream(dir, "sta100-web", strings.NewReader(input), &fallback); err != nil {
+	if err := Stream(dir, "a100-web", strings.NewReader(input), &fallback); err != nil {
 		t.Fatal(err)
 	}
-	content := read(t, filepath.Join(dir, "sta100-web.log"))
+	content := read(t, filepath.Join(dir, "a100-web.log"))
 	if !strings.HasPrefix(content, time.Now().Format("2006-01-02")+" ") || !strings.Contains(content, " [INFO] ") || !strings.HasSuffix(content, "final\n") || fallback.Len() != 0 {
 		t.Fatal("stream lost output", fallback.String())
 	}
@@ -225,10 +225,10 @@ func TestStreamDoesNotTruncateLongOutput(t *testing.T) {
 func TestStreamNormalizesTimestampAndLevel(t *testing.T) {
 	dir := t.TempDir()
 	input := "2026/10/10 16:38:58 server started\n2026-10-10T16:39:00+08:00 [wecom] WARN: disconnected\n"
-	if err := Stream(dir, "sta100-web", strings.NewReader(input), &bytes.Buffer{}); err != nil {
+	if err := Stream(dir, "a100-web", strings.NewReader(input), &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
-	lines := strings.Split(strings.TrimSpace(read(t, filepath.Join(dir, "sta100-web.log"))), "\n")
+	lines := strings.Split(strings.TrimSpace(read(t, filepath.Join(dir, "a100-web.log"))), "\n")
 	if len(lines) != 2 {
 		t.Fatalf("line count = %d", len(lines))
 	}

@@ -31,7 +31,7 @@ check_no_portable_link_placeholders() {
   done < <(find "$tree" -type f -size -128c -print0)
 }
 
-check_file "$RELEASE_DIR/bin/sta100-web"
+check_file "$RELEASE_DIR/bin/a100-web"
 check_file "$RELEASE_DIR/bin/a100-log"
 check_file "$RELEASE_DIR/bin/himalaya"
 host_arch="$(uname -m)"

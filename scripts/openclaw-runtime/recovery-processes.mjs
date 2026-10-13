@@ -67,7 +67,7 @@ while (ancestor && !ancestors.has(ancestor)) {
 }
 const owned = p => {
   if (ancestors.has(p.pid)) return false;
-  if (p.args.some(a => a === path.join(root, 'bin', 'sta100-web'))) return false;
+  if (p.args.some(a => a === path.join(root, 'bin', 'a100-web'))) return false;
   // Only executable/script arguments identify a runtime. Viewing a runtime
   // file with an editor, cat or tail must not make that process a target.
   const executable = path.basename(p.args[0] || '');

@@ -3,8 +3,8 @@ set -euo pipefail
 
 # Location-independent desktop launcher. The release may be installed under
 # /opt, a user's home directory, or an arbitrary extracted folder.
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-STA100="$ROOT/scripts/sta100.sh"
+ROOT="${A100_RUNTIME_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+STA100="${A100_RUNTIME_LAUNCHER:-$ROOT/scripts/sta100.sh}"
 PORT="${STA100_PORT:-18080}"
 
 # When the launcher is installed directly from the source checkout during

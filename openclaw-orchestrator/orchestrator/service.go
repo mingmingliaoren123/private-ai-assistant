@@ -3413,7 +3413,7 @@ func (s *Service) commandEnv() []string {
 	env = removeEnv(env, "OPENCLAW_NO_AUTO_UPDATE")
 	env = append(env, "OPENCLAW_NO_AUTO_UPDATE=1")
 	if os.Getenv("OPENCLAW_PROFILE") == "" {
-		env = append(env, "OPENCLAW_PROFILE=sta100")
+		env = append(env, "OPENCLAW_PROFILE=a100")
 	}
 	if s.stateDirPath != "" && os.Getenv("OPENCLAW_HOME") == "" {
 		env = append(env, "OPENCLAW_HOME="+filepath.Dir(s.stateDirPath))

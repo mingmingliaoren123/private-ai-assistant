@@ -11,9 +11,11 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"openclaw-orchestrator/orchestrator"
@@ -67,20 +69,34 @@ type openClawService struct {
 
 func main() {
 	addr := flag.String("addr", ":8080", "HTTP listen address")
+	upgradeValidate := flag.Bool("upgrade-validate", false, "validate an offline-upgrade candidate without changing local state")
+	upgradeStart := flag.Bool("upgrade-start", false, "start after a validated offline upgrade without startup state mutations")
 	flag.Parse()
+	if *upgradeValidate {
+		if err := validateUpgradeCandidate(); err != nil {
+			log.Printf("offline upgrade validation failed: %v", err)
+			return
+		}
+		log.Printf("offline upgrade validation passed")
+		return
+	}
 
 	openClaw := newOpenClawService()
-	if err := openClaw.service.RepairConfiguredProviderModels(); err != nil {
-		log.Printf("OpenClaw model configuration repair warning: %v", err)
+	if !*upgradeStart {
+		if err := openClaw.service.RepairConfiguredProviderModels(); err != nil {
+			log.Printf("OpenClaw model configuration repair warning: %v", err)
+		}
 	}
-	store, err := newBusinessStore()
+	store, err := openBusinessStore(!*upgradeStart)
 	if err != nil {
 		log.Fatalf("initialize A100 Private AI Assistant business database: %v", err)
 	}
 	defer store.Close()
 	business := newBusinessAPI(store, openClaw)
-	if err := business.writeOpenClawMailContext(); err != nil {
-		log.Printf("OpenClaw mail context bootstrap warning: %v", err)
+	if !*upgradeStart {
+		if err := business.writeOpenClawMailContext(); err != nil {
+			log.Printf("OpenClaw mail context bootstrap warning: %v", err)
+		}
 	}
 	files := http.FileServer(http.FS(ui))
 	staticFiles := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -119,7 +135,62 @@ func main() {
 	log.Printf("A100 Private AI Assistant web service listening on %s", *addr)
 	log.Printf("OpenClaw CLI: %s", valueOrUnavailable(openClaw.service.BinaryPath()))
 	log.Printf("A100 Private AI Assistant database: %s", store.path)
-	log.Fatal(http.ListenAndServe(*addr, requestLog(securityHeaders(mux))))
+	server := &http.Server{Addr: *addr, Handler: requestLog(securityHeaders(upgradeGate(mux)))}
+	shutdownSignals := make(chan os.Signal, 1)
+	signal.Notify(shutdownSignals, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-shutdownSignals
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Printf("A100 web service graceful shutdown warning: %v", err)
+		}
+	}()
+	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+}
+
+// upgradeGate protects every write surface, including Gateway-local tools,
+// after the helper has persisted a non-terminal transaction. Status and health
+// remain readable so a reconnected browser can show reliable progress.
+func upgradeGate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions ||
+			strings.HasPrefix(r.URL.Path, "/api/health") || strings.HasPrefix(r.URL.Path, "/api/v1/system/upgrade/status") || strings.HasPrefix(r.URL.Path, "/api/v1/system/upgrade/history") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if active, phase := offlineUpgradeActive(); active {
+			w.Header().Set("Retry-After", "3")
+			writeAPIErrorDetails(w, http.StatusConflict, "UPGRADE_IN_PROGRESS", "系统正在升级，请等待升级完成后再操作", map[string]any{"phase": phase})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func offlineUpgradeActive() (bool, string) {
+	root, stateDir, err := upgradePaths()
+	if err != nil {
+		return false, ""
+	}
+	raw, err := os.ReadFile(upgradePublicStatusPath(root, stateDir))
+	if err != nil {
+		return false, ""
+	}
+	var state struct {
+		Phase string `json:"phase"`
+	}
+	if json.Unmarshal(raw, &state) != nil || state.Phase == "" {
+		return false, ""
+	}
+	switch state.Phase {
+	case "committed", "rolled_back", "failed":
+		return false, state.Phase
+	default:
+		return true, state.Phase
+	}
 }
 
 func brandingHandler(w http.ResponseWriter, r *http.Request) {
@@ -359,7 +430,7 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, healthResponse{
 		Status:    "ok",
-		Service:   "sta100-web",
+		Service:   "a100-web",
 		Prototype: false,
 		Time:      time.Now().Format(time.RFC3339),
 	})

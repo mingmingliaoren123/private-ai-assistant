@@ -6,13 +6,13 @@ LAUNCHER="$ROOT/scripts/launch-a100.sh"
 # When invoked from the source checkout, register the matching locally built
 # release rather than a source-tree helper. This keeps the desktop entry tied
 # to the exact portable runtime that contains sta100-web and OpenClaw.
-if [[ ! -x "$ROOT/bin/sta100-web" ]]; then
+if [[ ! -x "$ROOT/bin/a100-web" ]]; then
   case "$(uname -m)" in
     x86_64|amd64) candidate="$ROOT/release/sta100-dev-amd64" ;;
     aarch64|arm64) candidate="$ROOT/release/sta100-release-arm64" ;;
     *) candidate="" ;;
   esac
-  if [[ -n "$candidate" && -x "$candidate/scripts/launch-a100.sh" && -x "$candidate/bin/sta100-web" ]]; then
+  if [[ -n "$candidate" && -x "$candidate/scripts/launch-a100.sh" && -x "$candidate/bin/a100-web" ]]; then
     ROOT="$candidate"
     LAUNCHER="$ROOT/scripts/launch-a100.sh"
   fi

@@ -487,17 +487,7 @@ func (a *businessAPI) systemRouter(w http.ResponseWriter, r *http.Request, parts
 		return
 	}
 	if len(parts) >= 2 && parts[0] == "upgrade" {
-		if parts[1] == "history" {
-			if !allowMethod(w, r, http.MethodGet) {
-				return
-			}
-			writeJSON(w, http.StatusOK, map[string]any{"items": []any{}, "total": 0})
-			return
-		}
-		if !allowMutation(w, r, http.MethodPost) {
-			return
-		}
-		writeTODO(w, "TODO_UPGRADE_PACKAGE_SPEC", "离线升级接口已保留，需提供升级包清单、签名、兼容和回滚规范", []string{"manifest 格式", "签名算法", "兼容版本", "迁移脚本", "回滚验收"})
+		a.upgradeRouter(w, r, parts[1:])
 		return
 	}
 	writeAPIError(w, http.StatusNotFound, "API_NOT_FOUND", "系统接口不存在")
@@ -525,7 +515,7 @@ func (a *businessAPI) systemHealth(w http.ResponseWriter, r *http.Request) {
 		},
 		"service": map[string]any{
 			"ok":          databaseOK,
-			"name":        "sta100-web",
+			"name":        "a100-web",
 			"database":    databaseOK,
 			"checkedAt":   time.Now().Format(time.RFC3339),
 			"description": "A100 local web service and SQLite configuration store",

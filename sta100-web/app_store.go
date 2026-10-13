@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,12 @@ type businessStore struct {
 }
 
 func newBusinessStore() (*businessStore, error) {
+	return openBusinessStore(true)
+}
+
+// openBusinessStore keeps the post-upgrade service start free of implicit
+// schema changes. A normal start retains the existing first-run behavior.
+func openBusinessStore(initialize bool) (*businessStore, error) {
 	path := strings.TrimSpace(os.Getenv("STA100_DB_PATH"))
 	if path == "" {
 		home, err := os.UserHomeDir()
@@ -39,20 +46,35 @@ func newBusinessStore() (*businessStore, error) {
 	_ = os.Chmod(path, 0o600)
 	db.SetMaxOpenConns(1)
 	store := &businessStore{db: db, path: path}
-	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL)`); err != nil {
-		db.Close()
-		return nil, err
-	}
-	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS mail_accounts (id TEXT PRIMARY KEY, value_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`); err != nil {
-		db.Close()
-		return nil, err
-	}
-	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS mail_rag_items (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, message_key TEXT NOT NULL UNIQUE, thread_key TEXT NOT NULL, state TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL)`); err != nil {
+	if initialize {
+		if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL)`); err != nil {
+			db.Close()
+			return nil, err
+		}
+		if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS mail_accounts (id TEXT PRIMARY KEY, value_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`); err != nil {
+			db.Close()
+			return nil, err
+		}
+		if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS mail_rag_items (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, message_key TEXT NOT NULL UNIQUE, thread_key TEXT NOT NULL, state TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL)`); err != nil {
+			db.Close()
+			return nil, err
+		}
+	} else if err := verifyBusinessStoreSchema(db); err != nil {
 		db.Close()
 		return nil, err
 	}
 	_ = os.Chmod(path, 0o600)
 	return store, nil
+}
+
+func verifyBusinessStoreSchema(db *sql.DB) error {
+	for _, table := range []string{"settings", "mail_accounts", "mail_rag_items"} {
+		var name string
+		if err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&name); err != nil {
+			return fmt.Errorf("required database table %s is unavailable: %w", table, err)
+		}
+	}
+	return nil
 }
 
 func (s *businessStore) getMailAccount(ctx context.Context, id string) (MailAccount, error) {

@@ -184,6 +184,7 @@ const state = {
   templatePageSize: 10,
   selectedUploadFile: null,
   selectedUpgradeFile: null,
+  pendingUpgrade: null,
   systemHealth: null,
   systemHealthLoading: false,
   lastAgentBackup: null,
@@ -2187,7 +2188,7 @@ function offlineUpgradeModal() {
   openModal({
     title: text('导入离线升级包', 'Import offline upgrade package'),
     eyebrow: text('版本升级 / 管理员操作', 'Upgrade / Administrator action'),
-    body: `<input id="upgradeFileInput" type="file" accept=".zip" hidden><div class="upload-zone"><div><span class="upload-icon">${icon('package-open')}</span><h3>${text('选择 A100 Private AI Assistant 离线升级包', 'Choose an A100 Private AI Assistant offline upgrade package')}</h3><p>${text('仅支持 .zip；导入后将校验版本、ARM64 架构、签名、完整性、兼容性和可用空间。', 'Only .zip files are supported. The package version, ARM64 architecture, signature, integrity, compatibility and available disk space will be checked after import.')}</p><button class="button primary" data-action="choose-upgrade-package">${icon('file-up')}${text('选择 .zip 升级包', 'Choose .zip package')}</button></div></div><div class="model-warning" style="margin-top:14px"><span>${icon('shield-check')} ${text('安装前自动创建 SQLite、配置、私有文件索引和 Agent 数据快照；失败时保留当前版本。', 'SQLite, configuration, private-file indexes and Agent data are snapshotted before installation; the current version is kept if installation fails.')}</span></div>`,
+    body: `<input id="upgradeFileInput" type="file" accept=".zip" hidden><div class="upload-zone"><div><span class="upload-icon">${icon('package-open')}</span><h3>${text('选择 A100 Private AI Assistant 离线升级包', 'Choose an A100 Private AI Assistant offline upgrade package')}</h3><p>${text('仅支持 .zip；导入后校验版本、架构、签名、完整性和兼容性。校验通过后仍需确认才会安装。', 'Only .zip files are supported. Version, architecture, signature, integrity and compatibility are verified before a separate installation confirmation.')}</p><button class="button primary" data-action="choose-upgrade-package">${icon('file-up')}${text('选择 .zip 升级包', 'Choose .zip package')}</button></div></div><div class="model-warning" style="margin-top:14px"><span>${icon('shield-check')} ${text('首期升级仅替换 A100 Web 程序，不覆盖 OpenClaw、通道、模型、凭据、会话或工作空间。', 'The initial upgrade replaces only the A100 Web program. It never overwrites OpenClaw, channels, models, credentials, sessions, or workspaces.')}</span></div>`,
     footer: `<button class="button" data-action="close-modal">${text('取消', 'Cancel')}</button>`
   });
   document.getElementById('upgradeFileInput').addEventListener('change', e => verifyUpgradePackage(e.target.files[0]));
@@ -2199,7 +2200,7 @@ function verifyUpgradePackage(file) {
   const footer = document.getElementById('modalFooter');
   const valid = file.name.toLowerCase().endsWith('.zip');
   state.selectedUpgradeFile=valid?file:null;
-  body.innerHTML = `<div class="upgrade-file"><span class="upload-icon">${icon(valid ? 'file-check-2' : 'file-warning')}</span><div><strong>${escapeHTML(file.name)}</strong><small>${formatBytes(file.size)} · ${text('本机文件', 'Local file')}</small></div></div><div class="upgrade-checks"><div>${icon(valid?'check-circle-2':'circle-x')}<span>${text('文件扩展名', 'File extension')}</span><strong>${valid?text('通过本地检查','Local check passed'):text('失败','Failed')}</strong></div><div>${icon('cpu')}<span>${text('目标架构', 'Target architecture')}</span><strong>${text('等待后端解析','Waiting for backend')}</strong></div><div>${icon('shield-check')}<span>${text('签名与完整性', 'Signature and integrity')}</span><strong>${text('等待后端校验','Waiting for backend')}</strong></div><div>${icon('hard-drive')}<span>${text('磁盘空间', 'Disk space')}</span><strong>${text('等待后端校验','Waiting for backend')}</strong></div></div><div class="model-warning" style="margin-top:14px"><span>${icon('info')} ${text('当前不会模拟安装。后端需要升级包 manifest、签名算法、兼容范围、迁移和回滚规范后才允许导入。', 'Installation is not simulated yet. The backend must define the package manifest, signature algorithm, compatibility range, migrations and rollback contract before imports are enabled.')}</span></div>`;
+  body.innerHTML = `<div class="upgrade-file"><span class="upload-icon">${icon(valid ? 'file-check-2' : 'file-warning')}</span><div><strong>${escapeHTML(file.name)}</strong><small>${formatBytes(file.size)} · ${text('本机文件', 'Local file')}</small></div></div><div class="upgrade-checks"><div>${icon(valid?'check-circle-2':'circle-x')}<span>${text('文件扩展名', 'File extension')}</span><strong>${valid?text('通过本地检查','Local check passed'):text('失败','Failed')}</strong></div><div>${icon('cpu')}<span>${text('目标架构', 'Target architecture')}</span><strong>${text('等待后端解析','Waiting for backend')}</strong></div><div>${icon('shield-check')}<span>${text('签名与完整性', 'Signature and integrity')}</span><strong>${text('等待后端校验','Waiting for backend')}</strong></div><div>${icon('hard-drive')}<span>${text('磁盘空间', 'Disk space')}</span><strong>${text('安装前校验','Checked before install')}</strong></div></div>`;
   footer.innerHTML = `<button class="button" data-action="close-modal">${text('取消', 'Cancel')}</button>${valid ? `<button class="button primary" data-action="import-upgrade-package">${icon('shield-check')}${text('提交后端校验', 'Submit for backend validation')}</button>` : ''}`;
   applyIcons();
 }
@@ -2207,8 +2208,49 @@ function verifyUpgradePackage(file) {
 async function importOfflineUpgrade() {
   if(!state.selectedUpgradeFile)return;
   const form=new FormData();form.append('file',state.selectedUpgradeFile);
-  try {await apiFetch('/api/v1/system/upgrade/import',{method:'POST',body:form});}
-  catch(error){toast(text('升级包暂不能导入', 'Upgrade package cannot be imported'), localizeEnglishValue(error.message), 'warning');}
+  try {
+    const result=await apiFetch('/api/v1/system/upgrade/import',{method:'POST',body:form});
+    state.pendingUpgrade=result;
+    const manifest=result.verification?.manifest||{};
+    const body=document.getElementById('modalBody');
+    const footer=document.getElementById('modalFooter');
+    if(!body||!footer)return;
+    body.innerHTML=`<div class="upgrade-checks"><div>${icon('check-circle-2')}<span>${text('包版本', 'Package version')}</span><strong>${escapeHTML(manifest.appVersion||'')}</strong></div><div>${icon('cpu')}<span>${text('目标架构', 'Target architecture')}</span><strong>${escapeHTML(manifest.architecture||'')}</strong></div><div>${icon('shield-check')}<span>${text('签名与完整性', 'Signature and integrity')}</span><strong>${text('校验通过', 'Verified')}</strong></div><div>${icon('package-check')}<span>${text('升级范围', 'Upgrade scope')}</span><strong>${text('仅 A100 Web', 'A100 Web only')}</strong></div></div><div class="model-warning" style="margin-top:14px"><span>${icon('info')} ${text('确认后将暂时停止 A100 Web 并替换其程序。OpenClaw Gateway 持续运行；页面会在新服务恢复后显示最终结果。', 'Confirmation briefly stops A100 Web to replace its program. The OpenClaw Gateway remains running; this page will show the result after the new service returns.')}</span></div>`;
+    footer.innerHTML=`<button class="button" data-action="close-modal">${text('取消', 'Cancel')}</button><button class="button primary" data-action="confirm-offline-upgrade">${icon('shield-check')}${text('确认安装', 'Confirm install')}</button>`;
+    applyIcons();
+  } catch(error){toast(text('升级包无法导入', 'Upgrade package cannot be imported'), localizeEnglishValue(error.message), 'warning');}
+}
+
+async function confirmOfflineUpgrade() {
+  const uploadId=state.pendingUpgrade?.uploadId;
+  if(!uploadId)return;
+  const body=document.getElementById('modalBody');
+  const footer=document.getElementById('modalFooter');
+  if(body)body.innerHTML=`<div class="empty-state"><div>${icon('loader-circle')}</div><div><h3>${text('正在升级', 'Upgrading')}</h3><p id="upgradeProgressMessage">${text('正在提交升级任务。', 'Submitting upgrade task.')}</p></div></div>`;
+  if(footer)footer.innerHTML='';
+  applyIcons();
+  try {
+    await apiFetch('/api/v1/system/upgrade/install',{method:'POST',body:JSON.stringify({uploadId})});
+    pollOfflineUpgradeStatus();
+  } catch(error) {
+    toast(text('升级未启动', 'Upgrade did not start'),localizeEnglishValue(error.message),'warning');
+  }
+}
+
+async function pollOfflineUpgradeStatus() {
+  const message=document.getElementById('upgradeProgressMessage');
+  try {
+    const status=await apiFetch('/api/v1/system/upgrade/status');
+    if(message)message.textContent=status.message||text('正在升级，请勿关闭应用。','Upgrade in progress. Do not close the application.');
+    if(['committed','rolled_back','failed'].includes(status.phase)) {
+      state.pendingUpgrade=null;
+      toast(status.phase==='committed'?text('升级完成','Upgrade complete'):text('升级未完成','Upgrade did not complete'),status.message||'',status.phase==='committed'?'success':'warning');
+      return;
+    }
+  } catch (_) {
+    if(message)message.textContent=text('A100 Web 正在切换版本，等待服务恢复。','A100 Web is switching versions. Waiting for service recovery.');
+  }
+  window.setTimeout(pollOfflineUpgradeStatus,1000);
 }
 
 async function showUpgradeHistory() {
@@ -3711,6 +3753,7 @@ function channelLocalizedMessage(message, fallbackZh = '', fallbackEn = '') {
     ['WhatsApp 二维码服务未返回具体错误', 'The WhatsApp QR service returned no error details'],
     ['WhatsApp 二维码生成失败：', 'Failed to generate the WhatsApp QR code: '],
     ['通道账号连接已就绪。', 'The channel account connection is ready.'],
+    ['通道账号连接已就绪', 'The channel account connection is ready.'],
     ['飞书二维码会话不存在或已失效', 'The Feishu QR session does not exist or has expired'],
     ['飞书二维码生成失败', 'Failed to generate the Feishu QR code'],
     ['飞书扫码环境检查失败', 'Feishu QR environment check failed'],
@@ -4411,7 +4454,7 @@ async function saveChannelAccount(channel) {
       );
     }
     if (telegram) startTelegramPairingPoll(body.account);
-    toast(text('通道配置已保存','Channel configuration saved'), telegram ? text('Telegram Bot 已连接。请向 Bot 发送私聊消息，本弹窗会自动检查配对请求。','The Telegram bot is connected. Send it a direct message; this dialog will detect the pairing request automatically.') : channelLocalizedMessage(data.message, 'OpenClaw 通道配置已更新。', 'OpenClaw channel configuration was updated.'), 'success');
+    toast(text('通道配置已保存','Channel configuration saved'), telegram ? text('Telegram Bot 已连接。请向 Bot 发送私聊消息，本弹窗会自动检查配对请求。','The Telegram bot is connected. Send it a direct message; this dialog will detect the pairing request automatically.') : channel === 'wecom' ? text('企业微信通道已连接，可以开始收发消息。', 'The WeCom channel is connected and ready to send and receive messages.') : channelLocalizedMessage(data.message, 'OpenClaw 通道配置已更新。', 'OpenClaw channel configuration was updated.'), 'success');
   } catch(error) {
     if (telegram) renderTelegramConnectionState('error', channelLocalizedMessage(error.message));
     if (channel === 'wecom') renderChannelAccountSaveStatus('error', text('企业微信绑定失败', 'WeCom binding failed'), channelLocalizedMessage(error.message));
@@ -8109,7 +8152,7 @@ document.addEventListener('click', e => {
 	    'toggle-channel-enabled':()=>void toggleChannelEnabled(el.dataset.channel),
     'delete-channel-binding':()=>void deleteChannelBinding(el.dataset.channel, el.dataset.account),
     'new-schedule':()=>schedulerForm(),'edit-schedule':()=>schedulerForm(el.dataset.id),'save-schedule':()=>void saveSchedule(),'delete-schedule':()=>void deleteSchedule(el.dataset.id),'toggle-schedule':()=>void toggleSchedule(el.dataset.id,el.dataset.enabled==='true'),'run-schedule':()=>void runSchedule(el.dataset.id),'schedule-runs':()=>void showScheduleRuns(el.dataset.id),'refresh-openclaw-jobs':()=>void loadOpenClawJobs(true),'choose-backup':()=>toast('备份目录待部署确认','浏览器不能直接授权后端写入任意外置路径；需确定盒子挂载点和目录白名单。','warning'),
-    'offline-upgrade':offlineUpgradeModal,'choose-upgrade-package':()=>document.getElementById('upgradeFileInput')?.click(),'import-upgrade-package':()=>void importOfflineUpgrade(),
+    'offline-upgrade':offlineUpgradeModal,'choose-upgrade-package':()=>document.getElementById('upgradeFileInput')?.click(),'import-upgrade-package':()=>void importOfflineUpgrade(),'confirm-offline-upgrade':()=>void confirmOfflineUpgrade(),
     'upgrade-history':()=>void showUpgradeHistory(),
     'relation-select':()=>{const input=document.getElementById(el.dataset.target);if(input){input.value=el.dataset.value;const options=document.getElementById(`${el.dataset.target}Options`);if(options){options.innerHTML='';options.hidden=true;}if(el.dataset.target==='orderQuote')syncOrderFromQuote(el.dataset.value);if(el.dataset.target==='quoteCustomer')syncQuoteTemplateCustomerFields(el.dataset.value);}},
     'save-customer':()=>void saveCustomer(),'save-lead':()=>void saveLead(),'save-quote':()=>void saveQuote(),'save-order':()=>void saveOrder(),'save-document':()=>void saveDocument(),'save-supplier':()=>void saveSupplier(),

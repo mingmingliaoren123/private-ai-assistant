@@ -1,7 +1,8 @@
 {
   "name": "@a100/openclaw-mail",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "main": "index.js",
-  "openclaw": { "extensions": ["./index.js"] }
+  "openclaw": { "extensions": ["./index.js"] },
+  "a100": { "mailToolProtocol": 2 }
 }

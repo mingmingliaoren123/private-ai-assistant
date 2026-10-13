@@ -8,6 +8,7 @@ RELEASE_DIR="${RELEASE_DIR:-$ROOT/release/sta100-release}"
 GOOS="${GOOS:-linux}"
 GOARCH="${GOARCH:-arm64}"
 CUSTOMER_PROFILE="${A100_CUSTOMER_PROFILE:-anfu}"
+UPGRADE_LAUNCHER_INTERFACE=1
 
 STA100_WEB_DIR="$ROOT/sta100-web"
 ORCH_DIR="$ROOT/openclaw-orchestrator"
@@ -131,7 +132,7 @@ write_release_launcher() {
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="${A100_RUNTIME_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 CMD="${1:-start}"
 if [[ "$CMD" == restore-openclaw ]]; then exec "$ROOT/scripts/restore-openclaw.sh"; fi
 LOG_DIR="$ROOT/logs"
@@ -149,7 +150,7 @@ OPENCLAW_HOME="${OPENCLAW_HOME:-$DATA_DIR/openclaw-home}"
 OPENCLAW_STATE_DIR="${OPENCLAW_STATE_DIR:-$DATA_DIR/openclaw-state}"
 OPENCLAW_CONFIG_PATH="${OPENCLAW_CONFIG_PATH:-$OPENCLAW_STATE_DIR/openclaw.json}"
 OPENCLAW_AGENT_MANIFEST="${OPENCLAW_AGENT_MANIFEST:-$OPENCLAW_STATE_DIR/agents.manifest.json}"
-OPENCLAW_PROFILE="${OPENCLAW_PROFILE:-sta100}"
+OPENCLAW_PROFILE="${OPENCLAW_PROFILE:-a100}"
 OPENCLAW_GATEWAY_PORT="${OPENCLAW_GATEWAY_PORT:-18789}"
 OPENCLAW_BIN="${OPENCLAW_BIN:-$ROOT/openclaw/bin/openclaw}"
 STA100_ADDR="${STA100_ADDR:-0.0.0.0:18080}"
@@ -158,22 +159,59 @@ STA100_MAIL_TOOL_URL="${STA100_MAIL_TOOL_URL:-http://127.0.0.1:${STA100_ADDR##*:
 XDG_CACHE_HOME="${XDG_CACHE_HOME:-$DATA_DIR/cache}"
 STA100_ASSET_DIR="${STA100_ASSET_DIR:-$ROOT/assets}"
 STA100_BRANDING_FILE="${STA100_BRANDING_FILE:-$ROOT/assets/branding.json}"
+UPGRADE_STATE_DIR="${A100_UPGRADE_STATE_DIR:-$ROOT/upgrade-state}"
+if [[ -z "${A100_UPGRADE_STATE_DIR:-}" && "$ROOT" == /opt/a100-private-ai-assistant && -x /usr/libexec/a100-private-ai-assistant/a100-upgrade-helper ]]; then
+  UPGRADE_STATE_DIR=/var/lib/a100-private-ai-assistant/upgrades
+fi
+# Keep the resolved Debian state directory when starting a100-web. Desktop
+# shortcuts, systemd and manual launcher invocations must use the same
+# persistent transaction location.
+A100_UPGRADE_STATE_DIR="$UPGRADE_STATE_DIR"
+UPGRADE_HELPER="${A100_UPGRADE_HELPER:-$ROOT/bin/a100-upgrade-helper}"
+if [[ ! -x "$UPGRADE_HELPER" && -x /usr/libexec/a100-private-ai-assistant/a100-upgrade-helper ]]; then
+  UPGRADE_HELPER=/usr/libexec/a100-private-ai-assistant/a100-upgrade-helper
+fi
 # Make local helper commands shipped under $ROOT/bin available to the gateway
 # and the desktop-started web process.
 export PATH="$ROOT/bin:$PATH"
-PID_FILE="$RUN_DIR/sta100-web.pid"
+PID_FILE="$RUN_DIR/a100-web.pid"
 GATEWAY_PID_FILE="$RUN_DIR/openclaw-gateway.pid"
 GATEWAY_SUPERVISOR_SCRIPT="$RUN_DIR/openclaw-gateway-supervisor.sh"
 GATEWAY_SUPERVISOR_STOP_FILE="$RUN_DIR/openclaw-gateway-supervisor.stop"
-BIN="$ROOT/bin/sta100-web"
+BIN="$ROOT/bin/a100-web"
 SERVICE_NAME="sta100-web.service"
-GATEWAY_SERVICE_NAME="sta100-openclaw-gateway.service"
+GATEWAY_SERVICE_NAME="a100-openclaw-gateway.service"
 SYSTEMD_DIR="/etc/systemd/system"
 SERVICE_STATE_DIR="/var/lib/a100-private-ai-assistant"
 SERVICE_USER_FILE="$SERVICE_STATE_DIR/service-user"
 OPENCLAW_INIT_LOCK="$RUN_DIR/openclaw-init.lock"
 OPENCLAW_INIT_LOG="$LOG_DIR/openclaw-init.log"
 CRON_MARKER="# STA100_AUTOSTART"
+
+# Do not let desktop clicks, systemd restarts or a manually issued start
+# race an upgrade helper which has already stopped the Web process. The
+# helper provides its transaction ID only when it is restoring the service.
+UPGRADE_STATUS_FILE="$UPGRADE_STATE_DIR/current.json"
+if [[ "$ROOT" == /opt/a100-private-ai-assistant && "$UPGRADE_STATE_DIR" == /var/lib/a100-private-ai-assistant/upgrades ]]; then
+  UPGRADE_STATUS_FILE="$UPGRADE_STATE_DIR/public-status.json"
+fi
+if [[ -f "$UPGRADE_STATUS_FILE" ]]; then
+  upgrade_phase="$(sed -n 's/.*"phase"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$UPGRADE_STATUS_FILE" | head -n1)"
+  upgrade_id="$(sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$UPGRADE_STATUS_FILE" | head -n1)"
+  case "$upgrade_phase" in
+    ""|committed|rolled_back|failed) ;;
+    *)
+      case "$CMD" in
+        start|start-gateway|start-gateway-background|restart|restart-gateway|initialize)
+          if [[ "${A100_UPGRADE_HELPER_TRANSACTION:-}" != "$upgrade_id" ]]; then
+            echo "A100 Private AI Assistant is upgrading; please wait for completion" >&2
+            exit 1
+          fi
+          ;;
+      esac
+      ;;
+  esac
+fi
 
 # Do not allow another desktop start/restart to revive the old Gateway during
 # a user-requested recovery. A dead marker is harmless and removed on demand.
@@ -193,7 +231,7 @@ mkdir -p "$RUN_DIR" "$LOG_DIR" "$DATA_DIR" "$OPENCLAW_HOME" "$OPENCLAW_STATE_DIR
 mkdir -p "$ROOT/openclaw/workspace"
 
 export OPENCLAW_BIN OPENCLAW_HOME OPENCLAW_STATE_DIR OPENCLAW_CONFIG_PATH OPENCLAW_AGENT_MANIFEST OPENCLAW_PROFILE OPENCLAW_GATEWAY_PORT XDG_CACHE_HOME STA100_ASSET_DIR STA100_BRANDING_FILE
-export STA100_DB_PATH STA100_MAIL_TOOL_URL
+export STA100_DB_PATH STA100_MAIL_TOOL_URL STA100_UPGRADE_HELPER A100_UPGRADE_STATE_DIR
 export OPENCLAW_NO_RESPAWN="${OPENCLAW_NO_RESPAWN:-1}"
 export OPENCLAW_NO_AUTO_UPDATE=1
 export A100_OPENCLAW_LOG_DIR="$LOG_DIR/openclaw"
@@ -387,7 +425,7 @@ bootstrap_openclaw_state_unlocked() {
       "workspace": "~/.openclaw/workspace-mail-reader",
       "role": "domain",
       "visibility": "business",
-      "instructions": "You are the OpenClaw mail_reader Agent with normal OpenClaw capabilities plus the A100 mailbox adapter. Use a100_mail for registered accounts when appropriate, and ask for confirmation before sending mail. Never request or expose passwords or authorization codes in chat."
+      "instructions": "You are the OpenClaw mail_reader Agent with normal OpenClaw capabilities plus the A100 mailbox adapter. Use a100_mail for registered accounts when appropriate. Search sent mail with mailbox=sent and query=ALL; retain mailbox=sent when reading a sent result. Ask for confirmation before sending mail. Never request or expose passwords or authorization codes in chat."
     }
   ]
 }
@@ -542,9 +580,9 @@ start() {
   fi
   if web_running; then
     if [[ -f "$PID_FILE" ]]; then
-      echo "sta100-web already running: $(cat "$PID_FILE")"
+      echo "a100-web already running: $(cat "$PID_FILE")"
     else
-      echo "sta100-web already running"
+      echo "a100-web already running"
     fi
     if ! openclaw_gateway_running; then
       echo "starting OpenClaw gateway..."
@@ -559,17 +597,21 @@ start() {
   # The configuration UI does not depend on the gateway being ready. Starting
   # it immediately keeps the desktop launcher responsive while OpenClaw loads
   # its bundled plugins in the background.
-  a100_log_write sta100-web INFO 'A100 web service start requested' || echo 'A100 web log write failed' >&2
+  a100_log_write a100-web INFO 'A100 web service start requested' || echo 'A100 web log write failed' >&2
+  local web_args=(-addr "$STA100_ADDR")
+  if [[ -n "${A100_UPGRADE_HELPER_TRANSACTION:-}" ]]; then
+    web_args=(--upgrade-start -addr "$STA100_ADDR")
+  fi
   if [[ -x "$ROOT/bin/a100-log" ]]; then
-    nohup setsid "$ROOT/scripts/run-with-logs.sh" sta100-web "$BIN" -addr "$STA100_ADDR" >/dev/null 2>&1 </dev/null &
+    nohup setsid "$ROOT/scripts/run-with-logs.sh" a100-web "$BIN" "${web_args[@]}" >/dev/null 2>&1 </dev/null &
   else
-    nohup setsid "$BIN" -addr "$STA100_ADDR" >>"$LOG_DIR/sta100-web.log" 2>&1 </dev/null &
+    nohup setsid "$BIN" "${web_args[@]}" >>"$LOG_DIR/a100-web.log" 2>&1 </dev/null &
   fi
   echo $! > "$PID_FILE"
   sleep 0.5
   if ! kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
-    echo "sta100-web failed to start. Recent log:" >&2
-    tail -40 "$LOG_DIR/sta100-web.log" >&2 || true
+    echo "a100-web failed to start. Recent log:" >&2
+    tail -40 "$LOG_DIR/a100-web.log" >&2 || true
     rm -f "$PID_FILE"
     exit 1
   fi
@@ -694,17 +736,17 @@ status() {
   local web_status gateway_status
   web_status="$(web_status_text)"
   gateway_status="$(openclaw_gateway_status_text)"
-  echo "sta100-web: $web_status"
+  echo "a100-web: $web_status"
   echo "openclaw-gateway: $gateway_status"
   [[ "$web_status" == running:* || "$web_status" == starting:* ]] && [[ "$gateway_status" == running:* || "$gateway_status" == starting:* ]]
 }
 
 logs() {
-  case "${1:-sta100-web}" in
-    sta100-web|openclaw-gateway|openclaw-init|desktop-launch|openclaw-restore) ;;
+  case "${1:-a100-web}" in
+    a100-web|openclaw-gateway|openclaw-init|desktop-launch|openclaw-restore) ;;
     *) echo "unknown A100 log name" >&2; return 1 ;;
   esac
-  tail -n "${2:-80}" "$LOG_DIR/${1:-sta100-web}.log"
+  tail -n "${2:-80}" "$LOG_DIR/${1:-a100-web}.log"
 }
 
 install_autostart() {
@@ -768,11 +810,12 @@ WorkingDirectory=$ROOT
 Environment=OPENCLAW_HOME=$ROOT/data/openclaw-home
 Environment=OPENCLAW_STATE_DIR=$ROOT/data/openclaw-state
 Environment=OPENCLAW_CONFIG_PATH=$ROOT/data/openclaw-state/openclaw.json
-Environment=OPENCLAW_PROFILE=sta100
+Environment=OPENCLAW_PROFILE=a100
 Environment=OPENCLAW_GATEWAY_PORT=${OPENCLAW_GATEWAY_PORT}
 Environment=OPENCLAW_REPO=$ROOT/openclaw
 Environment=OPENCLAW_NO_AUTO_UPDATE=1
 Environment=STA100_MAIL_TOOL_URL=http://127.0.0.1:${STA100_ADDR##*:}/api/v1/mail-agent/tool
+Environment=A100_UPGRADE_STATE_DIR=$UPGRADE_STATE_DIR
 Environment=NODE_COMPILE_CACHE=$NODE_COMPILE_CACHE
 Environment=PATH=$ROOT/bin:/usr/local/bin:/usr/bin:/bin
 PassEnvironment=A100_RESTORE_OWNER_PID
@@ -860,13 +903,14 @@ case "$CMD" in
   restart-gateway) restart_openclaw_gateway ;;
   restore-openclaw) exec "$ROOT/scripts/restore-openclaw.sh" ;;
   recover) recover_interrupted_state ;;
+  upgrade-recover) exec "$UPGRADE_HELPER" recover --root "$ROOT" --state-dir "$UPGRADE_STATE_DIR" --launcher "$0" ;;
   stop) stop ;;
   restart) stop || true; start ;;
   status) status ;;
-  logs) logs "${2:-sta100-web}" "${3:-80}" ;;
+  logs) logs "${2:-a100-web}" "${3:-80}" ;;
   install-autostart) install_autostart ;;
   uninstall-autostart) uninstall_autostart ;;
-  *) echo "usage: $0 {start|initialize|start-gateway|restart-gateway|restore-openclaw|recover|stop|restart|status|logs [name] [lines]|install-autostart|uninstall-autostart}" ; exit 2 ;;
+  *) echo "usage: $0 {start|initialize|start-gateway|restart-gateway|restore-openclaw|recover|upgrade-recover|stop|restart|status|logs [name] [lines]|install-autostart|uninstall-autostart}" ; exit 2 ;;
 esac
 EOF
   chmod +x "$RELEASE_DIR/scripts/sta100.sh"
@@ -962,7 +1006,7 @@ write_release_readme() {
 ./scripts/sta100.sh start
 ```
 
-安装 OpenClaw Gateway 为 Ubuntu 开机自启动服务（sta100-web 不会开机启动）：
+安装 OpenClaw Gateway 为 Ubuntu 开机自启动服务（a100-web 不会开机启动）：
 
 ```bash
 sudo ./scripts/sta100.sh install-autostart
@@ -975,11 +1019,11 @@ sudo ./scripts/sta100.sh install-autostart
 ./scripts/sta100.sh stop
 ./scripts/sta100.sh restart
 ./scripts/sta100.sh status
-./scripts/sta100.sh logs sta100-web 120
+./scripts/sta100.sh logs a100-web 120
 ./scripts/sta100.sh logs openclaw-gateway 120
 sudo ./scripts/sta100.sh install-autostart
 sudo ./scripts/sta100.sh uninstall-autostart
-sudo systemctl status sta100-openclaw-gateway.service
+sudo systemctl status a100-openclaw-gateway.service
 ```
 
 默认配置：
@@ -998,13 +1042,13 @@ sudo systemctl status sta100-openclaw-gateway.service
 - 邮箱使用方式：Mail Agent 通过 OpenClaw 的 mail_reader Agent 和受控邮箱适配器工作。密码或授权码仅在独立安全弹窗中输入，不进入聊天上下文、日志或 RAG。
 - 首次启动不会预置模型或 API Key，需要在设置中配置模型并测试通过。飞书、微信、企业微信通道插件已随包预装，默认停用，可在通道页面启用后完成绑定。
 - 启动只初始化 OpenClaw 原生状态并拉起 Gateway；不会创建或同步 A100 自建 Agent。
-- `install-autostart` 安装并启用 `sta100-openclaw-gateway.service` 和每日清理日志的定时任务；`sta100-web` 由桌面图标按需启动，避免后台占用端口和资源。
+- `install-autostart` 安装并启用 `a100-openclaw-gateway.service` 和每日清理日志的定时任务；`a100-web` 由桌面图标按需启动，避免后台占用端口和资源。
 - systemd 服务会使用执行安装命令的用户运行应用，并自动修正 `data/`、`logs/`、`.run/` 目录权限；如需指定用户，可执行 `sudo STA100_SERVICE_USER=your_user ./scripts/sta100.sh install-autostart`。
 - 部署包自带 emoji 字体；执行 `install-autostart` 时会尝试安装到 `/usr/local/share/fonts/sta100` 并刷新字体缓存。前端也带本地图标兜底，目标机缺少系统 emoji 字体时不会空白。
 - 应用日志按本机日期保存到 `./logs/服务名-YYYY-MM-DD.log`；`服务名.log` 链接到当天日志，原查看命令继续可用。OpenClaw 内部日志位于 `./logs/openclaw/`。
 - 日志只保留包含当天的最近 30 个日期；跨天自动切换，无需重启。运行时及每日 systemd 定时任务清理过期日志，停机错过任务会在开机后补执行；仅清理受管理的日志文件。
 - systemd 的 `journalctl` 可查看服务启动和日志写入异常，其保留策略由操作系统管理，不修改其它服务的系统日志。
-- 异常排查优先查看：`./scripts/sta100.sh logs sta100-web 160`、`./scripts/sta100.sh logs openclaw-gateway 160`。
+- 异常排查优先查看：`./scripts/sta100.sh logs a100-web 160`、`./scripts/sta100.sh logs openclaw-gateway 160`。
 - 打包脚本会从当前部署目录生成归档，并排除 `data/`、`logs/`、`.run/` 测试数据。
 EOF
 }
@@ -1053,6 +1097,7 @@ copy_runtime() {
   install -m 0755 "$ROOT/scripts/openclaw-runtime/bootstrap-state.sh" "$RELEASE_DIR/openclaw/scripts/bootstrap-state.sh"
   install -m 0755 "$ROOT/scripts/logging.sh" "$RELEASE_DIR/scripts/logging.sh"
   install -m 0755 "$ROOT/scripts/run-with-logs.sh" "$RELEASE_DIR/scripts/run-with-logs.sh"
+  install -m 0644 "$ROOT/config/upgrade-trusted-keys.json" "$RELEASE_DIR/runtime/upgrade-trusted-keys.json"
   local node_modules_source="${OPENCLAW_NODE_MODULES_DIR:-}"
   if [[ -z "$node_modules_source" ]]; then
     local prepared_node_modules="$ROOT/.deps/openclaw/linux-$GOARCH"
@@ -1180,6 +1225,7 @@ copy_runtime() {
 build_binaries() {
   mkdir -p "$RELEASE_DIR/bin"
   (cd "$STA100_WEB_DIR" && CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "$RELEASE_DIR/bin/a100-log" ./cmd/a100-log)
+  (cd "$STA100_WEB_DIR" && CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "$RELEASE_DIR/bin/a100-upgrade-helper" ./cmd/a100-upgrade-helper)
   if [[ "${STA100_DEPLOY_SKIP_BUILD:-0}" == "1" ]]; then
     echo "skipping Go build (using existing binaries)"
     require_file "$STA100_WEB_DIR/sta100-web"
@@ -1191,15 +1237,28 @@ build_binaries() {
         amd64|x86_64) grep -Eq 'x86-64' <<<"$binary_info" || { echo "existing sta100-web is not amd64: $binary_info" >&2; exit 1; } ;;
       esac
     fi
-    cp "$STA100_WEB_DIR/sta100-web" "$RELEASE_DIR/bin/sta100-web"
-    chmod +x "$RELEASE_DIR/bin/sta100-web"
+    cp "$STA100_WEB_DIR/sta100-web" "$RELEASE_DIR/bin/a100-web"
+    chmod +x "$RELEASE_DIR/bin/a100-web"
     return 0
   fi
   echo "building sta100-web..."
   mkdir -p "$RELEASE_DIR/bin"
   local build_version="$PROJECT_VERSION"
   local build_time="${A100_BUILD_TIME:-$(date -Iseconds)}"
-  (cd "$STA100_WEB_DIR" && CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w -X=main.appVersion=$build_version -X=main.appBuildTime=$build_time" -o "$RELEASE_DIR/bin/sta100-web" .)
+  (cd "$STA100_WEB_DIR" && CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w -X=main.appVersion=$build_version -X=main.appBuildTime=$build_time" -o "$RELEASE_DIR/bin/a100-web" .)
+}
+
+write_installation_identity() {
+  local state_dir="$RELEASE_DIR/upgrade-state"
+  mkdir -p "$state_dir"
+  [[ -f "$state_dir/installation.json" ]] && return 0
+  local installation_id
+  installation_id="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+  node - "$state_dir/installation.json" "$installation_id" "$CUSTOMER_PROFILE" "$GOARCH" "$UPGRADE_LAUNCHER_INTERFACE" <<'NODE'
+const fs=require('fs');
+const [file, installationId, customerProfile, architecture, launcherInterface]=process.argv.slice(2);
+fs.writeFileSync(file, JSON.stringify({installationId,customerProfile,architecture,launcherInterface:Number(launcherInterface),createdAt:new Date().toISOString()})+'\n',{mode:0o600});
+NODE
 }
 
 stop_existing() {
@@ -1275,6 +1334,7 @@ stop_existing
 reset_release_state
 copy_runtime
 build_binaries
+write_installation_identity
 start_deployed
 
 echo "deployed: $RELEASE_DIR"

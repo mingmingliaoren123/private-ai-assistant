@@ -18,10 +18,10 @@ import (
 const RetentionDays = 30
 
 var names = map[string]bool{
-	"sta100-web": true, "openclaw-gateway": true, "openclaw-init": true,
+	"a100-web": true, "openclaw-gateway": true, "openclaw-init": true,
 	"desktop-launch": true, "openclaw-restore": true,
 }
-var datedLog = regexp.MustCompile(`^(sta100-web|openclaw-gateway|openclaw-init|desktop-launch|openclaw-restore)(-legacy)?-(\d{4}-\d{2}-\d{2})(\.\d+)?\.log$`)
+var datedLog = regexp.MustCompile(`^(a100-web|openclaw-gateway|openclaw-init|desktop-launch|openclaw-restore)(-legacy)?-(\d{4}-\d{2}-\d{2})(\.\d+)?\.log$`)
 var nativeLog = regexp.MustCompile(`^openclaw-(\d{4}-\d{2}-\d{2})(\.\d+)?\.log$`)
 var legacyTimestamp = regexp.MustCompile(`^(?:\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+`)
 var logLevel = regexp.MustCompile(`(?i)\b(DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL)\b`)

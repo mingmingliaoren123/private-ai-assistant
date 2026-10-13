@@ -17,7 +17,7 @@ if [[ "$REBUILD_RELEASE" == "1" ]]; then
     "$ROOT/scripts/deploy-local-release.sh"
 fi
 
-[[ -x "$RELEASE_DIR/bin/sta100-web" ]] || { echo "missing deployed release: $RELEASE_DIR" >&2; exit 1; }
+[[ -x "$RELEASE_DIR/bin/a100-web" ]] || { echo "missing deployed release: $RELEASE_DIR" >&2; exit 1; }
 [[ -x "$RELEASE_DIR/bin/himalaya" ]] || { echo "missing bundled Himalaya CLI: $RELEASE_DIR/bin/himalaya" >&2; exit 1; }
 OPENCLAW_NODE_MODULES_DIR="$RELEASE_DIR/openclaw/node_modules" \
   "$ROOT/scripts/verify-architecture.sh" arm64 "$RELEASE_DIR" >/dev/null

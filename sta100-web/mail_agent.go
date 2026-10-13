@@ -1779,9 +1779,17 @@ func (a *businessAPI) mailToolRouter(w http.ResponseWriter, r *http.Request) {
 	if decodeJSONBody(w, r, &req) != nil {
 		return
 	}
+	if req.Mailbox != "" {
+		mailbox, err := normalizeMailToolMailbox(req.Mailbox)
+		if err != nil {
+			writeAPIError(w, 400, "MAIL_MAILBOX_INVALID", err.Error())
+			return
+		}
+		req.Mailbox = mailbox
+	}
 	switch strings.ToLower(strings.TrimSpace(req.Action)) {
 	case "capabilities":
-		writeJSON(w, 200, map[string]any{"actions": []string{"accounts", "unread", "search", "message", "draft", "send_confirmed", "capabilities"}, "backends": []string{"a100-mail-adapter", "himalaya"}, "note": "邮箱快捷能力由 A100 提供；OpenClaw 仍可使用自身已配置的通用能力进行诊断和处理。"})
+		writeJSON(w, 200, map[string]any{"actions": []string{"accounts", "unread", "search", "message", "draft", "send_confirmed", "capabilities"}, "mailboxes": []string{"inbox", "sent"}, "mailboxUsage": "search 和 message 支持 inbox 或 sent；unread 默认只查询收件箱。", "backends": []string{"a100-mail-adapter", "himalaya"}, "note": "邮箱快捷能力由 A100 提供；OpenClaw 仍可使用自身已配置的通用能力进行诊断和处理。"})
 		return
 	case "accounts":
 		accounts, err := a.mailAgent.accounts(r.Context())
@@ -1890,6 +1898,19 @@ func (a *businessAPI) mailToolRouter(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// normalizeMailToolMailbox keeps the plugin contract independent of IMAP
+// provider folder names. The server resolves the sent alias after LIST.
+func normalizeMailToolMailbox(mailbox string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(mailbox)) {
+	case "", "inbox":
+		return "inbox", nil
+	case "sent":
+		return "sent", nil
+	default:
+		return "", errors.New("邮箱目录仅支持 inbox 或 sent")
+	}
+}
+
 func validateMailDraft(req mailToolRequest) error {
 	if len(req.To) == 0 || len(req.To) > 20 {
 		return errors.New("收件人数量无效")
@@ -1982,7 +2003,7 @@ func selectSentMailbox(mailboxes []string) string {
 			return mailbox
 		}
 	}
-	return "Sent"
+	return ""
 }
 
 func listMailIMAPMailboxes(conn net.Conn, reader *bufio.Reader) ([]string, error) {
@@ -2092,13 +2113,21 @@ func fetchMailIMAPMailboxWithBody(ctx context.Context, account MailAccount, secr
 	if _, err := sendMailIMAPIdentity(conn, br, "a002"); err != nil {
 		return nil, fmt.Errorf("IMAP 客户端身份声明失败：%w", err)
 	}
-	mailbox := strings.TrimSpace(requestedMailbox)
-	if mailbox == "" && isSentMailQuery(query) {
+	requestedMailbox = strings.TrimSpace(requestedMailbox)
+	useSentMailbox := strings.EqualFold(requestedMailbox, "sent") || (requestedMailbox == "" && isSentMailQuery(query))
+	mailbox := requestedMailbox
+	if strings.EqualFold(mailbox, "inbox") {
+		mailbox = ""
+	}
+	if useSentMailbox {
 		mailboxes, err := listMailIMAPMailboxes(conn, br)
 		if err != nil {
 			return nil, fmt.Errorf("读取邮箱文件夹失败：%w", err)
 		}
 		mailbox = selectSentMailbox(mailboxes)
+		if mailbox == "" {
+			return nil, errors.New("未在该邮箱中发现已发送目录，无法查询已发送邮件")
+		}
 	}
 	if mailbox == "" {
 		mailbox = account.Mailbox
@@ -2113,7 +2142,7 @@ func fetchMailIMAPMailboxWithBody(ctx context.Context, account MailAccount, secr
 		return nil, fmt.Errorf("邮箱文件夹不可用：%w", err)
 	}
 	criterion := strings.TrimSpace(query)
-	if isSentMailQuery(query) {
+	if useSentMailbox {
 		criterion = "ALL"
 	}
 	if criterion == "" {

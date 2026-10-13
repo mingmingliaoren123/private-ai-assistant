@@ -361,6 +361,89 @@ func TestSentMailboxSelection(t *testing.T) {
 	if got := selectSentMailbox([]string{"INBOX", "Sent Items"}); got != "Sent Items" {
 		t.Fatalf("sent mailbox=%q", got)
 	}
+	if got := selectSentMailbox([]string{"INBOX", "Drafts"}); got != "" {
+		t.Fatalf("unexpected sent mailbox=%q", got)
+	}
+}
+
+func TestNormalizeMailToolMailbox(t *testing.T) {
+	for input, want := range map[string]string{"": "inbox", "INBOX": "inbox", "sent": "sent", " SeNt ": "sent"} {
+		got, err := normalizeMailToolMailbox(input)
+		if err != nil || got != want {
+			t.Fatalf("normalizeMailToolMailbox(%q) = %q, %v; want %q", input, got, err, want)
+		}
+	}
+	if _, err := normalizeMailToolMailbox("Sent Items"); err == nil {
+		t.Fatal("provider folder name was accepted as a tool mailbox")
+	}
+}
+
+func TestFetchMailIMAPSentMailboxUsesListedFolder(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	raw := "Subject: sent message\r\nFrom: person@example.com\r\n\r\nsent body"
+	serverErr := make(chan error, 1)
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			serverErr <- acceptErr
+			return
+		}
+		defer conn.Close()
+		reader := bufio.NewReader(conn)
+		if _, writeErr := fmt.Fprint(conn, "* OK test server ready\r\n"); writeErr != nil {
+			serverErr <- writeErr
+			return
+		}
+		steps := []struct {
+			prefix   string
+			response string
+		}{
+			{"a001 LOGIN ", "a001 OK logged in\r\n"},
+			{"a002 ID ", "* ID NIL\r\na002 OK identity accepted\r\n"},
+			{"a003 LIST ", "* LIST (\\\\HasNoChildren) \"/\" \"INBOX\"\r\n* LIST (\\\\HasNoChildren) \"/\" \"已发送\"\r\na003 OK listed\r\n"},
+			{"a004 SELECT \"已发送\"", "a004 OK selected\r\n"},
+			{"a005 UID SEARCH ALL", "* SEARCH 42\r\na005 OK searched\r\n"},
+			{"a006 UID FETCH 42 ", fmt.Sprintf("* 1 FETCH (UID 42 BODY[]<0> {%d}\r\n%s)\r\na006 OK fetched\r\n", len(raw), raw)},
+		}
+		for _, step := range steps {
+			line, readErr := reader.ReadString('\n')
+			if readErr != nil {
+				serverErr <- readErr
+				return
+			}
+			if !strings.HasPrefix(strings.TrimSpace(line), step.prefix) {
+				serverErr <- fmt.Errorf("command %q does not start with %q", strings.TrimSpace(line), step.prefix)
+				return
+			}
+			if _, writeErr := fmt.Fprint(conn, step.response); writeErr != nil {
+				serverErr <- writeErr
+				return
+			}
+		}
+		serverErr <- nil
+	}()
+
+	address := listener.Addr().(*net.TCPAddr)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	items, err := fetchMailIMAPMailbox(ctx, MailAccount{
+		Username: "person@example.com", IMAPHost: "127.0.0.1", IMAPPort: address.Port,
+		IMAPSecurity: "none", Mailbox: "INBOX", AuthMethod: "password",
+	}, mailSecret{Password: "secret"}, "ALL", "sent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-serverErr; err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].ID != "42" || items[0].Subject != "sent message" {
+		t.Fatalf("sent items = %+v", items)
+	}
 }
 
 func TestMailProviderCatalogIncludesInternationalAndCustom(t *testing.T) {

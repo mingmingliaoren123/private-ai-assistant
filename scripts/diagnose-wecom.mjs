@@ -58,7 +58,7 @@ function processes() {
   try { entries = fs.readdirSync('/proc'); } catch { return []; }
   return entries.filter(entry => /^\d+$/.test(entry)).map(pid => {
     const cmdline = read(`/proc/${pid}/cmdline`);
-    return /openclaw\.mjs|openclaw-gateway|sta100-web/.test(cmdline) ? processInfo(pid) : null;
+    return /openclaw\.mjs|openclaw-gateway|a100-web/.test(cmdline) ? processInfo(pid) : null;
   }).filter(Boolean);
 }
 
@@ -208,7 +208,7 @@ function logFiles(root, stateDir) {
   const files = new Set();
   for (const dir of [path.join(root, 'logs'), path.join(root, 'logs', 'openclaw'), path.join(stateDir, 'tmp')]) {
     try {
-      const entries = fs.readdirSync(dir).filter(name => /(?:openclaw|sta100-web).*\.(?:log|jsonl)$/.test(name));
+      const entries = fs.readdirSync(dir).filter(name => /(?:openclaw|a100-web).*\.(?:log|jsonl)$/.test(name));
       const ordered = entries.map(name => {
         const file = path.join(dir, name); try { return { file, time: fs.statSync(file).mtimeMs }; } catch { return null; }
       }).filter(Boolean).sort((a, b) => b.time - a.time);
@@ -277,16 +277,16 @@ async function main() {
     memoryPressure: read('/proc/pressure/memory'),
     disk: command('df', ['-h', options.root]), package: command('dpkg-query', ['-W', '-f=${Package} ${Version} ${Architecture}\n', 'a100-private-ai-assistant']) });
   write('安装版本', { openclaw: pick(json(path.join(options.root, 'openclaw', 'package.json')), ['name', 'version']),
-    webBinary: { checksum: command('sha256sum', [path.join(options.root, 'bin', 'sta100-web')]),
-      modifiedAt: (() => { try { return fs.statSync(path.join(options.root, 'bin', 'sta100-web')).mtime.toISOString(); } catch { return null; } })() },
+  webBinary: { checksum: command('sha256sum', [path.join(options.root, 'bin', 'a100-web')]),
+      modifiedAt: (() => { try { return fs.statSync(path.join(options.root, 'bin', 'a100-web')).mtime.toISOString(); } catch { return null; } })() },
     plugins: ['preinstalled-channel-plugins', path.join('data', 'openclaw-state', 'extensions')].map(folder => ({
       folder, package: pick(json(path.join(options.root, folder, 'wecom-openclaw-plugin', 'package.json')), ['name', 'version']),
       hasNodeModules: fs.existsSync(path.join(options.root, folder, 'wecom-openclaw-plugin', 'node_modules')),
     })) });
-  write('systemd 启动信息', command('systemctl', ['show', 'sta100-openclaw-gateway.service', '--no-pager',
+  write('systemd 启动信息', command('systemctl', ['show', 'a100-openclaw-gateway.service', '--no-pager',
     '-p', 'LoadState', '-p', 'ActiveState', '-p', 'SubState', '-p', 'MainPID', '-p', 'User', '-p', 'FragmentPath', '-p', 'NRestarts', '-p', 'ExecMainStartTimestamp']));
   const journal = (since, label) => {
-    const result = command('journalctl', ['-u', 'sta100-openclaw-gateway.service', '--since', since, '-n', '800', '--no-pager', '-o', 'short-iso'], 7000);
+    const result = command('journalctl', ['-u', 'a100-openclaw-gateway.service', '--since', since, '-n', '800', '--no-pager', '-o', 'short-iso'], 7000);
     write(label, { exitCode: result.exitCode, error: result.error, lines: diagnosticLogLines(result.output, redact),
       accessIssue: /permission|No journal|not seeing messages|not found/i.test(result.output) });
   };
@@ -306,7 +306,7 @@ async function main() {
       tmpDirs: [os.tmpdir(), '/tmp', path.join(stateDir, 'tmp'), gateway?.env.TMPDIR || os.tmpdir()] }),
     legacyA100Identity: legacyA100Identity(stateDir), nativeLocks: nativeLocks(stateDir, configPath, procs),
         processes: procs.map(proc => ({ pid: proc.pid, ppid: proc.ppid, startTime: proc.startTime,
-          executable: proc.argv[0], command: proc.argv.filter(arg => /openclaw\.mjs|openclaw-gateway|sta100-web|gateway-supervisor/.test(arg)),
+          executable: proc.argv[0], command: proc.argv.filter(arg => /openclaw\.mjs|openclaw-gateway|a100-web|gateway-supervisor/.test(arg)),
           environment: pick(proc.env, selectedEnvironment),
           proxyConfigured: Object.fromEntries(['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'].map(key => [key, Boolean(proc.env[key])])),
           memory: read(`/proc/${proc.pid}/status`).split('\n').filter(line => /^(VmRSS|VmSwap|Threads):/.test(line)) })),

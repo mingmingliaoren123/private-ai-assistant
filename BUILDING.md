@@ -33,6 +33,6 @@ RELEASE_DIR=release/sta100-dev-amd64 STA100_DEPLOY_START=1 ./scripts/dev-x86.sh
 ./scripts/build-arm64.sh
 ```
 
-该命令交叉编译 `sta100-web`，复制 ARM64 OpenClaw 依赖和 Himalaya，并在结束时检查关键 ELF/Node 原生模块架构。之后可以使用现有 `scripts/package-deb.sh`、`scripts/package-release.sh` 或 `scripts/package-zip.sh` 打包。
+该命令交叉编译源码目录 `sta100-web`，发布目录中的运行文件为 `bin/a100-web`，复制 ARM64 OpenClaw 依赖和 Himalaya，并在结束时检查关键 ELF/Node 原生模块架构。之后可以使用现有 `scripts/package-deb.sh`、`scripts/package-release.sh` 或 `scripts/package-zip.sh` 打包。
 
 ARM64 包必须在 ARM64 Ubuntu、ARM64 虚拟机或 `linux/arm64` 容器中做最终启动验收。x86 本机通过的测试不能替代该验收。

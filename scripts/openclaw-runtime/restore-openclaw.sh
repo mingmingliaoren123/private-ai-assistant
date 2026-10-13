@@ -8,7 +8,7 @@ if [[ "$ROOT" == /opt/a100-private-ai-assistant && $EUID -ne 0 ]]; then
   command -v pkexec >/dev/null || { echo 'Recovery requires administrator authorization; pkexec is unavailable' >&2; exit 1; }
   exec pkexec "$ROOT/scripts/restore-openclaw.sh"
 fi
-service=sta100-openclaw-gateway.service
+service=a100-openclaw-gateway.service
 managed=0
 if command -v systemctl >/dev/null && [[ "$(systemctl show -p LoadState --value "$service" 2>/dev/null || true)" == loaded ]]; then
   service_command="$(systemctl show -p ExecStart --value "$service")"

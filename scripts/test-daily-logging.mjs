@@ -48,16 +48,16 @@ try {
   const go = path.join(repo, '.tools/go/bin/go');
   execFileSync(go, ['build', '-o', path.join(root, 'bin/a100-log'), './cmd/a100-log'], { cwd: path.join(repo, 'sta100-web'), env: { ...process.env, CGO_ENABLED: '0' } });
   const wrapper = path.join(root, 'scripts/run-with-logs.sh');
-  const log = path.join(root, 'logs/sta100-web.log');
-  const first = spawn(wrapper, ['sta100-web', 'bash', '-c', 'printf "first\\n"; exit 17'], { stdio: 'ignore' });
+  const log = path.join(root, 'logs/a100-web.log');
+  const first = spawn(wrapper, ['a100-web', 'bash', '-c', 'printf "first\\n"; exit 17'], { stdio: 'ignore' });
   const result = await new Promise(resolve => first.once('exit', (code, signal) => resolve({ code, signal })));
   assert.deepEqual(result, { code: 17, signal: null }, 'wrapper must preserve exit status');
   await until(() => content(log).includes('first\n'), 'EOF drains final output');
   assert.match(content(log), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[INFO\] first$/m, 'managed output must include a second-precision timestamp and level');
-  assert.ok(fs.readdirSync(path.join(root, 'logs/sta100-web')).some(name => /^sta100-web-\d{4}-\d{2}-\d{2}\.log$/.test(name)), 'service log must be stored in its own directory');
+  assert.ok(fs.readdirSync(path.join(root, 'logs/a100-web')).some(name => /^a100-web-\d{4}-\d{2}-\d{2}\.log$/.test(name)), 'service log must be stored in its own directory');
 
   const pidFile = path.join(root, 'app.pid');
-  const child = spawn(wrapper, ['sta100-web', 'bash', '-c', 'trap \'printf "shutdown-tail\\n"; exit 0\' TERM; printf "%s" "$$" > "$1"; printf "ready\\n"; while :; do sleep 0.05; done', 'app', pidFile], { detached: true, stdio: 'ignore' });
+  const child = spawn(wrapper, ['a100-web', 'bash', '-c', 'trap \'printf "shutdown-tail\\n"; exit 0\' TERM; printf "%s" "$$" > "$1"; printf "ready\\n"; while :; do sleep 0.05; done', 'app', pidFile], { detached: true, stdio: 'ignore' });
   live.add(child.pid);
   const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
   await until(() => content(log).includes('ready\n') && fs.existsSync(pidFile), 'application ready');
@@ -76,7 +76,7 @@ try {
   fs.cpSync(path.join(root, 'bin'), path.join(failedRoot, 'bin'), { recursive: true });
   fs.cpSync(path.join(root, 'scripts'), path.join(failedRoot, 'scripts'), { recursive: true });
   put(path.join(failedRoot, 'logs'), 'not a directory');
-  const failed = spawn(path.join(failedRoot, 'scripts/run-with-logs.sh'), ['sta100-web', 'bash', '-c', 'printf "business still ran\\n"; exit 23'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const failed = spawn(path.join(failedRoot, 'scripts/run-with-logs.sh'), ['a100-web', 'bash', '-c', 'printf "business still ran\\n"; exit 23'], { stdio: ['ignore', 'ignore', 'pipe'] });
   let fallback = '';
   const drained = new Promise(resolve => failed.once('close', code => resolve(code)));
   failed.stderr.on('data', data => { fallback += data; });
@@ -100,7 +100,7 @@ try {
   const mockCLI = path.join(root, 'openclaw/bin/openclaw');
   put(mockCLI, '#!/bin/sh\nexit 0\n');
   fs.chmodSync(mockCLI, 0o755);
-  const initEnv = { ...process.env, OPENCLAW_REPO: path.join(root, 'openclaw'), OPENCLAW_STATE_DIR: state, OPENCLAW_CONFIG_PATH: config };
+  const initEnv = { ...process.env, OPENCLAW_REPO: path.join(root, 'openclaw'), OPENCLAW_STATE_DIR: state, OPENCLAW_CONFIG_PATH: config, OPENCLAW_PROFILE: 'a100' };
   execFileSync('bash', [path.join(repo, 'scripts/openclaw-runtime/bootstrap-state.sh')], { env: initEnv });
   const initialized = JSON.parse(content(config));
   assert.match(initialized.logging.file, new RegExp('^' + path.join(root, 'logs/openclaw/openclaw-') + '\\d{4}-\\d{2}-\\d{2}\\.log$'));
@@ -115,7 +115,7 @@ try {
   const variables = { ROOT: root, service_user: os.userInfo().username, service_group: execFileSync('id', ['-gn'], { encoding: 'utf8' }).trim(), NODE_COMPILE_CACHE: path.join(root, 'data/cache') };
   const expand = template => template.replace(/\$\{OPENCLAW_GATEWAY_PORT\}/g, '18789').replace(/\$\{STA100_ADDR##\*:\}/g, '18080').replace(/\$(ROOT|service_user|service_group|NODE_COMPILE_CACHE)\b/g, (_, key) => variables[key]);
   const units = [
-    ['sta100-openclaw-gateway.service', /cat > "\$tmp_gateway" <<SERVICE\n([\s\S]*?)\nSERVICE/],
+    ['a100-openclaw-gateway.service', /cat > "\$tmp_gateway" <<SERVICE\n([\s\S]*?)\nSERVICE/],
     ['sta100-log-cleanup.service', /cat > "\$tmp_log_service" <<SERVICE\n([\s\S]*?)\nSERVICE/],
     ['sta100-log-cleanup.timer', /cat > "\$tmp_log_timer" <<'TIMER'\n([\s\S]*?)\nTIMER/],
   ].map(([name, pattern]) => {

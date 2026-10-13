@@ -5,40 +5,16 @@ STATE_DIR="${OPENCLAW_STATE_DIR:-${OPENCLAW_HOME:-$HOME/.openclaw}}"
 CONFIG_PATH="${OPENCLAW_CONFIG_PATH:-$STATE_DIR/openclaw.json}"
 mkdir -p "$STATE_DIR"
 
-# WhatsApp needs OpenClaw's trusted bundled-plugin state APIs. Materialize the
-# packaged channel under the OpenClaw distribution tree before the config is
-# indexed, so it is discovered as origin=bundled instead of origin=config.
-if [[ -n "${OPENCLAW_REPO:-}" ]]; then
-  STA100_ROOT="$(cd "$(dirname "$OPENCLAW_REPO")" && pwd)"
-  whatsapp_source="$STA100_ROOT/preinstalled-channel-plugins/whatsapp"
-  whatsapp_target="$OPENCLAW_REPO/dist/extensions/whatsapp"
-  if [[ -f "$whatsapp_source/openclaw.plugin.json" ]]; then
-    source_fingerprint="$(cat "$whatsapp_source/.sta100-package-fingerprint" 2>/dev/null || true)"
-    target_fingerprint="$(cat "$whatsapp_target/.sta100-package-fingerprint" 2>/dev/null || true)"
-    if [[ ! -f "$whatsapp_target/openclaw.plugin.json" || "$source_fingerprint" != "$target_fingerprint" ]]; then
-      temp_target="$OPENCLAW_REPO/dist/extensions/.whatsapp.sta100-new.$$"
-      rm -rf "$temp_target"
-      mkdir -p "$(dirname "$temp_target")"
-      cp -a "$whatsapp_source/." "$temp_target/"
-      rm -rf "$whatsapp_target"
-      mv "$temp_target" "$whatsapp_target"
-    fi
-    # OpenClaw 2026.06.08 reads persistedAuthState relative to the package
-    # root, while the published WhatsApp bundle keeps the implementation in
-    # dist/. Provide the package-root compatibility entry without changing
-    # the plugin implementation or any other channel.
-    if [[ ! -f "$whatsapp_target/auth-presence.js" && -f "$whatsapp_target/dist/auth-presence.js" ]]; then
-      printf '%s\n' 'export { hasAnyWhatsAppAuth } from "./dist/auth-presence.js";' > "$whatsapp_target/auth-presence.js"
-    fi
-  fi
-fi
+# The WhatsApp bundled extension, including its compatibility entry, is
+# materialized during release construction. Startup must never write below
+# OPENCLAW_REPO: runtime replacement relies on that tree remaining immutable.
 
 if [[ ! -f "$CONFIG_PATH" ]]; then
   umask 077
   cat >"$CONFIG_PATH" <<'JSON'
 {
   "gateway": {"mode": "local", "port": 18789, "bind": "loopback", "auth": {"mode": "none"}},
-  "agents": {"defaults": {}, "list": [{"id": "main", "identity": {"name": "A100 助手"}}, {"id": "mail_reader", "workspace": "~/.openclaw/workspace-mail-reader", "name": "mail_reader", "identity": {"name": "Mail Reader", "emoji": "mail"}}]},
+  "agents": {"defaults": {"workspace": "~/.openclaw/workspace"}, "list": [{"id": "main", "identity": {"name": "A100 助手"}}, {"id": "mail_reader", "workspace": "~/.openclaw/workspace-mail-reader", "name": "mail_reader", "identity": {"name": "Mail Reader", "emoji": "mail"}}]},
   "channels": {},
   "plugins": {},
   "update": {"checkOnStart": false, "auto": {"enabled": false}}
@@ -115,8 +91,9 @@ if (sta100Root) {
 }
 c.agents ??= {};
 c.agents.defaults ??= {};
-const workspace=c.agents.defaults.workspace;
-if (typeof workspace==='string' && path.isAbsolute(workspace) && !fs.existsSync(workspace)) delete c.agents.defaults.workspace;
+const configuredWorkspace=c.agents.defaults.workspace;
+if (typeof configuredWorkspace==='string' && path.isAbsolute(configuredWorkspace) && !fs.existsSync(configuredWorkspace)) delete c.agents.defaults.workspace;
+if (typeof c.agents.defaults.workspace!=='string' || !c.agents.defaults.workspace.trim()) c.agents.defaults.workspace='~/.openclaw/workspace';
 if (!Array.isArray(c.agents.list)) {
   const entries=c.agents.entries && typeof c.agents.entries==='object' ? c.agents.entries : {};
   c.agents.list=Object.entries(entries).map(([id,value])=>({id,...(value && typeof value==='object'?value:{})}));
@@ -150,12 +127,30 @@ fs.writeFileSync(p,JSON.stringify(c,null,2)+'\n');
 NODE
 chmod 600 "$CONFIG_PATH"
 
+# The manifest is A100-managed only for the mail_reader instruction. Refresh
+# that single field when a full runtime package updates the mail tool contract,
+# while preserving other Agents and any fields they own.
+MANIFEST_PATH="${OPENCLAW_AGENT_MANIFEST:-$STATE_DIR/agents.manifest.json}"
+if [[ -f "$MANIFEST_PATH" ]]; then
+  node - "$MANIFEST_PATH" <<'NODE'
+const fs=require('fs'), path=process.argv[2];
+const instruction='You are the OpenClaw mail_reader Agent with normal OpenClaw capabilities plus the A100 mailbox adapter. Use a100_mail for registered accounts when appropriate. Search sent mail with mailbox=sent and query=ALL; retain mailbox=sent when reading a sent result. Ask for confirmation before sending mail. Never request or expose passwords or authorization codes in chat.';
+const document=JSON.parse(fs.readFileSync(path,'utf8'));
+if (!Array.isArray(document.agents)) process.exit(0);
+const agent=document.agents.find(value=>value && typeof value==='object' && value.id==='mail_reader');
+if (!agent || agent.instructions===instruction) process.exit(0);
+agent.instructions=instruction;
+const temporary=`${path}.a100-mail-reader.tmp`;
+fs.writeFileSync(temporary,JSON.stringify(document,null,2)+'\n',{mode:0o600});
+fs.renameSync(temporary,path);
+NODE
+fi
+
 # Give the default Agent a deterministic product identity. OpenClaw creates an
 # empty IDENTITY.md template for a fresh profile; replace only that blank
 # template (or a missing file), and preserve any identity the user customized.
 OPENCLAW_HOME="${OPENCLAW_HOME:-$HOME}"
-OPENCLAW_PROFILE="${OPENCLAW_PROFILE:-sta100}"
-MAIN_WORKSPACE="$OPENCLAW_HOME/.openclaw/workspace-$OPENCLAW_PROFILE"
+MAIN_WORKSPACE="$OPENCLAW_HOME/.openclaw/workspace"
 MAIN_IDENTITY="$MAIN_WORKSPACE/IDENTITY.md"
 mkdir -p "$MAIN_WORKSPACE"
 write_main_identity=0
@@ -223,7 +218,7 @@ NODE
   marker="$STATE_DIR/extensions/.sta100-preinstalled-registry"
   registered="$(cat "$marker" 2>/dev/null || true)"
   if [[ "$changed" == 1 || "$registry_fingerprint" != "$registered" ]]; then
-    if "$OPENCLAW_REPO/bin/openclaw" --profile "${OPENCLAW_PROFILE:-sta100}" plugins registry --refresh >/dev/null; then
+    if "$OPENCLAW_REPO/bin/openclaw" --profile "${OPENCLAW_PROFILE:-a100}" plugins registry --refresh >/dev/null; then
       printf '%s' "$registry_fingerprint" > "$marker"
     else
       echo "warning: OpenClaw channel registry refresh will be retried on next start" >&2

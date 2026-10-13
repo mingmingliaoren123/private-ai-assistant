@@ -17,7 +17,7 @@ make_case() {
   awk '
     found && $0 == "EOF" { exit }
     found { print }
-    /cat > "\$RELEASE_DIR\/scripts\/sta100.sh" <<'"'"'EOF'"'"'/ { found=1 }
+    /cat > "\$RELEASE_DIR\/scripts\/sta100\.sh"/ { found=1 }
   ' "$SOURCE_ROOT/scripts/deploy-local-release.sh" > "$root/scripts/sta100.sh"
   chmod +x "$root/scripts/sta100.sh"
 
@@ -82,12 +82,12 @@ EOF
 {"name":"openclaw","version":"test"}
 EOF
   printf '%s\n' 'export const schema = 1;' > "$root/openclaw/dist/openclaw-state-db-contract-test.js"
-  cat > "$root/bin/sta100-web" <<'EOF'
+  cat > "$root/bin/a100-web" <<'EOF'
 #!/usr/bin/env bash
 sleep 10
 EOF
   chmod +x "$root/bin/systemctl" "$root/bin/curl" "$root/openclaw/bin/openclaw" "$root/openclaw/scripts/bootstrap-state.sh"
-  chmod +x "$root/bin/sta100-web"
+  chmod +x "$root/bin/a100-web"
   printf '%s' "$root"
 }
 
@@ -152,7 +152,7 @@ lock_dir="$recovery_root/data/openclaw-state/tmp/openclaw-1000"
 printf '%s\n' '{"pid":999999,"createdAt":"2026-09-18T00:00:00Z","port":18789}' > "$lock_dir/gateway.state.lock"
 : > "$lock_dir/gateway.state.lock.sqlite"
 (
-  exec -a "$recovery_root/bin/sta100-web" sleep 10
+  exec -a "$recovery_root/bin/a100-web" sleep 10
 ) &
 web_pid=$!
 run_launcher "$recovery_root" inactive recover
@@ -168,7 +168,7 @@ grep -q 'ExecStartPre=\$ROOT/scripts/sta100.sh initialize' "$SOURCE_ROOT/scripts
 if awk '
   found && $0 == "EOF" { exit }
   found { print }
-  /cat > "\$RELEASE_DIR\/scripts\/sta100.sh" <<'"'"'EOF'"'"'/ { found=1 }
+  /cat > "\$RELEASE_DIR\/scripts\/sta100\.sh"/ { found=1 }
 ' "$SOURCE_ROOT/scripts/deploy-local-release.sh" | grep -q 'doctor --fix'; then
   fail "managed startup still runs full OpenClaw Doctor"
 fi

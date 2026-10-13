@@ -96,22 +96,22 @@ set -eu
 root=${JSON.stringify(root)}
 printf '%s\\n' "$*" >> "$root/systemctl-calls"
 case "$*" in
-  'show -p LoadState --value sta100-openclaw-gateway.service') echo loaded ;;
-  'show -p ExecStart --value sta100-openclaw-gateway.service') echo "$root/openclaw/bin/openclaw gateway" ;;
-  'show -p ActiveState --value sta100-openclaw-gateway.service') echo inactive ;;
-  'show -p User --value sta100-openclaw-gateway.service') id -un ;;
+  'show -p LoadState --value a100-openclaw-gateway.service') echo loaded ;;
+  'show -p ExecStart --value a100-openclaw-gateway.service') echo "$root/openclaw/bin/openclaw gateway" ;;
+  'show -p ActiveState --value a100-openclaw-gateway.service') echo inactive ;;
+  'show -p User --value a100-openclaw-gateway.service') id -un ;;
   set-environment*) printf '%s' "$2" | cut -d= -f2 > "$root/.run/test-systemd-owner" ;;
   unset-environment*) rm -f "$root/.run/test-systemd-owner" ;;
-  *' start sta100-openclaw-gateway.service') env A100_RESTORE_OWNER_PID="$(<"$root/.run/test-systemd-owner")" bash "$root/scripts/sta100.sh" initialize ;;
+  *' start a100-openclaw-gateway.service') env A100_RESTORE_OWNER_PID="$(<"$root/.run/test-systemd-owner")" bash "$root/scripts/sta100.sh" initialize ;;
 esac
 `, 0o700);
   const result = restore(fixture);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'data/openclaw-state/openclaw.json'))), {fresh:true});
   const calls = fs.readFileSync(path.join(root, 'systemctl-calls'), 'utf8');
-  assert.match(calls, /--no-ask-password stop sta100-openclaw-gateway.service/);
+  assert.match(calls, /--no-ask-password stop a100-openclaw-gateway.service/);
   assert.match(calls, /set-environment A100_RESTORE_OWNER_PID=\d+/);
-  assert.match(calls, /--no-ask-password --no-block start sta100-openclaw-gateway.service/);
+  assert.match(calls, /--no-ask-password --no-block start a100-openclaw-gateway.service/);
   assert.equal(fs.existsSync(path.join(root, '.run/test-systemd-owner')), false);
 });
 

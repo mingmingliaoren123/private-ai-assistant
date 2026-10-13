@@ -412,7 +412,7 @@ func (s *Service) runSystemctlProbe(ctx context.Context) ([]byte, error) {
 	defer cancel()
 	unit := strings.TrimSpace(os.Getenv("STA100_OPENCLAW_SYSTEMD_UNIT"))
 	if unit == "" {
-		unit = "sta100-openclaw-gateway.service"
+		unit = "a100-openclaw-gateway.service"
 	}
 	return exec.CommandContext(probeCtx, "systemctl", "show", unit,
 		"-p", "LoadState", "-p", "ActiveState", "-p", "SubState",
