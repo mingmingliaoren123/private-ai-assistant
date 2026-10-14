@@ -5,6 +5,7 @@ package main
 
 import (
 	"archive/zip"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -15,6 +16,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/user"
@@ -26,7 +29,12 @@ import (
 	"time"
 )
 
-const engineVersion = 2
+const (
+	engineVersion         = 2
+	webStopTimeout        = 30 * time.Second
+	webStartTimeout       = 45 * time.Second
+	webHealthCheckTimeout = 30 * time.Second
+)
 
 type manifest struct {
 	PackageType          string `json:"packageType"`
@@ -75,21 +83,26 @@ type installation struct {
 }
 
 type transaction struct {
-	ID              string `json:"id"`
-	PackageSHA256   string `json:"packageSha256"`
-	AppVersion      string `json:"appVersion"`
-	ReleaseSequence int64  `json:"releaseSequence"`
-	Action          string `json:"action"`
-	Phase           string `json:"phase"`
-	Progress        int    `json:"progress"`
-	Message         string `json:"message"`
-	StartedAt       string `json:"startedAt"`
-	UpdatedAt       string `json:"updatedAt"`
-	CompletedAt     string `json:"completedAt,omitempty"`
-	BackupPath      string `json:"backupPath,omitempty"`
-	StagedPath      string `json:"stagedPath,omitempty"`
-	Error           string `json:"error,omitempty"`
-	WebUser         string `json:"webUser,omitempty"`
+	ID               string `json:"id"`
+	PackageSHA256    string `json:"packageSha256"`
+	AppVersion       string `json:"appVersion"`
+	ReleaseSequence  int64  `json:"releaseSequence"`
+	PreviousSequence int64  `json:"previousSequence,omitempty"`
+	Action           string `json:"action"`
+	Phase            string `json:"phase"`
+	Progress         int    `json:"progress"`
+	Message          string `json:"message"`
+	StartedAt        string `json:"startedAt"`
+	UpdatedAt        string `json:"updatedAt"`
+	CompletedAt      string `json:"completedAt,omitempty"`
+	BackupPath       string `json:"backupPath,omitempty"`
+	StagedPath       string `json:"stagedPath,omitempty"`
+	Error            string `json:"error,omitempty"`
+	ErrorCode        string `json:"errorCode,omitempty"`
+	WebUser          string `json:"webUser,omitempty"`
+	WebAddress       string `json:"webAddress,omitempty"`
+	HealthURL        string `json:"healthUrl,omitempty"`
+	SystemErrno      int    `json:"systemErrno,omitempty"`
 }
 
 type verification struct {
@@ -137,10 +150,145 @@ func installCommand(args []string) {
 	webPID := fs.Int("web-pid", 0, "currently running a100-web PID")
 	launcher := fs.String("launcher", "", "stable launcher command")
 	healthURL := fs.String("health-url", "http://127.0.0.1:18080/api/health", "web health endpoint")
+	transactionID := fs.String("transaction-id", "", "Web-generated transaction identifier")
+	background := fs.Bool("background", false, "authorize and launch the install worker")
 	fs.Parse(args)
-	if err := installPreserve(*pkg, *root, *state, *keys, *webPID, *launcher, *healthURL); err != nil {
+	if *background {
+		if err := launchBackgroundInstall(*pkg, *root, *state, *keys, *webPID, *launcher, *healthURL, *transactionID); err != nil {
+			var failure *startFailure
+			if errors.As(err, &failure) {
+				writeJSON(failure)
+			}
+			fatalf("start offline upgrade: %v", err)
+		}
+		return
+	}
+	if err := installPreserve(*pkg, *root, *state, *keys, *webPID, *launcher, *healthURL, *transactionID); err != nil {
 		fatalf("install offline upgrade: %v", err)
 	}
+}
+
+// launchBackgroundInstall is the short-lived, administrator-authorized entry
+// point. It records an accepted transaction before it returns to the Web
+// process, so a successful HTTP response can never mean only that sudo was
+// spawned. The worker then performs the long-running filesystem transaction.
+type startFailure struct {
+	Code  string `json:"errorCode"`
+	Stage string `json:"stage"`
+	Errno int    `json:"errno,omitempty"`
+	cause error
+}
+
+func (e *startFailure) Error() string { return e.cause.Error() }
+func (e *startFailure) Unwrap() error { return e.cause }
+
+func launchBackgroundInstall(packagePath, root, stateDir, keyFile string, webPID int, launcher, healthURL, transactionID string) (err error) {
+	stage := "state"
+	defer func() {
+		if err == nil {
+			return
+		}
+		code := map[string]string{"web_identity": "UPGRADE_WEB_IDENTITY_INVALID", "installation": "UPGRADE_INSTALLATION_INVALID", "package": "UPGRADE_PACKAGE_UNAVAILABLE", "lock": "UPGRADE_TRANSACTION_CONFLICT", "transaction": "UPGRADE_TRANSACTION_CONFLICT", "worker": "UPGRADE_WORKER_START_FAILED"}[stage]
+		if code == "" {
+			code = "UPGRADE_STATE_WRITE_FAILED"
+		}
+		if errors.Is(err, os.ErrPermission) && (stage == "state" || stage == "lock" || stage == "accepted") {
+			code = "UPGRADE_STATE_PERMISSION_DENIED"
+		}
+		var errno syscall.Errno
+		_ = errors.As(err, &errno)
+		failure := &startFailure{Code: code, Stage: stage, Errno: int(errno), cause: err}
+		// No transaction is created when admission fails. Record its fixed
+		// diagnostic in the same private log, when that directory is writable.
+		if stateDir == filepath.Join(root, ".upgrade", "state") {
+			appendTransactionLog(stateDir, &transaction{ID: transactionID, Phase: "start_rejected_" + stage, ErrorCode: code, SystemErrno: int(errno)})
+		}
+		err = failure
+	}()
+	root, stateDir, err = normalizePaths(root, stateDir)
+	if err != nil {
+		return err
+	}
+	if !validRequestedTransactionID(transactionID) {
+		return errors.New("transaction identifier is required")
+	}
+	stage = "web_identity"
+	if webPID < 2 {
+		return errors.New("a verified running a100-web PID is required")
+	}
+	if strings.TrimSpace(launcher) == "" {
+		launcher = filepath.Join(root, "scripts", "sta100.sh")
+	}
+	webUser, err := verifyOwnedWebProcess(webPID, root)
+	if err != nil {
+		return err
+	}
+	webAddress, err := readWebAddress(webPID)
+	if err != nil {
+		return err
+	}
+	stage = "installation"
+	if err := requireInstallationIdentity(stateDir); err != nil {
+		return err
+	}
+	stage = "package"
+	if _, err := os.Stat(packagePath); err != nil {
+		return fmt.Errorf("verified package is unavailable: %w", err)
+	}
+	stage = "state"
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		return err
+	}
+	stage = "lock"
+	lock, err := lockState(stateDir)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if lock != nil {
+			unlockState(lock)
+		}
+	}()
+	stage = "transaction"
+	if existing, readErr := readTransaction(stateDir); readErr == nil {
+		if !terminal(existing.Phase) {
+			return fmt.Errorf("an upgrade is already active (transaction %s, phase %s)", existing.ID, existing.Phase)
+		}
+	} else if !errors.Is(readErr, os.ErrNotExist) {
+		return fmt.Errorf("read existing upgrade transaction: %w", readErr)
+	}
+	t := transaction{ID: transactionID, Action: "preserve", Phase: "accepted", Progress: 1, Message: "管理员授权已确认，正在启动升级任务", StartedAt: now(), WebUser: webUser, WebAddress: webAddress}
+	stage = "accepted"
+	if err := saveTransaction(stateDir, &t); err != nil {
+		return fail(stateDir, &t, err)
+	}
+	// Release the admission lock before starting the worker. The worker may be
+	// scheduled immediately and must not mistake this short handoff for a
+	// second, conflicting upgrade.
+	unlockState(lock)
+	lock = nil
+
+	stage = "worker"
+	executable, err := os.Executable()
+	if err != nil {
+		return fail(stateDir, &t, fmt.Errorf("resolve upgrade helper: %w", err))
+	}
+	arguments := []string{"install", "--package", packagePath, "--root", root, "--state-dir", stateDir, "--web-pid", fmt.Sprint(webPID), "--launcher", launcher, "--health-url", healthURL, "--transaction-id", transactionID}
+	if keyFile != "" {
+		arguments = append(arguments, "--trusted-keys", keyFile)
+	}
+	command := exec.Command(executable, arguments...)
+	command.Stdin = nil
+	command.Stdout = nil
+	command.Stderr = nil
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := command.Start(); err != nil {
+		return fail(stateDir, &t, fmt.Errorf("launch upgrade worker: %w", err))
+	}
+	if err := command.Process.Release(); err != nil {
+		return fail(stateDir, &t, fmt.Errorf("release upgrade worker: %w", err))
+	}
+	return nil
 }
 
 func statusCommand(args []string) {
@@ -169,67 +317,112 @@ func recoverCommand(args []string) {
 	}
 }
 
-func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, launcher, healthURL string) (err error) {
+func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, launcher, healthURL, requestedTransactionID string) (err error) {
 	root, stateDir, err = normalizePaths(root, stateDir)
 	if err != nil {
 		return err
 	}
+	if requestedTransactionID != "" && !validRequestedTransactionID(requestedTransactionID) {
+		return errors.New("transaction identifier is invalid")
+	}
+	failAccepted := func(cause error) error {
+		if requestedTransactionID == "" {
+			return cause
+		}
+		existing, readErr := readTransaction(stateDir)
+		if readErr == nil && existing.ID == requestedTransactionID && existing.Phase == "accepted" {
+			return fail(stateDir, &existing, cause)
+		}
+		return cause
+	}
 	if webPID < 2 {
-		return errors.New("a verified running a100-web PID is required")
+		return failAccepted(errors.New("a verified running a100-web PID is required"))
 	}
 	if strings.TrimSpace(launcher) == "" {
 		launcher = filepath.Join(root, "scripts", "sta100.sh")
 	}
 	webUser, err := verifyOwnedWebProcess(webPID, root)
 	if err != nil {
-		return err
+		return failAccepted(err)
 	}
 	if err := requireInstallationIdentity(stateDir); err != nil {
-		return err
+		return failAccepted(err)
 	}
 	if err := os.MkdirAll(stateDir, 0700); err != nil {
-		return err
+		return failAccepted(err)
 	}
 	lock, err := lockState(stateDir)
 	if err != nil {
+		// The lock holder owns its transaction. A duplicate request must not
+		// mark another worker's accepted state as failed.
 		return err
 	}
 	defer unlockState(lock)
+	var accepted transaction
 	if existing, readErr := readTransaction(stateDir); readErr == nil && !terminal(existing.Phase) {
-		return fmt.Errorf("an upgrade is already active (transaction %s, phase %s)", existing.ID, existing.Phase)
+		if requestedTransactionID == "" || existing.ID != requestedTransactionID || existing.Phase != "accepted" {
+			return fmt.Errorf("an upgrade is already active (transaction %s, phase %s)", existing.ID, existing.Phase)
+		}
+		accepted = existing
+	}
+	transactionID := requestedTransactionID
+	if transactionID == "" {
+		transactionID = newID()
+	}
+	t := accepted
+	if t.ID == "" {
+		t = transaction{ID: transactionID, Action: "preserve", StartedAt: now(), WebUser: webUser}
+	}
+	if t.WebAddress, err = readWebAddress(webPID); err != nil {
+		return failAccepted(err)
+	}
+	_, port, err := net.SplitHostPort(t.WebAddress)
+	if err != nil {
+		return failAccepted(err)
+	}
+	// Use the verified process address, never the browser's Host header, for
+	// both upgrade health checks and recovery of the same listener.
+	healthURL = "http://127.0.0.1:" + port + "/api/health"
+	t.HealthURL = healthURL
+	t.Phase, t.Progress, t.Message, t.Error, t.ErrorCode = "validating", 5, "管理员授权已确认，正在校验升级包", "", ""
+	if err := saveTransaction(stateDir, &t); err != nil {
+		return err
 	}
 	v, err := verifyPackage(packagePath, root, keyFile)
 	if err != nil {
-		return err
+		return fail(stateDir, &t, err)
 	}
 	identity, err := loadInstallationIdentity(stateDir)
 	if err != nil {
-		return err
+		return fail(stateDir, &t, err)
 	}
 	if v.Manifest.Architecture != normalizedArch(runtime.GOARCH) {
-		return fmt.Errorf("package architecture %q does not match this host", v.Manifest.Architecture)
+		return fail(stateDir, &t, fmt.Errorf("package architecture %q does not match this host", v.Manifest.Architecture))
 	}
 	if identity.Architecture != "" && identity.Architecture != v.Manifest.Architecture {
-		return errors.New("package architecture does not match installation identity")
+		return fail(stateDir, &t, errors.New("package architecture does not match installation identity"))
 	}
 	if identity.CustomerProfile != "" && identity.CustomerProfile != v.Manifest.CustomerProfile {
-		return errors.New("package customer profile does not match installation identity")
+		return fail(stateDir, &t, errors.New("package customer profile does not match installation identity"))
 	}
 	if installed, readErr := installedReleaseSequence(stateDir); readErr != nil {
-		return readErr
+		return fail(stateDir, &t, readErr)
 	} else if v.Manifest.ReleaseSequence <= installed {
-		return fmt.Errorf("release sequence %d is not newer than installed sequence %d", v.Manifest.ReleaseSequence, installed)
+		return fail(stateDir, &t, fmt.Errorf("release sequence %d is not newer than installed sequence %d", v.Manifest.ReleaseSequence, installed))
+	} else {
+		t.PreviousSequence = installed
 	}
 	if err := reserveSpace(root, int64(v.Manifest.Payloads[0].Size)*3+16<<20); err != nil {
-		return err
+		return fail(stateDir, &t, err)
 	}
 
-	t := transaction{ID: newID(), PackageSHA256: v.PackageSHA256, AppVersion: v.Manifest.AppVersion, ReleaseSequence: v.Manifest.ReleaseSequence, Action: "preserve", Phase: "validating", Progress: 10, Message: "升级包校验通过，正在准备暂存", StartedAt: now(), WebUser: webUser}
+	t.PackageSHA256, t.AppVersion, t.ReleaseSequence = v.PackageSHA256, v.Manifest.AppVersion, v.Manifest.ReleaseSequence
+	t.Progress, t.Message = 10, "升级包校验通过，正在准备暂存"
 	if err := saveTransaction(stateDir, &t); err != nil {
 		return err
 	}
 	stageRoot := filepath.Join(root, ".upgrade", t.ID)
-	t.StagedPath = filepath.Join(stageRoot, "stage", "a100-web")
+	t.StagedPath = filepath.Join(stageRoot, "stage", "bin", "a100-web")
 	t.BackupPath = filepath.Join(stageRoot, "backup", "a100-web")
 	if err := os.MkdirAll(filepath.Dir(t.StagedPath), 0700); err != nil {
 		return fail(stateDir, &t, err)
@@ -252,27 +445,57 @@ func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, la
 	if err := syscall.Kill(webPID, syscall.SIGTERM); err != nil {
 		return fail(stateDir, &t, fmt.Errorf("stop running web: %w", err))
 	}
-	if err := waitProcessExit(webPID, 30*time.Second); err != nil {
+	if err := waitProcessExit(webPID, webStopTimeout); err != nil {
 		return fail(stateDir, &t, err)
 	}
+	// From this point every error must restore service as well as files.
+	// In particular, low disk space after stopping the Web must not strand it.
+	defer func() {
+		if err == nil || t.Phase == "rolled_back" || t.ErrorCode == "UPGRADE_ROLLBACK_FAILED" {
+			return
+		}
+		if _, backupErr := os.Stat(t.BackupPath); backupErr == nil {
+			if recoveryErr := rollback(root, stateDir, &t, launcher, err); recoveryErr != nil {
+				err = fmt.Errorf("%w; recovery: %v", err, recoveryErr)
+			}
+			return
+		}
+		if restoreErr := startWeb(launcher, t.ID, t.WebUser, stateDir, t.WebAddress); restoreErr != nil {
+			_ = fail(stateDir, &t, fmt.Errorf("%w; restore old Web: %v", err, restoreErr))
+			t.Message, t.ErrorCode = "升级失败，原程序已保留但服务恢复失败，请检查升级日志", "UPGRADE_OLD_WEB_RESTART_FAILED"
+			_ = saveTransaction(stateDir, &t)
+			return
+		}
+		if restoreErr := waitHealthy(healthURL, webHealthCheckTimeout); restoreErr != nil {
+			t.Phase, t.Message, t.ErrorCode, t.Error = "failed", "升级失败，原程序已保留但服务未就绪，请检查升级日志", "UPGRADE_OLD_WEB_RESTART_FAILED", restoreErr.Error()
+			_ = saveTransaction(stateDir, &t)
+			return
+		}
+		_ = fail(stateDir, &t, err)
+	}()
 	if err := reserveSpace(root, int64(v.Manifest.Payloads[0].Size)*2+8<<20); err != nil {
-		return fail(stateDir, &t, err)
+		return err
 	}
 
 	live := filepath.Join(root, "bin", "a100-web")
 	if err := os.MkdirAll(filepath.Dir(t.BackupPath), 0700); err != nil {
-		return fail(stateDir, &t, err)
+		return err
 	}
 	t.Phase, t.Progress, t.Message = "replacing", 60, "正在原子替换 A100 Web 程序"
 	if err := saveTransaction(stateDir, &t); err != nil {
 		return err
 	}
 	if err := os.Rename(live, t.BackupPath); err != nil {
-		return fail(stateDir, &t, fmt.Errorf("backup current web: %w", err))
+		return fmt.Errorf("backup current web: %w", err)
+	}
+	if err := syncDir(filepath.Dir(t.BackupPath)); err != nil {
+		return err
+	}
+	if err := syncDir(filepath.Dir(live)); err != nil {
+		return err
 	}
 	if err := os.Rename(t.StagedPath, live); err != nil {
-		_ = os.Rename(t.BackupPath, live)
-		return fail(stateDir, &t, fmt.Errorf("activate new web: %w", err))
+		return fmt.Errorf("activate new web: %w", err)
 	}
 	if err := syncDir(filepath.Dir(live)); err != nil {
 		return rollback(root, stateDir, &t, launcher, err)
@@ -281,17 +504,31 @@ func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, la
 	if err := saveTransaction(stateDir, &t); err != nil {
 		return rollback(root, stateDir, &t, launcher, err)
 	}
-	if err := startWeb(launcher, t.ID, t.WebUser, stateDir); err != nil {
+	if err := startWeb(launcher, t.ID, t.WebUser, stateDir, t.WebAddress); err != nil {
 		return rollback(root, stateDir, &t, launcher, err)
 	}
-	if err := waitHealthy(healthURL, 30*time.Second); err != nil {
+	if err := waitHealthy(healthURL, webHealthCheckTimeout); err != nil {
+		return rollback(root, stateDir, &t, launcher, err)
+	}
+	if err := saveInstalledReleaseSequence(stateDir, t.ReleaseSequence); err != nil {
 		return rollback(root, stateDir, &t, launcher, err)
 	}
 	t.Phase, t.Progress, t.Message, t.CompletedAt = "committed", 100, "升级完成，新版本服务运行正常", now()
 	if err := saveTransaction(stateDir, &t); err != nil {
+		t.Phase = "restarting"
 		return err
 	}
-	return saveInstalledReleaseSequence(stateDir, t.ReleaseSequence)
+	// A committed release has passed the new Web health check and its release
+	// sequence is durable. Keep only the lightweight state and audit log; the
+	// uploaded archive and rollback binary are no longer needed. Failures here
+	// are diagnostic only: a successful upgrade must never be rolled back after
+	// it has been committed.
+	if err := cleanupCommittedArtifacts(root, packagePath, &t); err != nil {
+		appendTransactionLog(stateDir, &transaction{
+			ID: t.ID, Phase: "cleanup_warning", ErrorCode: "UPGRADE_CLEANUP_FAILED",
+		})
+	}
+	return nil
 }
 
 func verifyPackage(packagePath, root, keyFile string) (verification, error) {
@@ -540,7 +777,9 @@ func extractPayload(packagePath string, p payload, target string) error {
 }
 
 func runValidation(binary string) error {
-	command := exec.Command(binary, "--upgrade-validate")
+	ctx, cancel := context.WithTimeout(context.Background(), webStartTimeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, binary, "--upgrade-validate")
 	output, err := command.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(output)))
@@ -580,47 +819,145 @@ func waitProcessExit(pid int, timeout time.Duration) error {
 		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
 			return nil
 		}
+		if raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
+			// An exited child remains a zombie until its parent reaps it.
+			if end := strings.LastIndex(string(raw), ") "); end >= 0 && strings.HasPrefix(string(raw[end+2:]), "Z ") {
+				return nil
+			}
+		}
 		time.Sleep(250 * time.Millisecond)
 	}
 	return errors.New("timed out waiting for web service to stop")
 }
-func startWeb(launcher, transactionID, webUser, stateDir string) error {
-	command := exec.Command(launcher, "start")
-	if os.Geteuid() == 0 && webUser != "" && webUser != "root" {
-		command = exec.Command("runuser", "-u", webUser, "--", launcher, "start")
+func readWebAddress(pid int) (string, error) {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if err != nil {
+		return "", err
 	}
-	command.Env = append(os.Environ(), "A100_UPGRADE_HELPER_TRANSACTION="+transactionID, "A100_UPGRADE_STATE_DIR="+stateDir)
+	args := strings.Split(string(raw), "\x00")
+	for i, arg := range args {
+		if (arg == "-addr" || arg == "--addr") && i+1 < len(args) {
+			return args[i+1], nil
+		}
+		if strings.HasPrefix(arg, "-addr=") || strings.HasPrefix(arg, "--addr=") {
+			return strings.SplitN(arg, "=", 2)[1], nil
+		}
+	}
+	return ":8080", nil
+}
+
+func startWeb(launcher, transactionID, webUser, stateDir string, address ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), webStartTimeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, launcher, "start")
+	if os.Geteuid() == 0 && webUser != "" && webUser != "root" {
+		// The launcher uses these two transaction-scoped variables to bypass
+		// its own upgrade fence for this one controlled restart. runuser resets
+		// environments unless explicitly told to preserve them.
+		command = exec.CommandContext(ctx, "runuser", "--preserve-environment", "-u", webUser, "--", launcher, "start")
+	}
+	root := filepath.Dir(filepath.Dir(stateDir))
+	command.Env = append(os.Environ(), "A100_RUNTIME_ROOT="+root, "A100_UPGRADE_HELPER_TRANSACTION="+transactionID, "A100_UPGRADE_STATE_DIR="+stateDir, "STA100_OPEN_BROWSER=0")
+	if len(address) > 0 && address[0] != "" {
+		command.Env = append(command.Env, "STA100_ADDR="+address[0])
+	}
+	if account, err := user.Lookup(webUser); err == nil {
+		command.Env = append(command.Env, "HOME="+account.HomeDir, "USER="+account.Username, "LOGNAME="+account.Username)
+	}
 	output, err := command.CombinedOutput()
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("start new web service timed out after %s", webStartTimeout)
+		}
 		return fmt.Errorf("start new web service: %w: %s", err, strings.TrimSpace(string(output)))
 	}
 	return nil
 }
 func waitHealthy(url string, timeout time.Duration) error {
+	client := &http.Client{Timeout: 2 * time.Second}
 	until := time.Now().Add(timeout)
 	for time.Now().Before(until) {
-		command := exec.Command("curl", "-fsS", "--max-time", "2", url)
-		if command.Run() == nil {
-			return nil
+		response, err := client.Get(url)
+		if err == nil {
+			var health struct {
+				Status  string `json:"status"`
+				Service string `json:"service"`
+			}
+			decodeErr := json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&health)
+			_ = response.Body.Close()
+			if response.StatusCode == http.StatusOK && decodeErr == nil && health.Status == "ok" && health.Service == "a100-web" {
+				return nil
+			}
 		}
 		time.Sleep(time.Second)
 	}
-	return errors.New("new web service did not become healthy within 30 seconds")
+	return fmt.Errorf("new web service did not become healthy within %s", timeout)
 }
 
 func rollback(root, stateDir string, t *transaction, launcher string, cause error) error {
 	live := filepath.Join(root, "bin", "a100-web")
+	t.Phase, t.Progress, t.Message = "rolling_back", 85, "升级未通过验收，正在恢复原版本和 Web 服务"
+	// State/log failures must not prevent recovery of program files.
+	_ = saveTransaction(stateDir, t)
 	if _, err := os.Stat(t.BackupPath); err != nil {
 		return fail(stateDir, t, fmt.Errorf("%v; rollback backup is unavailable: %w", cause, err))
 	}
-	_ = os.Remove(live)
-	if moveErr := os.Rename(t.BackupPath, live); moveErr != nil {
+	// Stop only binaries belonging to this installation before restoring.
+	// Otherwise a healthy new Web can keep the port and disguise a rollback.
+	if err := stopOwnedWeb(root); err != nil {
+		return fail(stateDir, t, fmt.Errorf("%v; stop Web for rollback: %w", cause, err))
+	}
+	// Keep the backup available until recovery is fully finished. Linking on
+	// the same filesystem uses no extra payload blocks, and the final rename
+	// atomically replaces the executable even after an interrupted rollback.
+	temporary := filepath.Join(filepath.Dir(live), ".a100-web-rollback-"+newID())
+	if err := os.Link(t.BackupPath, temporary); err != nil {
+		return fail(stateDir, t, fmt.Errorf("%v; prepare rollback: %w", cause, err))
+	}
+	defer os.Remove(temporary)
+	if moveErr := os.Rename(temporary, live); moveErr != nil {
 		return fail(stateDir, t, fmt.Errorf("%v; rollback failed: %w", cause, moveErr))
 	}
-	_ = syncDir(filepath.Dir(live))
-	_ = startWeb(launcher, t.ID, t.WebUser, stateDir)
-	t.Phase, t.Progress, t.Message, t.CompletedAt, t.Error = "rolled_back", 100, "升级失败，已恢复原版本", now(), cause.Error()
+	if err := syncDir(filepath.Dir(live)); err != nil {
+		return fail(stateDir, t, err)
+	}
+	if err := saveInstalledReleaseSequence(stateDir, t.PreviousSequence); err != nil {
+		return fail(stateDir, t, fmt.Errorf("restore old release sequence: %w", err))
+	}
+	if err := startWeb(launcher, t.ID, t.WebUser, stateDir, t.WebAddress); err != nil {
+		return fail(stateDir, t, fmt.Errorf("%v; restart old Web: %w", cause, err))
+	}
+	if t.HealthURL != "" {
+		if err := waitHealthy(t.HealthURL, webHealthCheckTimeout); err != nil {
+			return fail(stateDir, t, fmt.Errorf("%v; old Web is unhealthy: %w", cause, err))
+		}
+	}
+	t.Phase, t.Progress, t.Message, t.CompletedAt, t.Error, t.ErrorCode = "rolled_back", 100, "升级失败，已恢复原版本", now(), cause.Error(), "UPGRADE_ROLLED_BACK"
 	return saveTransaction(stateDir, t)
+}
+
+func stopOwnedWeb(root string) error {
+	paths, err := filepath.Glob("/proc/[0-9]*/exe")
+	if err != nil {
+		return err
+	}
+	for _, path := range paths {
+		target, err := os.Readlink(path)
+		if err != nil || strings.TrimSuffix(target, " (deleted)") != filepath.Join(root, "bin", "a100-web") {
+			continue
+		}
+		var pid int
+		if _, err := fmt.Sscanf(path, "/proc/%d/exe", &pid); err != nil {
+			return err
+		}
+		if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
+			return err
+		}
+		if err := waitProcessExit(pid, webStopTimeout); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func recover(root, stateDir, launcher string) error {
@@ -628,29 +965,111 @@ func recover(root, stateDir, launcher string) error {
 	if err != nil {
 		return err
 	}
+	lock, err := lockState(stateDir)
+	if err != nil {
+		return err
+	}
+	defer unlockState(lock)
+	if launcher == "" {
+		launcher = filepath.Join(root, "scripts", "sta100.sh")
+	}
 	t, err := readTransaction(stateDir)
 	if err != nil {
 		return err
 	}
-	if terminal(t.Phase) {
+	retryOldWeb := t.Phase == "failed" && t.ErrorCode == "UPGRADE_OLD_WEB_RESTART_FAILED"
+	retryRollback := t.Phase == "failed" && t.ErrorCode == "UPGRADE_ROLLBACK_FAILED"
+	if terminal(t.Phase) && !retryOldWeb && !retryRollback {
 		return nil
 	}
-	if t.Phase == "validating" || t.Phase == "staged" || t.Phase == "quiescing" {
-		t.Phase, t.Progress, t.Message, t.CompletedAt = "rolled_back", 100, "升级在替换前中断，已保留原版本", now()
+	_, backupErr := os.Stat(t.BackupPath)
+	if retryOldWeb || t.Phase == "accepted" || t.Phase == "validating" || t.Phase == "staged" || t.Phase == "quiescing" || (t.Phase == "replacing" && errors.Is(backupErr, os.ErrNotExist)) {
+		failRecovery := func(cause error) error {
+			_ = fail(stateDir, &t, cause)
+			t.Message, t.ErrorCode = "升级失败，原程序已保留但服务恢复失败，请检查升级日志", "UPGRADE_OLD_WEB_RESTART_FAILED"
+			_ = saveTransaction(stateDir, &t)
+			return cause
+		}
+		if err := startWeb(launcher, t.ID, t.WebUser, stateDir, t.WebAddress); err != nil {
+			return failRecovery(err)
+		}
+		if t.HealthURL != "" {
+			if err := waitHealthy(t.HealthURL, webHealthCheckTimeout); err != nil {
+				return failRecovery(err)
+			}
+		}
+		t.Phase, t.Progress, t.Message, t.CompletedAt, t.ErrorCode = "rolled_back", 100, "升级在替换前中断，已保留原版本", now(), "UPGRADE_ROLLED_BACK"
 		if err := saveTransaction(stateDir, &t); err != nil {
 			return err
 		}
-		return startWeb(launcher, "", t.WebUser, stateDir)
+		return nil
 	}
 	return rollback(root, stateDir, &t, launcher, errors.New("interrupted upgrade recovered"))
 }
 func fail(stateDir string, t *transaction, cause error) error {
-	t.Phase, t.Message, t.Error, t.UpdatedAt = "failed", "升级失败，未替换当前版本", cause.Error(), now()
+	failurePhase := t.Phase
+	var errno syscall.Errno
+	_ = errors.As(cause, &errno)
+	t.SystemErrno = int(errno)
+	t.Phase, t.Message, t.Error, t.ErrorCode, t.UpdatedAt, t.CompletedAt = "failed", "升级失败，未替换当前版本", cause.Error(), upgradeFailureCode(failurePhase), now(), now()
+	if failurePhase == "rolling_back" {
+		t.Message = "升级失败，回滚或旧服务恢复未完成，请检查升级日志并执行恢复命令"
+	}
 	_ = saveTransaction(stateDir, t)
 	return cause
 }
+
+func validRequestedTransactionID(value string) bool {
+	if len(value) != 24 {
+		return false
+	}
+	for _, char := range value {
+		if (char < '0' || char > '9') && (char < 'a' || char > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func upgradeFailureCode(phase string) string {
+	switch phase {
+	case "accepted", "validating":
+		return "UPGRADE_VALIDATION_FAILED"
+	case "staged", "quiescing":
+		return "UPGRADE_PREPARE_FAILED"
+	case "replacing":
+		return "UPGRADE_REPLACE_FAILED"
+	case "restarting":
+		return "UPGRADE_RESTART_FAILED"
+	case "rolling_back":
+		return "UPGRADE_ROLLBACK_FAILED"
+	default:
+		return "UPGRADE_INSTALL_FAILED"
+	}
+}
 func terminal(phase string) bool {
 	return phase == "committed" || phase == "rolled_back" || phase == "failed"
+}
+
+func cleanupCommittedArtifacts(root, packagePath string, t *transaction) error {
+	if t == nil || !validRequestedTransactionID(t.ID) {
+		return errors.New("committed transaction identifier is invalid")
+	}
+	incoming := filepath.Join(root, ".upgrade", "incoming", t.ID+".zip")
+	if filepath.Clean(packagePath) != incoming {
+		return errors.New("committed package is outside the managed incoming directory")
+	}
+	transactionDir := filepath.Join(root, ".upgrade", t.ID)
+	if !inside(root, incoming) || !inside(root, transactionDir) {
+		return errors.New("committed artifacts are outside the application root")
+	}
+	if err := os.Remove(incoming); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove imported upgrade package: %w", err)
+	}
+	if err := os.RemoveAll(transactionDir); err != nil {
+		return fmt.Errorf("remove committed upgrade artifacts: %w", err)
+	}
+	return nil
 }
 
 func normalizePaths(root, stateDir string) (string, string, error) {
@@ -665,14 +1084,13 @@ func normalizePaths(root, stateDir string) (string, string, error) {
 		return "", "", errors.New("release root must be an absolute non-symlink path")
 	}
 	if stateDir == "" {
-		stateDir = filepath.Join(cleanRoot, "upgrade-state")
+		stateDir = filepath.Join(cleanRoot, ".upgrade", "state")
 	}
 	cleanState := filepath.Clean(stateDir)
-	if cleanState != filepath.Join(cleanRoot, "upgrade-state") {
-		if cleanRoot != "/opt/a100-private-ai-assistant" || cleanState != "/var/lib/a100-private-ai-assistant/upgrades" {
-			return "", "", errors.New("upgrade state directory is not supported for this installation")
-		}
-	} else if !filepath.IsAbs(cleanState) || !inside(cleanRoot, cleanState) {
+	if cleanState != filepath.Join(cleanRoot, ".upgrade", "state") {
+		return "", "", errors.New("upgrade state directory is not supported for this installation")
+	}
+	if !filepath.IsAbs(cleanState) || !inside(cleanRoot, cleanState) {
 		return "", "", errors.New("upgrade state directory must be within the release root")
 	}
 	return cleanRoot, cleanState, nil
@@ -735,16 +1153,14 @@ func saveTransaction(state string, t *transaction) error {
 	if err := os.Rename(tmp, filepath.Join(state, "current.json")); err != nil {
 		return err
 	}
-	if isDebStateDirectory(state) {
-		if err := savePublicStatus(state, t); err != nil {
-			return err
-		}
+	if err := savePublicStatus(state, t); err != nil {
+		return err
 	}
-	return syncDir(state)
-}
-
-func isDebStateDirectory(state string) bool {
-	return filepath.Clean(state) == "/var/lib/a100-private-ai-assistant/upgrades"
+	if err := syncDir(state); err != nil {
+		return err
+	}
+	appendTransactionLog(state, t)
+	return nil
 }
 
 func savePublicStatus(state string, t *transaction) error {
@@ -758,8 +1174,8 @@ func savePublicStatus(state string, t *transaction) error {
 		StartedAt   string `json:"startedAt"`
 		UpdatedAt   string `json:"updatedAt"`
 		CompletedAt string `json:"completedAt,omitempty"`
-		Error       string `json:"error,omitempty"`
-	}{t.ID, t.AppVersion, t.Action, t.Phase, t.Progress, t.Message, t.StartedAt, t.UpdatedAt, t.CompletedAt, t.Error}
+		ErrorCode   string `json:"errorCode,omitempty"`
+	}{t.ID, t.AppVersion, t.Action, t.Phase, t.Progress, t.Message, t.StartedAt, t.UpdatedAt, t.CompletedAt, t.ErrorCode}
 	raw, err := json.Marshal(public)
 	if err != nil {
 		return err
@@ -768,10 +1184,37 @@ func savePublicStatus(state string, t *transaction) error {
 	if err := os.WriteFile(temporary, raw, 0644); err != nil {
 		return err
 	}
+	// sudo can run with umask 077. The public progress file must remain
+	// readable by the Web user even though all private state stays 0600.
+	if err := os.Chmod(temporary, 0644); err != nil {
+		return err
+	}
 	if err := syncFile(temporary); err != nil {
 		return err
 	}
 	return os.Rename(temporary, filepath.Join(state, "public-status.json"))
+}
+
+// appendTransactionLog is intentionally best-effort. A diagnostic write must
+// never interrupt an in-progress recovery or leave the application stopped.
+// It contains only fixed phase data and error codes, never command output,
+// package paths, uploaded content, credentials, or user configuration.
+func appendTransactionLog(state string, t *transaction) {
+	path := filepath.Join(state, "upgrade-helper.log")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	level := "INFO"
+	if t.Phase == "failed" || t.Phase == "rolled_back" || strings.HasPrefix(t.Phase, "start_rejected_") {
+		level = "WARN"
+	}
+	_, _ = fmt.Fprintf(file, "%s [%s] transaction=%s phase=%s progress=%d error_code=%s errno=%d\n", time.Now().Format("2006-01-02 15:04:05"), level, t.ID, t.Phase, t.Progress, t.ErrorCode, t.SystemErrno)
 }
 func readTransaction(state string) (transaction, error) {
 	var t transaction

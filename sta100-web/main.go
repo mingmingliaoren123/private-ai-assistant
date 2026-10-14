@@ -75,7 +75,7 @@ func main() {
 	if *upgradeValidate {
 		if err := validateUpgradeCandidate(); err != nil {
 			log.Printf("offline upgrade validation failed: %v", err)
-			return
+			os.Exit(1)
 		}
 		log.Printf("offline upgrade validation passed")
 		return
@@ -1502,6 +1502,7 @@ func whatsAppQRFailureMessage(message string) string {
 }
 
 func writeAPIErrorDetails(w http.ResponseWriter, status int, code, message string, details map[string]any) {
+	recordAPIErrorCode(w, code)
 	errorValue := map[string]any{"code": code, "message": message}
 	for key, value := range details {
 		errorValue[key] = value
@@ -1510,6 +1511,7 @@ func writeAPIErrorDetails(w http.ResponseWriter, status int, code, message strin
 }
 
 func writeAPIError(w http.ResponseWriter, status int, code, message string) {
+	recordAPIErrorCode(w, code)
 	writeJSON(w, status, map[string]any{"error": map[string]string{"code": code, "message": message}})
 }
 
@@ -1532,9 +1534,80 @@ func securityHeaders(next http.Handler) http.Handler {
 func requestLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
-		next.ServeHTTP(w, r)
-		log.Printf("%s %s %s", r.Method, r.URL.Path, time.Since(started).Round(time.Millisecond))
+		response := &apiResponseRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(response, r)
+		duration := time.Since(started).Round(time.Millisecond)
+		if strings.HasPrefix(r.URL.Path, "/api/") && response.status >= http.StatusBadRequest {
+			level := "WARN"
+			outcome := "rejected"
+			if response.status >= http.StatusInternalServerError {
+				level = "ERROR"
+				outcome = "failed"
+			}
+			code := response.apiErrorCode
+			if code == "" {
+				code = "HTTP_" + strconv.Itoa(response.status)
+			}
+			// Do not log request bodies or error messages here: either can contain
+			// credentials, user content, or upstream diagnostic text.
+			reason := ""
+			if response.apiErrorReason != "" {
+				reason = " reason=" + response.apiErrorReason
+			}
+			log.Printf("[%s] API request %s method=%s path=%q status=%d code=%s%s duration=%s", level, outcome, r.Method, r.URL.Path, response.status, code, reason, duration)
+			return
+		}
+		log.Printf("[INFO] HTTP request completed method=%s path=%s status=%d duration=%s", r.Method, r.URL.Path, response.status, duration)
 	})
+}
+
+// apiResponseRecorder keeps request logging separate from response behavior.
+// It records only status and the application-defined error code, never payloads.
+type apiResponseRecorder struct {
+	http.ResponseWriter
+	status         int
+	wroteHeader    bool
+	apiErrorCode   string
+	apiErrorReason string
+}
+
+func (w *apiResponseRecorder) WriteHeader(status int) {
+	if !w.wroteHeader {
+		w.status = status
+		w.wroteHeader = true
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *apiResponseRecorder) Write(data []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(data)
+}
+
+func (w *apiResponseRecorder) recordAPIErrorCode(code string) {
+	if w.apiErrorCode == "" {
+		w.apiErrorCode = code
+	}
+}
+
+func (w *apiResponseRecorder) recordAPIErrorReason(reason string) {
+	if w.apiErrorReason == "" {
+		w.apiErrorReason = reason
+	}
+}
+
+func recordAPIErrorCode(w http.ResponseWriter, code string) {
+	if recorder, ok := w.(interface{ recordAPIErrorCode(string) }); ok {
+		recorder.recordAPIErrorCode(code)
+	}
+}
+
+func recordAPIErrorReason(w http.ResponseWriter, reason string) {
+	if recorder, ok := w.(interface{ recordAPIErrorReason(string) }); ok {
+		recorder.recordAPIErrorReason(reason)
+	}
 }
 
 func valueOrUnavailable(value string) string {

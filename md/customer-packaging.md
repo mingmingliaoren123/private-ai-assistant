@@ -31,6 +31,28 @@ A100_DEB_ARCH=amd64 ./scripts/package-profile.sh --profile huafu --format deb
 
 归档格式可使用 `--format tar` 或 `--format zip`。底层仍调用现有 `package-deb.sh`、`package-release.sh` 和 `package-zip.sh`，因此架构校验、OpenClaw 固定版本、依赖和发布目录规则保持一致。
 
+## 配置驱动发布
+
+正式交付可使用 `config/release-package.json` 和统一入口：
+
+```bash
+./scripts/package-from-config.sh --config config/release-package.json
+```
+
+配置集中定义 Deb 版本、目标架构、客户 profile，以及是否构建离线升级 ZIP、升级包版本、发布序号和签名密钥。Deb 与离线升级包允许使用不同版本：入口会在临时源码副本中分别写入对应 `version`，不会修改当前工作区的根目录 `version`，也不会改变原有 `package-deb.sh`、`package-offline-upgrade.sh` 或 `package-profile.sh` 的行为。
+
+发布前可只做配置、客户 profile、受信任密钥和私钥匹配检查：
+
+```bash
+./scripts/package-from-config.sh --config config/release-package.json --check
+```
+
+`signingKeyPath` 必须指向发布机上的 Ed25519 私钥，不得提交到仓库。入口会确认该私钥导出的公钥与 `config/upgrade-trusted-keys.json` 中的 `signingKeyId` 一致；不一致或不可读时不会开始构建。
+
+离线升级 ZIP 仅支持当前已实现的 `preserve` 策略，即只替换 `a100-web` 并保留 OpenClaw、插件和用户状态。构建完成后，入口会使用升级 Helper 校验 ZIP 的签名、摘要、架构、客户 profile 和邮件工具协议，再发布最终文件。
+
+`cleanPreviousOutputs: true` 的范围被严格限定为配置推导出的同一客户、同一架构、同一版本文件名。例如它仅会替换 `a100-private-ai-assistant_1.0.0_arm64.deb` 与 `a100-private-ai-assistant-1.0.1-anfu-linux-arm64-upgrade-1.zip` 这样的精确目标；不会扫描、递归删除或清空 `release/`。设为 `false` 时，若目标文件已存在，发布会失败并保留该文件。
+
 ## 扩展新客户
 
 在 `config/customer-profiles.json` 增加 profile，并提供 `logoSource`、`desktopIconSource`、`logoAsset`、`supportEmail` 和 `supportWebsite`。`supportWebsite` 为空时系统页不渲染网站行。完成资源和 profile 校验后，使用同一个打包入口即可构建，不需要修改业务页面或功能模块。

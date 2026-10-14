@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
+	"log"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -102,5 +105,48 @@ func TestChannelAuthenticationErrorIsNotReportedAsModelQuotaFailure(t *testing.T
 	}
 	if strings.Contains(body, "模型配置或账户额度") {
 		t.Fatalf("channel authentication was misreported as a model failure: %s", body)
+	}
+}
+
+func TestRequestLogRecordsAPIErrorCodeWithoutResponseMessage(t *testing.T) {
+	var output bytes.Buffer
+	previousOutput := log.Writer()
+	previousFlags := log.Flags()
+	log.SetOutput(&output)
+	log.SetFlags(0)
+	t.Cleanup(func() {
+		log.SetOutput(previousOutput)
+		log.SetFlags(previousFlags)
+	})
+
+	handler := requestLog(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		recordAPIErrorReason(w, "import_metadata_missing")
+		writeAPIError(w, http.StatusNotFound, "UPGRADE_PACKAGE_NOT_FOUND", "未找到已校验的升级包，请重新导入：secret-value")
+	}))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/system/upgrade/install", nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("response status = %d, want %d", response.Code, http.StatusNotFound)
+	}
+	if !strings.Contains(response.Body.String(), "UPGRADE_PACKAGE_NOT_FOUND") {
+		t.Fatalf("response body did not retain the error code: %s", response.Body.String())
+	}
+	entry := output.String()
+	for _, want := range []string{
+		"[WARN] API request rejected",
+		"method=POST",
+		"path=\"/api/v1/system/upgrade/install\"",
+		"status=404",
+		"code=UPGRADE_PACKAGE_NOT_FOUND",
+		"reason=import_metadata_missing",
+	} {
+		if !strings.Contains(entry, want) {
+			t.Fatalf("log entry %q does not contain %q", entry, want)
+		}
+	}
+	if strings.Contains(entry, "secret-value") || strings.Contains(entry, "未找到已校验") {
+		t.Fatalf("log entry exposed an API error message: %q", entry)
 	}
 }

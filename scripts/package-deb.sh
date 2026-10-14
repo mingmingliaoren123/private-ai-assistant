@@ -37,7 +37,7 @@ trap cleanup EXIT
 
 require_path() { [[ -e "$1" ]] || { echo "missing required path: $1" >&2; exit 1; }; }
 
-mkdir -p "$STAGE/opt/$PKG_NAME" "$STAGE/var/lib/$PKG_NAME" "$STAGE/usr/libexec/$PKG_NAME" "$STAGE/usr/share/$PKG_NAME" "$STAGE/usr/share/polkit-1/actions" "$STAGE/usr/share/applications" "$STAGE/usr/share/icons/hicolor/256x256/apps" "$OUT_DIR"
+mkdir -p "$STAGE/opt/$PKG_NAME" "$STAGE/usr/libexec/$PKG_NAME" "$STAGE/usr/share/$PKG_NAME" "$STAGE/usr/share/applications" "$STAGE/usr/share/icons/hicolor/256x256/apps" "$STAGE/etc/sudoers.d" "$OUT_DIR"
 
 echo "building latest repository code..."
 TARGET_NODE_MODULES="${OPENCLAW_NODE_MODULES_DIR:-$ROOT/.deps/openclaw/linux-$TARGET_GOARCH}"
@@ -51,6 +51,7 @@ RELEASE="$WORK_DIR/release"
 require_path "$RELEASE/bin/a100-web"
 require_path "$RELEASE/bin/a100-log"
 require_path "$RELEASE/bin/a100-upgrade-helper"
+require_path "$RELEASE/bin/a100-upgrade-authorize"
 require_path "$RELEASE/bin/himalaya"
 require_path "$RELEASE/openclaw/package.json"
 require_path "$RELEASE/openclaw/dist"
@@ -80,12 +81,13 @@ else
 fi
 cp -a "$RELEASE/bin" "$STAGE/opt/$PKG_NAME/"
 install -m 0755 "$RELEASE/bin/a100-upgrade-helper" "$STAGE/usr/libexec/$PKG_NAME/a100-upgrade-helper"
+install -m 0755 "$RELEASE/bin/a100-upgrade-authorize" "$STAGE/usr/libexec/$PKG_NAME/a100-upgrade-authorize"
 install -m 0755 "$RELEASE/scripts/sta100.sh" "$STAGE/usr/libexec/$PKG_NAME/a100-runtime-launcher"
-install -m 0600 "$RELEASE/upgrade-state/installation.json" "$STAGE/usr/share/$PKG_NAME/installation-seed.json"
+install -m 0600 "$RELEASE/.upgrade/state/installation.json" "$STAGE/usr/share/$PKG_NAME/installation-seed.json"
 # The runtime copy must not become an alternate Helper on Deb installations.
 # Offline packages never update /usr/libexec; it remains the recovery anchor.
-rm -f "$STAGE/opt/$PKG_NAME/bin/a100-upgrade-helper"
-rm -rf "$STAGE/opt/$PKG_NAME/upgrade-state"
+rm -f "$STAGE/opt/$PKG_NAME/bin/a100-upgrade-helper" "$STAGE/opt/$PKG_NAME/bin/a100-upgrade-authorize"
+rm -rf "$STAGE/opt/$PKG_NAME/.upgrade"
 cp -a "$RELEASE/assets" "$STAGE/opt/$PKG_NAME/"
 cp -a "$RELEASE/runtime" "$STAGE/opt/$PKG_NAME/"
 cp -a "$RELEASE/scripts" "$STAGE/opt/$PKG_NAME/"
@@ -131,7 +133,7 @@ cat > "$STAGE/usr/share/applications/a100-private-ai-assistant.desktop" <<EOF
 [Desktop Entry]
 Name=A100 Private AI Assistant
 Comment=Local AI assistant and OpenClaw manager
-Exec=env A100_RUNTIME_ROOT=/opt/$PKG_NAME A100_RUNTIME_LAUNCHER=/usr/libexec/$PKG_NAME/a100-runtime-launcher A100_UPGRADE_HELPER=/usr/libexec/$PKG_NAME/a100-upgrade-helper A100_UPGRADE_STATE_DIR=/var/lib/$PKG_NAME/upgrades /opt/$PKG_NAME/scripts/launch-a100.sh
+Exec=env A100_RUNTIME_ROOT=/opt/$PKG_NAME A100_RUNTIME_LAUNCHER=/usr/libexec/$PKG_NAME/a100-runtime-launcher A100_UPGRADE_HELPER=/usr/libexec/$PKG_NAME/a100-upgrade-helper /opt/$PKG_NAME/scripts/launch-a100.sh
 Icon=a100-private-ai-assistant
 Terminal=false
 Type=Application
@@ -143,19 +145,6 @@ else
   cp "$ROOT/a100-private-ai-assistant-icon.png" "$STAGE/usr/share/icons/hicolor/256x256/apps/a100-private-ai-assistant.png"
 fi
 
-cat > "$STAGE/usr/share/polkit-1/actions/com.a100.private-ai-assistant.upgrade.policy" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
-<policyconfig>
-  <action id="com.a100.private-ai-assistant.offline-upgrade">
-    <description>Install an A100 offline upgrade</description>
-    <message>Authentication is required to install an A100 offline upgrade.</message>
-    <defaults><allow_any>auth_admin</allow_any><allow_inactive>auth_admin</allow_inactive><allow_active>auth_admin</allow_active></defaults>
-    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/$PKG_NAME/a100-upgrade-helper</annotate>
-  </action>
-</policyconfig>
-EOF
-
 mkdir -p "$STAGE/DEBIAN"
 cat > "$STAGE/DEBIAN/control" <<EOF
 Package: $PKG_NAME
@@ -164,7 +153,7 @@ Section: net
 Priority: optional
 Architecture: $ARCH
 Maintainer: A100
-Depends: nodejs (>= 22.22.3), util-linux, pkexec | policykit-1
+Depends: nodejs (>= 22.22.3), sudo, util-linux
 Description: A100 Private AI Assistant
  Local A100 configuration UI with bundled OpenClaw and Mail Agent.
  Node.js is provided by the target system and is not bundled.
@@ -177,8 +166,12 @@ cat > "$STAGE/DEBIAN/postinst" <<'EOF'
 set -e
 
 APP_ROOT=/opt/a100-private-ai-assistant
-SERVICE_STATE_DIR=/var/lib/a100-private-ai-assistant
-SERVICE_USER_FILE="$SERVICE_STATE_DIR/service-user"
+UPGRADE_ROOT="$APP_ROOT/.upgrade"
+UPGRADE_STATE_DIR="$UPGRADE_ROOT/state"
+UPGRADE_INCOMING_DIR="$UPGRADE_ROOT/incoming"
+SERVICE_USER_FILE="$UPGRADE_STATE_DIR/service-user"
+SUDOERS_FILE=/etc/sudoers.d/a100-private-ai-assistant-offline-upgrade
+UPGRADE_AUTHORIZER=/usr/libexec/a100-private-ai-assistant/a100-upgrade-authorize
 
 # dpkg runs maintainer scripts as root, while the gateway must own the same
 # portable state used by the desktop-launched configuration UI. Prefer an
@@ -210,6 +203,26 @@ active_desktop_user() {
   return 1
 }
 
+is_safe_sudo_user() {
+  case "$1" in
+    ''|*[!A-Za-z0-9_.-]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+configure_upgrade_sudo() {
+  rm -f "$SUDOERS_FILE"
+  if ! is_human_user "$service_user" || ! is_safe_sudo_user "$service_user"; then
+    return 0
+  fi
+  temporary=$(mktemp "${SUDOERS_FILE}.tmp.XXXXXX")
+  printf '%s ALL=(root) NOPASSWD: %s *\n' "$service_user" "$UPGRADE_AUTHORIZER" >"$temporary"
+  chmod 0440 "$temporary"
+  visudo -cf "$temporary" >/dev/null
+  mv -f "$temporary" "$SUDOERS_FILE"
+  chmod 0440 "$SUDOERS_FILE"
+}
+
 service_user="${STA100_SERVICE_USER:-}"
 if ! is_human_user "$service_user"; then service_user="${SUDO_USER:-}"; fi
 if ! is_human_user "$service_user" && [ -r "$SERVICE_USER_FILE" ]; then
@@ -225,22 +238,23 @@ if ! is_human_user "$service_user"; then
   service_user=$(getent passwd 2>/dev/null | awk -F: '$3 >= 1000 && $7 != "/usr/sbin/nologin" && $7 != "/bin/false" {print $1; exit}')
 fi
 
-install -d -m 0755 "$SERVICE_STATE_DIR"
+configure_upgrade_sudo
+
 install -d -m 0755 "$APP_ROOT/data" "$APP_ROOT/logs" "$APP_ROOT/.run"
-# The directory is searchable but not listable by the desktop user: it can
-# read the Helper-written public status by its fixed name, never private
-# transaction files or installation identity.
-install -d -m 0711 "$SERVICE_STATE_DIR/upgrades"
-chmod 0711 "$SERVICE_STATE_DIR/upgrades"
-if [ ! -f "$SERVICE_STATE_DIR/upgrades/installation.json" ]; then
-  install -m 0600 /usr/share/a100-private-ai-assistant/installation-seed.json "$SERVICE_STATE_DIR/upgrades/installation.json"
+# The control directories are searchable but not listable by the desktop
+# user. It can read only the Helper-written public status by its fixed name;
+# installation identity, private transactions and logs remain root-owned.
+install -d -o root -g root -m 0711 "$UPGRADE_ROOT" "$UPGRADE_STATE_DIR"
+chmod 0711 "$UPGRADE_ROOT" "$UPGRADE_STATE_DIR"
+if [ ! -f "$UPGRADE_STATE_DIR/installation.json" ]; then
+  install -m 0600 /usr/share/a100-private-ai-assistant/installation-seed.json "$UPGRADE_STATE_DIR/installation.json"
 fi
 if is_human_user "$service_user"; then
   service_home=$(getent passwd "$service_user" | awk -F: '{print $6}')
   printf '%s\n' "$service_user" >"$SERVICE_USER_FILE"
-  chmod 0644 "$SERVICE_USER_FILE"
+  chmod 0600 "$SERVICE_USER_FILE"
   chown -R "$service_user":"$(id -gn "$service_user")" "$APP_ROOT/data" "$APP_ROOT/logs" "$APP_ROOT/.run"
-  install -d -m 0700 -o "$service_user" -g "$(id -gn "$service_user")" "$SERVICE_STATE_DIR/incoming"
+  install -d -m 0700 -o "$service_user" -g "$(id -gn "$service_user")" "$UPGRADE_INCOMING_DIR"
   # Register both the application-menu entry and a visible desktop shortcut.
   # A headless/SSH install may not have a GUI session; that is non-fatal.
   if [ -d "$service_home" ] && command -v runuser >/dev/null 2>&1; then
@@ -249,14 +263,14 @@ if is_human_user "$service_user"; then
   fi
 else
   service_user=root
-  install -d -m 0700 "$SERVICE_STATE_DIR/incoming"
+  install -d -m 0700 "$UPGRADE_INCOMING_DIR"
   echo "warning: no desktop user was detected; gateway will run as root. Re-run install-autostart with STA100_SERVICE_USER=<user> after logging in." >&2
 fi
 
 # Only the OpenClaw gateway starts at boot. sta100-web remains on-demand.
 # Do not leave dpkg half-configured in a chroot where systemd is unavailable.
 if command -v systemctl >/dev/null 2>&1 && systemctl show-environment >/dev/null 2>&1; then
-  A100_RUNTIME_ROOT="$APP_ROOT" A100_UPGRADE_STATE_DIR="$SERVICE_STATE_DIR/upgrades" A100_UPGRADE_HELPER="/usr/libexec/a100-private-ai-assistant/a100-upgrade-helper" STA100_SERVICE_USER="$service_user" /usr/libexec/a100-private-ai-assistant/a100-runtime-launcher install-autostart \
+  A100_RUNTIME_ROOT="$APP_ROOT" A100_UPGRADE_HELPER="/usr/libexec/a100-private-ai-assistant/a100-upgrade-helper" STA100_SERVICE_USER="$service_user" /usr/libexec/a100-private-ai-assistant/a100-runtime-launcher install-autostart \
     || echo "warning: OpenClaw autostart was not enabled; run sudo STA100_SERVICE_USER=$service_user /usr/libexec/a100-private-ai-assistant/a100-runtime-launcher install-autostart" >&2
 else
   echo "warning: systemd is unavailable; run $APP_ROOT/scripts/sta100.sh install-autostart after booting Ubuntu." >&2
@@ -272,6 +286,8 @@ cat > "$STAGE/DEBIAN/postrm" <<'EOF'
 set -e
 case "${1:-}" in
   remove|purge)
+
+    rm -f /etc/sudoers.d/a100-private-ai-assistant-offline-upgrade
     if command -v systemctl >/dev/null 2>&1; then
       systemctl disable --now sta100-log-cleanup.timer 2>/dev/null || true
     fi

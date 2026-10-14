@@ -185,6 +185,9 @@ const state = {
   selectedUploadFile: null,
   selectedUpgradeFile: null,
   pendingUpgrade: null,
+  upgradeStatusUpdatedAt: '',
+  upgradeStatusObservedAt: 0,
+  upgradeStatusStaleNotified: false,
   systemHealth: null,
   systemHealthLoading: false,
   lastAgentBackup: null,
@@ -967,6 +970,18 @@ async function apiFetch(path, options = {}) {
     let message = data?.error?.message || `请求失败 (${response.status})`;
     if (state.lang === 'en') {
       const translations = {
+        '管理员授权已取消；升级未开始，可以重新确认安装': 'Administrator authorization was cancelled. The upgrade did not start; you can confirm again.',
+        '升级授权工具不可用；请检查完整 Deb 安装和 sudo 配置': 'The upgrade authorization tool is unavailable. Check the full Deb installation and sudo configuration.',
+        '当前安装用户未获得离线升级权限；请重新安装完整 Deb 后重试': 'The current installation user is not authorized for offline upgrades. Reinstall the full Deb package and try again.',
+        '升级服务启动失败；请检查 A100 Web 日志中的错误码和失败阶段': 'The upgrade helper failed to start. Check the error code and stage in the A100 Web log.',
+        '升级服务无权访问 .upgrade/state；请检查安装目录权限及管理员授权': 'The upgrade helper cannot access .upgrade/state. Check installation permissions and administrator authorization.',
+        '升级状态无法写入；请检查磁盘空间及 .upgrade/state 权限': 'Cannot write upgrade state. Check disk space and .upgrade/state permissions.',
+        '安装身份记录缺失或无效；升级未开始，请重新安装支持离线升级的完整 Deb': 'The installation identity is missing or invalid. Reinstall a full Deb that supports offline upgrades.',
+        '已有升级事务正在执行或需要恢复；请查看升级状态和日志，不要重复安装': 'An upgrade is active or needs recovery. Check its status and log before starting another upgrade.',
+        '无法确认当前 A100 Web 进程归属；升级未开始，请检查 Web 日志': 'Cannot verify ownership of the running A100 Web process. The upgrade did not start; check the Web log.',
+        '升级服务无法读取导入的包；请检查 .upgrade/incoming 权限后重新导入': 'The helper cannot read the imported package. Check .upgrade/incoming permissions and import it again.',
+        '独立升级任务无法启动；请检查 .upgrade/state/upgrade-helper.log': 'Cannot start the independent upgrade worker. Check .upgrade/state/upgrade-helper.log.',
+        '未安装 sudo 或升级组件；请重新安装完整 Deb': 'sudo or an upgrade component is missing. Reinstall the full Deb package.',
         'OpenClaw 还原失败，请检查管理员授权、磁盘空间及 logs/openclaw-restore.log；不会使用旧配置恢复': 'OpenClaw restore failed. Check administrator authorization, disk space, and logs/openclaw-restore.log. Old configuration is never restored.',
         'OpenClaw 调用失败，请检查 Gateway、模型配置或账户额度': 'OpenClaw request failed. Check the Gateway, model configuration, or account quota.',
 		'OpenClaw 正在启动，请等待启动完成后再操作': 'OpenClaw is starting. Wait for startup to complete before continuing.',
@@ -2229,26 +2244,102 @@ async function confirmOfflineUpgrade() {
   if(body)body.innerHTML=`<div class="empty-state"><div>${icon('loader-circle')}</div><div><h3>${text('正在升级', 'Upgrading')}</h3><p id="upgradeProgressMessage">${text('正在提交升级任务。', 'Submitting upgrade task.')}</p></div></div>`;
   if(footer)footer.innerHTML='';
   applyIcons();
+	state.upgradeStatusUpdatedAt='';
+	state.upgradeStatusObservedAt=Date.now();
+	state.upgradeStatusStaleNotified=false;
   try {
     await apiFetch('/api/v1/system/upgrade/install',{method:'POST',body:JSON.stringify({uploadId})});
     pollOfflineUpgradeStatus();
   } catch(error) {
+    // The detached worker may stop Web before its acceptance response arrives.
+    // A lost connection cannot prove that the upgrade did not start.
+    if(!error.status) {
+      pollOfflineUpgradeStatus();
+      return;
+    }
+    showOfflineUpgradeResult(text('升级未启动', 'Upgrade did not start'),error.message,false);
     toast(text('升级未启动', 'Upgrade did not start'),localizeEnglishValue(error.message),'warning');
   }
+}
+
+function offlineUpgradeStatusText(value) {
+  const message=String(value||'');
+  if(state.lang!=='en')return message;
+  const translations={
+    '管理员授权已确认，正在启动升级任务':'Administrator authorization confirmed. Starting the upgrade task.',
+    '管理员授权已确认，正在校验升级包':'Administrator authorization confirmed. Validating the upgrade package.',
+    '升级包校验通过，正在准备暂存':'Package verified. Preparing the staged program.',
+    '新版本已完成只读验收，正在等待服务排空':'New version validated. Waiting for active requests to finish.',
+    '正在停止 A100 Web 服务；OpenClaw Gateway 保持运行':'Stopping A100 Web. OpenClaw Gateway remains running.',
+    '正在原子替换 A100 Web 程序':'Replacing the A100 Web program.',
+    '正在启动新版本 A100 Web 服务':'Starting the new A100 Web service.',
+    '升级未通过验收，正在恢复原版本和 Web 服务':'Upgrade validation failed. Restoring the original version and Web service.',
+    '升级完成，新版本服务运行正常':'Upgrade complete. The new service is healthy.',
+    '升级失败，已恢复原版本':'Upgrade failed. The original version has been restored.',
+    '升级在替换前中断，已保留原版本':'Upgrade interrupted before replacement. The original version has been preserved.',
+    '升级失败，未替换当前版本':'Upgrade failed. The current version was not replaced.',
+    '升级失败，原程序已保留但服务恢复失败，请检查升级日志':'Upgrade failed. The original program was preserved, but service recovery failed. Check the upgrade log.',
+    '升级失败，原程序已保留但服务未就绪，请检查升级日志':'Upgrade failed. The original program was preserved, but the service is not ready. Check the upgrade log.',
+    '升级失败，回滚或旧服务恢复未完成，请检查升级日志并执行恢复命令':'Upgrade failed. Rollback or service recovery is incomplete. Check the upgrade log and run the recovery command.',
+  };
+  return translations[message]||localizeEnglishValue(message);
+}
+
+function showOfflineUpgradeResult(title,message,successful) {
+  const body=document.getElementById('modalBody');
+  const footer=document.getElementById('modalFooter');
+  if(body)body.innerHTML=`<div class="empty-state"><div>${icon(successful?'check-circle-2':'triangle-alert')}</div><div><h3>${escapeHTML(title)}</h3><p>${escapeHTML(message)}</p></div></div>`;
+  if(footer)footer.innerHTML=`<button class="button" data-action="close-modal">${text('关闭', 'Close')}</button>`;
+  applyIcons();
 }
 
 async function pollOfflineUpgradeStatus() {
   const message=document.getElementById('upgradeProgressMessage');
   try {
     const status=await apiFetch('/api/v1/system/upgrade/status');
-    if(message)message.textContent=status.message||text('正在升级，请勿关闭应用。','Upgrade in progress. Do not close the application.');
+	const expectedID=state.pendingUpgrade?.uploadId;
+	if(expectedID && status.id && status.id!==expectedID) {
+		if(message)message.textContent=text('尚未读取到本次升级事务，正在等待确认；请勿重复提交。','Waiting for this upgrade transaction to be confirmed. Do not submit it again.');
+		if(state.upgradeStatusObservedAt && Date.now()-state.upgradeStatusObservedAt>120000 && message) {
+			message.textContent=text('超过 2 分钟未读取到本次升级事务，请检查升级日志确认是否已受理。','This upgrade transaction has not been found for over 2 minutes. Check the upgrade log to confirm whether it was accepted.');
+		}
+		window.setTimeout(pollOfflineUpgradeStatus,1000);
+		return;
+	}
+	if(status.phase==='idle') {
+		state.pendingUpgrade=null;
+		const detail=text('未读取到已受理的升级事务；升级未开始，请查看升级日志后重新确认。','No accepted upgrade transaction was found. The upgrade did not start; check the upgrade log before confirming again.');
+		showOfflineUpgradeResult(text('升级未启动','Upgrade did not start'),detail,false);
+		toast(text('升级未启动','Upgrade did not start'),detail,'warning');
+		return;
+	}
+	if(status.updatedAt && status.updatedAt!==state.upgradeStatusUpdatedAt) {
+		state.upgradeStatusUpdatedAt=status.updatedAt;
+		state.upgradeStatusObservedAt=Date.now();
+		state.upgradeStatusStaleNotified=false;
+	}
+    const detail=offlineUpgradeStatusText(status.message)||text('正在升级，请勿关闭应用。','Upgrade in progress. Do not close the application.');
+    if(message)message.textContent=`${Number(status.progress)||0}% · ${detail}`;
     if(['committed','rolled_back','failed'].includes(status.phase)) {
       state.pendingUpgrade=null;
-      toast(status.phase==='committed'?text('升级完成','Upgrade complete'):text('升级未完成','Upgrade did not complete'),status.message||'',status.phase==='committed'?'success':'warning');
+      const successful=status.phase==='committed';
+      const title=successful?text('升级完成','Upgrade complete'):text('升级未完成','Upgrade did not complete');
+      showOfflineUpgradeResult(title,detail,successful);
+      toast(title,detail,successful?'success':'warning');
+      if(successful)window.setTimeout(()=>window.location.reload(),1500);
       return;
     }
+	if(state.upgradeStatusObservedAt && Date.now()-state.upgradeStatusObservedAt>120000) {
+		state.upgradeStatusStaleNotified=true;
+		if(message)message.textContent=text('升级进度超过 2 分钟未更新。系统仍会继续恢复或回滚，请查看升级日志。','Upgrade progress has not changed for over 2 minutes. The system will continue recovery or rollback; check the upgrade log.');
+	}
   } catch (_) {
-    if(message)message.textContent=text('A100 Web 正在切换版本，等待服务恢复。','A100 Web is switching versions. Waiting for service recovery.');
+    if(!state.upgradeStatusStaleNotified && state.upgradeStatusObservedAt && Date.now()-state.upgradeStatusObservedAt>120000) {
+      state.upgradeStatusStaleNotified=true;
+      if(message)message.textContent=text('升级状态超过 2 分钟不可读取。系统仍会继续恢复或回滚，请查看升级日志。','Upgrade status has been unavailable for over 2 minutes. The system will continue recovery or rollback; check the upgrade log.');
+    } else if(message) {
+      message.textContent=text('A100 Web 正在切换版本，等待服务恢复。','A100 Web is switching versions. Waiting for service recovery.');
+    }
   }
   window.setTimeout(pollOfflineUpgradeStatus,1000);
 }

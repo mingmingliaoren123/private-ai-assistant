@@ -159,18 +159,21 @@ STA100_MAIL_TOOL_URL="${STA100_MAIL_TOOL_URL:-http://127.0.0.1:${STA100_ADDR##*:
 XDG_CACHE_HOME="${XDG_CACHE_HOME:-$DATA_DIR/cache}"
 STA100_ASSET_DIR="${STA100_ASSET_DIR:-$ROOT/assets}"
 STA100_BRANDING_FILE="${STA100_BRANDING_FILE:-$ROOT/assets/branding.json}"
-UPGRADE_STATE_DIR="${A100_UPGRADE_STATE_DIR:-$ROOT/upgrade-state}"
-if [[ -z "${A100_UPGRADE_STATE_DIR:-}" && "$ROOT" == /opt/a100-private-ai-assistant && -x /usr/libexec/a100-private-ai-assistant/a100-upgrade-helper ]]; then
-  UPGRADE_STATE_DIR=/var/lib/a100-private-ai-assistant/upgrades
-fi
-# Keep the resolved Debian state directory when starting a100-web. Desktop
-# shortcuts, systemd and manual launcher invocations must use the same
-# persistent transaction location.
+UPGRADE_ROOT="$ROOT/.upgrade"
+UPGRADE_STATE_DIR="$UPGRADE_ROOT/state"
+# All supported deployments use the same application-local control path.
+# Do not accept an arbitrary environment path: the Web and Helper must use
+# exactly the same private state and public progress file.
 A100_UPGRADE_STATE_DIR="$UPGRADE_STATE_DIR"
 UPGRADE_HELPER="${A100_UPGRADE_HELPER:-$ROOT/bin/a100-upgrade-helper}"
 if [[ ! -x "$UPGRADE_HELPER" && -x /usr/libexec/a100-private-ai-assistant/a100-upgrade-helper ]]; then
   UPGRADE_HELPER=/usr/libexec/a100-private-ai-assistant/a100-upgrade-helper
 fi
+UPGRADE_AUTHORIZER="${A100_UPGRADE_AUTHORIZER:-$ROOT/bin/a100-upgrade-authorize}"
+if [[ ! -x "$UPGRADE_AUTHORIZER" && -x /usr/libexec/a100-private-ai-assistant/a100-upgrade-authorize ]]; then
+  UPGRADE_AUTHORIZER=/usr/libexec/a100-private-ai-assistant/a100-upgrade-authorize
+fi
+STA100_UPGRADE_HELPER="$UPGRADE_HELPER"
 # Make local helper commands shipped under $ROOT/bin available to the gateway
 # and the desktop-started web process.
 export PATH="$ROOT/bin:$PATH"
@@ -182,8 +185,7 @@ BIN="$ROOT/bin/a100-web"
 SERVICE_NAME="sta100-web.service"
 GATEWAY_SERVICE_NAME="a100-openclaw-gateway.service"
 SYSTEMD_DIR="/etc/systemd/system"
-SERVICE_STATE_DIR="/var/lib/a100-private-ai-assistant"
-SERVICE_USER_FILE="$SERVICE_STATE_DIR/service-user"
+SERVICE_USER_FILE="$UPGRADE_STATE_DIR/service-user"
 OPENCLAW_INIT_LOCK="$RUN_DIR/openclaw-init.lock"
 OPENCLAW_INIT_LOG="$LOG_DIR/openclaw-init.log"
 CRON_MARKER="# STA100_AUTOSTART"
@@ -191,10 +193,7 @@ CRON_MARKER="# STA100_AUTOSTART"
 # Do not let desktop clicks, systemd restarts or a manually issued start
 # race an upgrade helper which has already stopped the Web process. The
 # helper provides its transaction ID only when it is restoring the service.
-UPGRADE_STATUS_FILE="$UPGRADE_STATE_DIR/current.json"
-if [[ "$ROOT" == /opt/a100-private-ai-assistant && "$UPGRADE_STATE_DIR" == /var/lib/a100-private-ai-assistant/upgrades ]]; then
-  UPGRADE_STATUS_FILE="$UPGRADE_STATE_DIR/public-status.json"
-fi
+UPGRADE_STATUS_FILE="$UPGRADE_STATE_DIR/public-status.json"
 if [[ -f "$UPGRADE_STATUS_FILE" ]]; then
   upgrade_phase="$(sed -n 's/.*"phase"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$UPGRADE_STATUS_FILE" | head -n1)"
   upgrade_id="$(sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$UPGRADE_STATUS_FILE" | head -n1)"
@@ -779,9 +778,9 @@ fi
 
   run_root chown -R "$service_user:$service_group" "$RUN_DIR" "$LOG_DIR" "$DATA_DIR" 2>/dev/null || true
   run_root chmod 0755 "$ROOT" "$RUN_DIR" "$LOG_DIR" "$DATA_DIR" "$OPENCLAW_HOME" "$OPENCLAW_STATE_DIR" 2>/dev/null || true
-  run_root install -d -m 0755 "$SERVICE_STATE_DIR"
+  run_root install -d -m 0711 "$UPGRADE_ROOT" "$UPGRADE_STATE_DIR"
   run_root sh -c 'printf "%s\n" "$1" >"$2"' sh "$service_user" "$SERVICE_USER_FILE"
-  run_root chmod 0644 "$SERVICE_USER_FILE"
+  run_root chmod 0600 "$SERVICE_USER_FILE"
   if [[ -f "$EMOJI_FONT" ]]; then
     run_root install -d -m 0755 /usr/local/share/fonts/sta100 2>/dev/null || true
     run_root install -m 0644 "$EMOJI_FONT" /usr/local/share/fonts/sta100/NotoColorEmoji.ttf 2>/dev/null || true
@@ -903,7 +902,12 @@ case "$CMD" in
   restart-gateway) restart_openclaw_gateway ;;
   restore-openclaw) exec "$ROOT/scripts/restore-openclaw.sh" ;;
   recover) recover_interrupted_state ;;
-  upgrade-recover) exec "$UPGRADE_HELPER" recover --root "$ROOT" --state-dir "$UPGRADE_STATE_DIR" --launcher "$0" ;;
+  upgrade-recover)
+    if [[ "$ROOT" == /opt/a100-private-ai-assistant && "$EUID" -ne 0 ]]; then
+      exec sudo -n "$UPGRADE_AUTHORIZER" recover --root "$ROOT" --state-dir "$UPGRADE_STATE_DIR" --launcher "$0"
+    fi
+    exec "$UPGRADE_HELPER" recover --root "$ROOT" --state-dir "$UPGRADE_STATE_DIR" --launcher "$0"
+    ;;
   stop) stop ;;
   restart) stop || true; start ;;
   status) status ;;
@@ -1226,6 +1230,7 @@ build_binaries() {
   mkdir -p "$RELEASE_DIR/bin"
   (cd "$STA100_WEB_DIR" && CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "$RELEASE_DIR/bin/a100-log" ./cmd/a100-log)
   (cd "$STA100_WEB_DIR" && CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "$RELEASE_DIR/bin/a100-upgrade-helper" ./cmd/a100-upgrade-helper)
+  (cd "$STA100_WEB_DIR" && CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "$RELEASE_DIR/bin/a100-upgrade-authorize" ./cmd/a100-upgrade-authorize)
   if [[ "${STA100_DEPLOY_SKIP_BUILD:-0}" == "1" ]]; then
     echo "skipping Go build (using existing binaries)"
     require_file "$STA100_WEB_DIR/sta100-web"
@@ -1249,8 +1254,11 @@ build_binaries() {
 }
 
 write_installation_identity() {
-  local state_dir="$RELEASE_DIR/upgrade-state"
+  local state_dir="$RELEASE_DIR/.upgrade/state"
+  local incoming_dir="$RELEASE_DIR/.upgrade/incoming"
   mkdir -p "$state_dir"
+  mkdir -p "$incoming_dir"
+  chmod 0700 "$state_dir" "$incoming_dir"
   [[ -f "$state_dir/installation.json" ]] && return 0
   local installation_id
   installation_id="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"

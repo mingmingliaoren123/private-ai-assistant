@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -17,6 +19,11 @@ import (
 )
 
 const maxOfflineUpgradeBytes int64 = 8 << 30
+
+const upgradeHelperStartTimeout = 2 * time.Minute
+
+const systemUpgradeRoot = "/opt/a100-private-ai-assistant"
+const systemUpgradeAuthorizer = "/usr/libexec/a100-private-ai-assistant/a100-upgrade-authorize"
 
 var upgradeIDPattern = regexp.MustCompile(`^[a-f0-9]{24}$`)
 
@@ -157,6 +164,8 @@ func (a *businessAPI) importUpgrade(w http.ResponseWriter, r *http.Request) {
 	verification, err := exec.CommandContext(r.Context(), helper, "verify", "--package", packagePath, "--root", root).Output()
 	if err != nil {
 		_ = os.Remove(packagePath)
+		recordAPIErrorReason(w, "package_verification_failed")
+		log.Printf("[WARN] offline upgrade import rejected: package verification failed")
 		writeAPIError(w, http.StatusBadRequest, "UPGRADE_PACKAGE_REJECTED", "离线升级包校验失败："+commandError(err))
 		return
 	}
@@ -192,10 +201,20 @@ func (a *businessAPI) installUpgrade(w http.ResponseWriter, r *http.Request) {
 	}
 	entry, err := loadImportedUpgrade(importDir, request.UploadID)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			recordAPIErrorReason(w, "import_metadata_missing")
+		} else {
+			recordAPIErrorReason(w, "import_metadata_invalid")
+		}
 		writeAPIError(w, http.StatusNotFound, "UPGRADE_PACKAGE_NOT_FOUND", "未找到已校验的升级包，请重新导入")
 		return
 	}
 	if _, err := os.Stat(entry.PackagePath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			recordAPIErrorReason(w, "verified_package_missing")
+		} else {
+			recordAPIErrorReason(w, "verified_package_unavailable")
+		}
 		writeAPIError(w, http.StatusNotFound, "UPGRADE_PACKAGE_NOT_FOUND", "已校验的升级包已不存在，请重新导入")
 		return
 	}
@@ -205,43 +224,103 @@ func (a *businessAPI) installUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	launcher := filepath.Join(root, "scripts", "sta100.sh")
-	arguments := []string{"install", "--package", entry.PackagePath, "--root", root, "--state-dir", stateDir, "--web-pid", fmt.Sprint(os.Getpid()), "--launcher", launcher, "--health-url", upgradeHealthURL(r)}
-	command := exec.Command(helper, arguments...)
-	if isDebUpgradeState(root, stateDir) && os.Geteuid() != 0 {
-		command = exec.Command("pkexec", append([]string{helper}, arguments...)...)
+	arguments := []string{"install", "--background", "--transaction-id", entry.ID, "--package", entry.PackagePath, "--root", root, "--state-dir", stateDir, "--web-pid", fmt.Sprint(os.Getpid()), "--launcher", launcher}
+	ctx, cancel := context.WithTimeout(r.Context(), upgradeHelperStartTimeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, helper, arguments...)
+	usesSudoAuthorization := root == systemUpgradeRoot && os.Geteuid() != 0
+	if usesSudoAuthorization {
+		authorizer, err := upgradeAuthorizer(root)
+		if err != nil {
+			writeUpgradeError(w, err)
+			return
+		}
+		// The Deb grants the installation user NOPASSWD access to this one
+		// root-owned authorizer only. It accepts only the fixed transaction
+		// argument contract below, then execs the stable Helper as root.
+		command = exec.CommandContext(ctx, "sudo", append([]string{"-n", authorizer}, arguments...)...)
 	}
-	command.Stdout = io.Discard
-	command.Stderr = io.Discard
-	if err := command.Start(); err != nil {
-		writeUpgradeError(w, err)
-		return
-	}
-	if err := command.Process.Release(); err != nil {
-		writeUpgradeError(w, err)
+	// This short-lived command returns only after PolicyKit has authorized the
+	// operation and Helper has durably written the accepted transaction. The
+	// actual install runs in its detached worker. Do not expose command output:
+	// it can contain filesystem paths or other host diagnostics.
+	if output, err := command.Output(); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			recordAPIErrorReason(w, "helper_authorization_timeout")
+			writeAPIError(w, http.StatusGatewayTimeout, "UPGRADE_HELPER_START_TIMEOUT", "管理员授权或升级服务启动超时；升级未开始，请检查升级日志后重试")
+			return
+		}
+		failure := classifyUpgradeStartFailure(output, err, usesSudoAuthorization)
+		recordAPIErrorReason(w, failure.reason)
+		log.Printf("[ERROR] offline upgrade start rejected: transaction=%s code=%s reason=%s exit_code=%d errno=%d", entry.ID, failure.code, failure.reason, failure.exitCode, failure.errno)
+		writeAPIError(w, failure.status, failure.code, failure.message)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"phase": "accepted", "uploadId": entry.ID, "message": "正在升级，当前页面将在新版本服务恢复后自动刷新"})
 }
 
-func isDebUpgradeState(root, stateDir string) bool {
-	return root == "/opt/a100-private-ai-assistant" && stateDir == "/var/lib/a100-private-ai-assistant/upgrades"
+type upgradeStartFailure struct {
+	status   int
+	code     string
+	reason   string
+	message  string
+	exitCode int
+	errno    int
+}
+
+// Helper stdout is a fixed diagnostic protocol. Never log sudo stderr,
+// command lines or arbitrary Helper error text (they may contain secrets).
+func classifyUpgradeStartFailure(output []byte, err error, usesSudoAuthorization bool) upgradeStartFailure {
+	f := upgradeStartFailure{http.StatusServiceUnavailable, "UPGRADE_HELPER_START_FAILED", "helper_start_failed", "升级服务启动失败；请检查 A100 Web 日志中的错误码和失败阶段", -1, 0}
+	var exitError *exec.ExitError
+	if errors.As(err, &exitError) {
+		f.exitCode = exitError.ExitCode()
+	}
+	var report struct {
+		Code  string `json:"errorCode"`
+		Stage string `json:"stage"`
+		Errno int    `json:"errno"`
+	}
+	if json.Unmarshal(output, &report) == nil {
+		messages := map[string]string{
+			"UPGRADE_WEB_IDENTITY_INVALID":    "无法确认当前 A100 Web 进程归属；升级未开始，请检查 Web 日志",
+			"UPGRADE_INSTALLATION_INVALID":    "安装身份记录缺失或无效；升级未开始，请重新安装支持离线升级的完整 Deb",
+			"UPGRADE_PACKAGE_UNAVAILABLE":     "升级服务无法读取导入的包；请检查 .upgrade/incoming 权限后重新导入",
+			"UPGRADE_STATE_PERMISSION_DENIED": "升级服务无权访问 .upgrade/state；请检查安装目录权限及管理员授权",
+			"UPGRADE_STATE_WRITE_FAILED":      "升级状态无法写入；请检查磁盘空间及 .upgrade/state 权限",
+			"UPGRADE_TRANSACTION_CONFLICT":    "已有升级事务正在执行或需要恢复；请查看升级状态和日志，不要重复安装",
+			"UPGRADE_WORKER_START_FAILED":     "独立升级任务无法启动；请检查 .upgrade/state/upgrade-helper.log",
+		}
+		stages := map[string]bool{"web_identity": true, "installation": true, "package": true, "state": true, "lock": true, "transaction": true, "accepted": true, "worker": true}
+		if message, ok := messages[report.Code]; ok && stages[report.Stage] {
+			f.code, f.reason, f.message, f.errno = report.Code, "helper_"+report.Stage, message, report.Errno
+			if report.Code == "UPGRADE_TRANSACTION_CONFLICT" {
+				f.status = http.StatusConflict
+			}
+			return f
+		}
+	}
+	if errors.Is(err, exec.ErrNotFound) {
+		f.code, f.reason, f.message = "UPGRADE_AUTH_EXECUTABLE_MISSING", "authorization_command_missing", "未安装 sudo 或升级组件；请重新安装完整 Deb"
+	} else if usesSudoAuthorization && exitError != nil {
+		f.code, f.reason, f.message = "UPGRADE_SUDO_NOT_AUTHORIZED", "sudo_authorization_missing", "当前安装用户未获得离线升级权限；请重新安装完整 Deb 后重试"
+	} else if exitError != nil && exitError.ExitCode() == 126 {
+		f.code, f.reason, f.message = "UPGRADE_AUTH_CANCELLED", "authorization_cancelled", "管理员授权已取消；升级未开始，可以重新确认安装"
+	} else if exitError != nil && exitError.ExitCode() == 127 {
+		f.code, f.reason, f.message = "UPGRADE_AUTH_UNAVAILABLE", "authorization_unavailable", "升级授权工具不可用；请检查完整 Deb 安装和 sudo 配置"
+	}
+	return f
 }
 
 func upgradeImportDir(root, stateDir string) (string, error) {
-	if isDebUpgradeState(root, stateDir) {
-		return "/var/lib/a100-private-ai-assistant/incoming", nil
-	}
-	if stateDir != filepath.Join(root, "upgrade-state") {
+	if stateDir != filepath.Join(root, ".upgrade", "state") {
 		return "", errors.New("升级导入目录不是受支持的安装状态目录")
 	}
-	return filepath.Join(stateDir, "packages"), nil
+	return filepath.Join(root, ".upgrade", "incoming"), nil
 }
 
-func upgradePublicStatusPath(root, stateDir string) string {
-	if isDebUpgradeState(root, stateDir) {
-		return filepath.Join(stateDir, "public-status.json")
-	}
-	return filepath.Join(stateDir, "current.json")
+func upgradePublicStatusPath(_ string, stateDir string) string {
+	return filepath.Join(stateDir, "public-status.json")
 }
 
 func upgradePaths() (string, string, error) {
@@ -263,34 +342,18 @@ func resolveUpgradePaths(executable, configuredState string) (string, string, er
 	root := filepath.Dir(filepath.Dir(executable))
 	state := strings.TrimSpace(configuredState)
 	if state == "" {
-		if root == "/opt/a100-private-ai-assistant" {
-			// Debian installations keep upgrade state outside /opt. Retain this
-			// fallback for old desktop entries and manual starts that do not pass
-			// the environment variable supplied by the current launcher.
-			state = "/var/lib/a100-private-ai-assistant/upgrades"
-		} else {
-			state = filepath.Join(root, "upgrade-state")
-		}
+		state = filepath.Join(root, ".upgrade", "state")
 	}
 	state = filepath.Clean(state)
-	if state != filepath.Join(root, "upgrade-state") {
-		// The Debian installation keeps upgrade transactions outside /opt,
-		// because that is the directory an update replaces in place.
-		if root != "/opt/a100-private-ai-assistant" || state != "/var/lib/a100-private-ai-assistant/upgrades" {
-			return "", "", errors.New("升级状态目录不是受支持的安装状态目录")
-		}
-	} else {
-		relative, err := filepath.Rel(root, state)
-		if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(os.PathSeparator)) {
-			return "", "", errors.New("升级状态目录必须位于当前 A100 安装目录中")
-		}
+	if state != filepath.Join(root, ".upgrade", "state") {
+		return "", "", errors.New("升级状态目录不是受支持的安装状态目录")
 	}
 	return root, state, nil
 }
 
 func upgradeHelper(root string) (string, error) {
 	candidates := []string{strings.TrimSpace(os.Getenv("STA100_UPGRADE_HELPER"))}
-	if root == "/opt/a100-private-ai-assistant" {
+	if root == systemUpgradeRoot {
 		candidates = append(candidates, "/usr/libexec/a100-private-ai-assistant/a100-upgrade-helper")
 	}
 	candidates = append(candidates, filepath.Join(root, "bin", "a100-upgrade-helper"))
@@ -304,6 +367,17 @@ func upgradeHelper(root string) (string, error) {
 		}
 	}
 	return "", errors.New("未安装 a100-upgrade-helper；请安装支持离线升级的完整 A100 包")
+}
+
+func upgradeAuthorizer(root string) (string, error) {
+	if root != systemUpgradeRoot {
+		return "", errors.New("当前安装不需要系统升级授权程序")
+	}
+	info, err := os.Stat(systemUpgradeAuthorizer)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&0111 == 0 {
+		return "", errors.New("未安装受限 sudo 升级授权程序；请重新安装支持离线升级的完整 A100 包")
+	}
+	return systemUpgradeAuthorizer, nil
 }
 
 func saveImportedUpgrade(directory string, entry importedUpgrade) error {

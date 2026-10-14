@@ -33,6 +33,8 @@ check_no_portable_link_placeholders() {
 
 check_file "$RELEASE_DIR/bin/a100-web"
 check_file "$RELEASE_DIR/bin/a100-log"
+check_file "$RELEASE_DIR/bin/a100-upgrade-helper"
+check_file "$RELEASE_DIR/bin/a100-upgrade-authorize"
 check_file "$RELEASE_DIR/bin/himalaya"
 host_arch="$(uname -m)"
 case "$TARGET:$host_arch" in

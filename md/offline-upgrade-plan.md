@@ -65,10 +65,24 @@ Web 只有由稳定启动器、受管 Web 监督器或官方桌面启动器创�
 
 为避免 `dpkg` 数据库与原目录实际内容不一致，Deb 完整安装包必须调整文件所有权模型：`dpkg` 只管理 `/usr/libexec/a100-private-ai-assistant/` 下的 `a100-upgrade-helper`、systemd/桌面入口、PolicyKit 规则及只读引导资源；首次安装由受控安装流程把已签名运行时写入 `/opt/a100-private-ai-assistant`，该运行时文件不再属于 Deb 的持续文件清单。Deb 内的首次运行时必须是独立的签名种子归档和签名清单，而非由 `postinst` 直接复制普通目录；稳定 Helper 以与离线包相同的签名、摘要、白名单和事务规则验证后，才可将其解包到原目录。后续普通 Deb 安装不得静默覆盖该目录中的运行时；需要更新稳定 Helper 或引导资源时，仍通过 Deb 完整安装包完成。
 
-Helper 使用两类互不混淆的目录：
+Helper 与 Web 在 Deb 、便携版中都使用完全相同的应用内布局，不再使用应用根目录外的升级状态目录：
 
-- **持久事务目录**：Deb 为 `/var/lib/a100-private-ai-assistant/upgrades/`，便携版为 `<release-root>/upgrade-state/`，保存包、签名校验结果、阶段、审计记录和恢复指令。
-- **同文件系统暂存与回滚目录**：位于原程序根目录下的 `.upgrade/<transaction-id>/`，其中 `stage/` 保存已校验的新组件，`backup/` 保存被替换的旧组件。该目录不是运行目录，事务提交并超过保留期后才可清理。
+```text
+<release-root>/.upgrade/
+  incoming/                 # Web 上传的已校验 ZIP，服务用户 0700
+  state/                    # Helper 控制面，root 0711（便携版为安装用户所有）
+    installation.json       # 0600，安装身份
+    current.json            # 0600，私有事务状态
+    installed-release.json  # 0600，已提交的发布序号
+    upgrade.lock            # 0600，全局事务锁
+    upgrade-helper.log      # 0600，脱敏 Helper 日志
+    public-status.json      # 0644，仅供 Web 读取的实时进度
+  <transaction-id>/
+    stage/bin/a100-web      # 符合只读验收布局的已验证新二进制
+    backup/a100-web         # 原二进制的回滚备份
+```
+
+`.upgrade/` 与运行时目录处于同一个应用根目录，因此 `stage` 、`backup` 和 `bin/a100-web` 可以使用同文件系统的原子重命名完成替换。`.upgrade/` 不是运行目录，事务提交且超过保留期后才可清理。
 
 覆盖规则如下。清单中出现白名单外的任意路径必须拒绝，不能以“顺带修复”为由覆盖：
 
@@ -84,7 +98,7 @@ Helper 使用两类互不混淆的目录：
 
 用户状态始终位于允许覆盖范围外的受控数据目录，缓存使用独立的、带运行时指纹的目录，规则见第 5.1 节。`preserve` 仅覆盖 `bin/a100-web`，不写入 OpenClaw 程序、插件或配置，因此 Gateway 可以继续运行；其对本地 A100 工具的调用边界、失败语义和重试规则必须遵循第 3.1 与第 7.1.1 节，不能据此承诺所有外部对话在 Web 短暂停机内均可完成。
 
-完整安装时必须创建安装身份记录：Deb 为 `/var/lib/a100-private-ai-assistant/installation.json`，便携版为 `<release-root>/upgrade-state/installation.json`。记录至少包含 `installationId`、`customerProfile`、`architecture`、初始完整安装包摘要、受信任签名密钥 ID、原程序根目录和创建时间。Deb 记录由 root 持有且不可由服务用户写入；便携版目录仅安装目录所有者可写。Helper 只信任该记录，不得把可变的 `assets/branding.json` 作为客户类型或安装身份依据。
+完整安装时必须创建安装身份记录 `<release-root>/.upgrade/state/installation.json`。记录至少包含 `installationId`、`customerProfile`、`architecture`、初始完整安装包摘要、受信任签名密钥 ID、原程序根目录和创建时间。Deb 记录由 root 持有且不可由服务用户写入；便携版由安装目录所有者持有。Helper 只信任该记录，不得把可变的 `assets/branding.json` 作为客户类型或安装身份依据。
 
 ### 2.3 原目录覆盖的前置兼容条件
 
@@ -261,7 +275,7 @@ a100-offline-upgrade.zip
 | `logs/` | 应用和 Gateway 日志 |
 | `.run/` 中非升级事务文件 | 当前进程与运行控制信息 |
 | `assets/branding.json` 和客户 Logo | 安富华、华富等客户定制信息 |
-| `/var/lib/a100-private-ai-assistant/` | 安装用户和服务归属信息 |
+| `.upgrade/state/` | Helper 私有安装身份、事务、序号和日志；不是离线包可覆盖范围 |
 
 `replace-runtime` 包中的 OpenClaw 归档不得包含工作空间、`data/`、日志或任何用户状态。受管通道插件由发布目录 `preinstalled-channel-plugins/` 的签名载荷更新，启动时再按指纹物化到状态目录；用户自行安装的插件及其配置必须原样保留。回滚时恢复旧受管插件和完整状态快照，不能用包内模板或默认配置覆盖。
 
@@ -273,13 +287,13 @@ a100-offline-upgrade.zip
 
 ### 5.2 事务根目录与反降级状态
 
-升级事务不能存入将被数据库快照或应用回滚恢复的 `data/`。Deb 安装使用 `/var/lib/a100-private-ai-assistant/upgrades/`；便携发布使用 `<release-root>/upgrade-state/`，两者均包含：受控暂存包、已展开的只读校验区、`transactions/<id>.json`、锁、不可回滚的 `accepted-sequences.json` 和脱敏历史记录。
+升级事务不能存入将被数据库快照或应用回滚恢复的 `data/`。所有安装使用 `<release-root>/.upgrade/`：`incoming/` 保存 Web 上传的已校验 ZIP，`state/` 保存安装身份、锁、私有事务、已提交序号、脱敏日志和公开进度，`<transaction-id>/` 保存已展开的只读校验区与回滚备份。
 
-事务状态文件采用临时文件写入、`fsync`、同目录原子重命名和目录 `fsync`。锁记录 Helper PID、进程启动时间和事务 ID；进程已不存在或启动时间不匹配时才能回收锁。`accepted-sequences.json` 只在事务成功提交后推进，回滚数据库或程序不得回退该序号，防止旧包在回滚后再次安装。
+事务状态文件采用临时文件写入、`fsync`、同目录原子重命名和目录 `fsync`。锁记录 Helper PID、进程启动时间和事务 ID；进程已不存在或启动时间不匹配时才能回收锁。`installed-release.json` 只在事务成功提交后推进已安装发布序号；回滚数据库或程序不得回退该序号，防止旧包在回滚后再次安装。
 
 事务目录、暂存包、展开区和事务请求必须由 Helper 创建并以受控所有者、权限保存；打开文件时拒绝符号链接、硬链接、组写和所有者不匹配的对象。Web 向 Helper 只能传递随机生成的事务 ID，不能传递源路径、目标路径、命令行或环境变量。Helper 通过受限 Unix socket 或 root/服务用户专属的请求目录接收该 ID，并再次验证事务记录的所有者、路径、包摘要、签名结果和安装身份后才执行。
 
-Deb 场景中，Helper 的私有事务记录、备份路径、包路径、签名结果和恢复指令必须由 root 持有，Web 服务用户没有读取或写入权限；便携版也必须将该记录与 Web 可写目录隔离。为恢复页面进度，Helper 每次阶段变更后以临时文件、`fsync` 和原子重命名生成不含敏感字段的只读 `public-status.json`。该公共状态只包含第 7.3 节规定的展示字段，供新旧 Web 读取；Web、浏览器和 Gateway 均不得写入、替换或通过该文件影响私有事务阶段。任何公共状态缺失、摘要不一致或所有者不正确时，页面只显示“升级状态暂不可读”，Helper 仍以私有记录继续恢复或回滚，不能信任页面传回的状态。
+Deb 场景中，Helper 的私有事务记录、备份路径、包路径、签名结果和恢复指令必须由 root 持有，Web 服务用户只对 `.upgrade/incoming/` 有写入权限；便携版也必须将 `state/` 与 Web 可写的 `incoming/` 隔离。为恢复页面进度，Helper 每次阶段变更后以临时文件、`fsync` 和原子重命名生成不含敏感字段的只读 `public-status.json`。该公共状态只包含第 7.3 节规定的展示字段，供新旧 Web 读取；Web、浏览器和 Gateway 均不得写入、替换或通过该文件影响私有事务阶段。任何公共状态缺失、摘要不一致或所有者不正确时，页面只显示“升级状态暂不可读”，Helper 仍以私有记录继续恢复或回滚，不能信任页面传回的状态。
 
 ## 6. 导入与校验
 
@@ -683,3 +697,21 @@ sequenceDiagram
 8. 只有目标 OpenClaw 版本、缓存重建、插件所有权迁移和通道状态迁移完成完整兼容验证后，才允许生成对应的 `replace-runtime` 正式包。
 
 第一阶段先交付 `preserve` 能降低风险，但最终包格式从一开始就保留并强制校验 `openclawPolicy`，避免后续新增 OpenClaw 覆盖能力时破坏已发布升级流程。第 1 至第 6 项完成并通过第 12 节中 `preserve` 相关验收项后，才允许生成首个 `preserve` 内部验证包；`replace-runtime` 必须继续等待第 7、8 项及其专属阻断条件全部通过。
+
+## 14. 授权启动诊断与当前 preserve 链路验收
+
+Web 的升级请求没有交互式终端，也不依赖 PolicyKit 图形认证代理。Deb 安装时仅为已识别的 A100 服务用户生成 `/etc/sudoers.d/a100-private-ai-assistant-offline-upgrade`：该用户只能免密执行 root 所有的 `/usr/libexec/a100-private-ai-assistant/a100-upgrade-authorize`，不能直接执行 Helper 或其他 root 命令。Web 使用 `sudo -n` 调用授权程序；授权程序只接受固定的 `install --background` 与 `recover` 参数组合，并强制校验事务 ID、导入包路径、应用根目录、状态目录和启动器后才执行独立 Helper。`sudoers` 缺失或当前服务用户不匹配时明确返回 `UPGRADE_SUDO_NOT_AUTHORIZED`，提示重新安装完整 Deb；不得回退到交互式 `pkexec`，也不得把通用 root 权限授予 Web 或普通用户。
+
+Helper 的短期授权入口通过固定 JSON 协议返回启动失败码、阶段和系统错误号；Web 仅接受白名单中的诊断字段，不向日志或页面复制任意命令输出。失败阶段区分进程归属、安装身份、导入包读取、状态目录、全局锁、现有事务、受理状态写入和后台进程启动。A100 Web 日志记录事务 ID、固定错误码、阶段、退出码和系统错误号；Helper 有权限写入时同时记录 `.upgrade/state/upgrade-helper.log`。未进入 Helper 的认证失败只能出现在 Web/系统认证日志中，不能要求不存在的 Helper 事务日志承担诊断。
+
+暂存新 Web 使用 `.upgrade/<transaction-id>/stage/bin/a100-web`，与 `--upgrade-validate` 的 `bin/a100-web` 布局契约一致。验收失败必须非零退出，并受执行超时限制；进入覆盖前完成该只读验收。`public-status.json` 写入后显式设置 `0644`，不依赖 root/PolicyKit 的 `umask`；私有状态与日志仍为 `0600`。
+
+停止 Web 后的空间、备份和替换错误必须恢复旧 Web，不能只记录 `failed` 后离开。重启沿用被验证 Web 的监听地址、运行用户和应用根目录，禁止使用请求 Host 头决定恢复端口。健康检查使用 Helper 自身的 HTTP 客户端，验证 A100 的健康响应，不依赖额外安装 curl，也不把无关进程返回的 HTTP 200 当作成功。
+
+Web 停机可能发生在安装受理响应到达浏览器之前；网络断开时页面继续查询持久状态，不能据此直接报告“升级未启动”。状态展示必须核对本次事务 ID，不能将上次升级成功当作本次结果。终态展示成功、失败或回滚结果，恢复关闭按钮；成功后刷新页面读取新版本。进度显示当前百分比，阶段和诊断提供中英文提示。
+
+回滚前停止属于本安装的 Web 进程，再原子恢复旧二进制和旧发布序号；恢复启动和健康检查失败时必须报告失败，不能无条件声明已回滚成功。`recover` 与安装使用同一个全局锁，禁止恢复命令与有效升级任务并发；在旧程序尚未移入备份前中断时恢复旧服务，而非盲目寻找尚未产生的备份。旧服务恢复或回滚失败的事务允许再次执行 `recover`，保留备份直至恢复成功，不能因事务已标记 `failed` 而跳过恢复。
+
+当前自动化使用真实 Web/Helper 二进制和隔离的 Linux 进程覆盖：正常替换、后台受理/执行、严格 umask、验收失败、启动失败回滚、新进程已启动但启动器失败的回滚、停机后备份错误恢复、回滚失败后再次恢复、无关健康监听器拒绝及恢复锁冲突。测试校验原监听地址可用、程序及备份摘要、发布序号和用户配置保留。实际 ARM 桌面的 PolicyKit 认证及 root 到服务用户的权限切换仍须在目标主机验证。
+
+此修复同时涉及 Web、独立 Helper 与启动器。只导入原有 Web-only ZIP 不会更新系统 Helper；目标机器需更新包含对应 Helper/启动器的完整安装包或经维护确认的这几个程序文件。旧测试产物不自动获得这些修复。
