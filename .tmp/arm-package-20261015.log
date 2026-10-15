@@ -1,0 +1,12 @@
+release configuration validated: /home/soft/gitdir/private-ai-assistant/config/release-package.json
+output directory: /home/soft/gitdir/private-ai-assistant/release
+Deb target: /home/soft/gitdir/private-ai-assistant/release/a100-private-ai-assistant_1.0.0_arm64.deb
+offline upgrade target: /home/soft/gitdir/private-ai-assistant/release/a100-private-ai-assistant-1.0.1-anfu-linux-arm64-upgrade-1.zip
+factory-reset target: /home/soft/gitdir/private-ai-assistant/release/a100-private-ai-assistant-1.0.1-anfu-linux-arm64-factory-reset-1.zip
+building latest repository code...
+233M	/home/soft/gitdir/private-ai-assistant/.tmp/package-from-config.a5nJyJ/source/.deps/openclaw/linux-arm64
+staging OpenClaw production files...
+/home/soft/gitdir/private-ai-assistant/.tmp/package-from-config.a5nJyJ/output/a100-private-ai-assistant_1.0.0_arm64.deb
+/home/soft/gitdir/private-ai-assistant/.tmp/package-from-config.a5nJyJ/output/a100-private-ai-assistant-1.0.1-anfu-linux-arm64-upgrade-1.zip
+go: errors parsing go.mod:
+/home/soft/gitdir/private-ai-assistant/.tmp/package-from-config.a5nJyJ/source/sta100-web/go.mod:3: invalid go version '1.25.0': must match format 1.23

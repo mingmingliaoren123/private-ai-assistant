@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime/multipart"
 	"net"
@@ -266,6 +267,33 @@ func TestMailAgentRejectsUnknownBackend(t *testing.T) {
 	account := MailAccount{Address: "a@example.com", Username: "a@example.com", Protocol: "imap", IMAPHost: "imap.example.com", IMAPPort: 993, IMAPSecurity: "tls", SMTPHost: "smtp.example.com", SMTPPort: 465, SMTPSecurity: "tls", Backend: "shell"}
 	if err := validateMailAccount(account); err == nil {
 		t.Fatal("unknown backend accepted")
+	}
+}
+
+func TestMailAccountValidationIdentifiesInvalidField(t *testing.T) {
+	account := MailAccount{Address: "person@example.com", Username: "person@example.com", Protocol: "imap", IMAPHost: "imap.example.com", IMAPPort: 70000, IMAPSecurity: "tls", SMTPHost: "smtp.example.com", SMTPPort: 465, SMTPSecurity: "tls"}
+	err := validateMailAccount(account)
+	var validation *mailAccountValidationError
+	if !errors.As(err, &validation) || validation.Field != "imapPort" {
+		t.Fatalf("validation = %#v, err = %v", validation, err)
+	}
+	account.IMAPPort = 993
+	account.Address = "not-an-email"
+	err = validateMailAccount(account)
+	if !errors.As(err, &validation) || validation.Field != "address" {
+		t.Fatalf("validation = %#v, err = %v", validation, err)
+	}
+}
+
+func TestMailAccountInvalidRequestReturnsFieldDetail(t *testing.T) {
+	api := testMailAgentAPI(t)
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/mail-agent/accounts/invalid", strings.NewReader(`{"address":"person@example.com","username":"person@example.com","imapHost":"imap.example.com","imapPort":70000,"imapSecurity":"tls","smtpHost":"smtp.example.com","smtpPort":465,"smtpSecurity":"tls"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-STA100-Request", "1")
+	rec := httptest.NewRecorder()
+	api.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"field":"imapPort"`) {
+		t.Fatalf("invalid account response = %d %s", rec.Code, rec.Body.String())
 	}
 }
 

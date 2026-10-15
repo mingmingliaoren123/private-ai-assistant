@@ -679,6 +679,8 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .mailbox-shared-secret .checkbox { margin-top: 2px; flex: 0 0 auto; }
 .mail-account-test-error { margin-bottom: 12px; padding: 10px 12px; border: 1px solid rgba(216,108,117,.45); border-radius: 6px; color: var(--red); background: var(--red-soft); font-size: 13.2px; line-height: 1.55; }
 .mail-account-test-error[hidden] { display: none; }
+.mail-account-form .input-invalid { border-color: var(--red); box-shadow: 0 0 0 3px rgba(216,108,117,.14); }
+.mail-account-form .input-invalid:focus { border-color: var(--red); box-shadow: 0 0 0 3px rgba(216,108,117,.20); }
 .setting-copy { min-width: 0; flex: 1; }
 .setting-copy strong { display: block; margin-bottom: 3px; font-size: 14.3px; }
 .setting-copy span { display: block; color: var(--muted); font-size: 13.2px; line-height: 1.5; }

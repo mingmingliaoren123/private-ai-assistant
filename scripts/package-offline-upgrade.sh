@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # Build a signed, preserve-only offline upgrade package. The package contains
-# exactly one executable; user data, OpenClaw and all launcher assets stay on
-# the target machine.
+# the Web executable plus explicitly selected managed Agent plugins. User data,
+# OpenClaw and all launcher assets stay on the target machine.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT/scripts/version.sh"
@@ -17,6 +17,8 @@ SIGNING_KEY="${A100_UPGRADE_SIGNING_KEY:-}"
 KEY_ID="${A100_UPGRADE_SIGNING_KEY_ID:-}"
 BINARY=""
 OUTPUT_DIR="${A100_UPGRADE_OUT_DIR:-$ROOT/release}"
+PLUGIN_SOURCE_ROOT=""
+MANAGED_AGENT_PLUGINS=()
 
 usage() {
   cat <<'EOF'
@@ -27,6 +29,10 @@ Options:
   --profile <id>       Customer profile (default: anfu)
   --binary <path>      Built a100-web binary; defaults to the matching release
   --output-dir <path>  Package output directory
+  --managed-agent-plugin <id>
+                       Include one registered Agent plugin (repeatable)
+  --plugin-source-root <path>
+                       Root containing preinstalled managed Agent plugins
   --openclaw-action <preserve>
 EOF
 }
@@ -40,6 +46,8 @@ while [[ $# -gt 0 ]]; do
     --key-id) KEY_ID="$2"; shift 2 ;;
     --binary) BINARY="$2"; shift 2 ;;
     --output-dir) OUTPUT_DIR="$2"; shift 2 ;;
+    --managed-agent-plugin) MANAGED_AGENT_PLUGINS+=("$2"); shift 2 ;;
+    --plugin-source-root) PLUGIN_SOURCE_ROOT="$2"; shift 2 ;;
     --openclaw-action) ACTION="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -52,6 +60,14 @@ done
 [[ "$PROFILE" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || { echo "invalid customer profile" >&2; exit 2; }
 [[ -r "$SIGNING_KEY" ]] || { echo "a readable Ed25519 --signing-key is required" >&2; exit 2; }
 [[ "$KEY_ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "a non-empty --key-id is required" >&2; exit 2; }
+if [[ ${#MANAGED_AGENT_PLUGINS[@]} -gt 0 && -z "$PLUGIN_SOURCE_ROOT" ]]; then
+  echo "--plugin-source-root is required when packaging managed Agent plugins" >&2
+  exit 2
+fi
+if [[ -n "$PLUGIN_SOURCE_ROOT" && ! -d "$PLUGIN_SOURCE_ROOT" ]]; then
+  echo "plugin source root does not exist: $PLUGIN_SOURCE_ROOT" >&2
+  exit 2
+fi
 command -v node >/dev/null || { echo "node is required to build manifest.json" >&2; exit 1; }
 command -v zip >/dev/null || { echo "zip is required" >&2; exit 1; }
 command -v openssl >/dev/null || { echo "openssl is required" >&2; exit 1; }
@@ -84,19 +100,74 @@ install -m 0755 "$BINARY" "$work/payload/app/a100-web"
 payload_size="$(stat -c '%s' "$work/payload/app/a100-web")"
 payload_sha="$(sha256sum "$work/payload/app/a100-web" | awk '{print $1}')"
 printf '%s  %s\n' "$payload_sha" "payload/app/a100-web" > "$work/checksums.sha256"
+
+plugin_plan="$work/managed-agent-plugins.json"
+node - "$ROOT/config/managed-agent-plugins.json" "$plugin_plan" "$PLUGIN_SOURCE_ROOT" "${MANAGED_AGENT_PLUGINS[@]}" <<'NODE'
+const fs = require('fs');
+const path = require('path');
+const [registryPath, outputPath, sourceRoot, ...requested] = process.argv.slice(2);
+const registry = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
+if (registry.formatVersion !== 1 || !Array.isArray(registry.plugins)) throw new Error('invalid managed Agent plugin registry');
+const ids = [...new Set(requested)];
+const entries = new Map(registry.plugins.map(entry => [entry?.id, entry]));
+const within = (base, candidate) => candidate === base || candidate.startsWith(base + path.sep);
+const result = ids.map(id => {
+  if (!/^[a-z][a-z0-9-]{0,63}$/.test(id)) throw new Error(`invalid managed Agent plugin ID: ${id}`);
+  const entry = entries.get(id);
+  if (!entry || entry.sourceDir !== `preinstalled-channel-plugins/${id}` || entry.runtimeDir !== `data/openclaw-state/extensions/${id}`) throw new Error(`managed Agent plugin is not registered: ${id}`);
+  const source = path.resolve(sourceRoot, id);
+  if (!within(path.resolve(sourceRoot), source) || !fs.existsSync(source) || !fs.statSync(source).isDirectory()) throw new Error(`missing managed Agent plugin source: ${id}`);
+  const metadata = JSON.parse(fs.readFileSync(path.join(source, 'package.json'), 'utf8'));
+  const plugin = JSON.parse(fs.readFileSync(path.join(source, 'openclaw.plugin.json'), 'utf8'));
+  if (plugin.id !== id || typeof metadata.version !== 'string' || !metadata.version) throw new Error(`invalid managed Agent plugin metadata: ${id}`);
+  if (entry.requiresLocalToolProtocol && (!Number.isInteger(metadata?.a100?.mailToolProtocol) || metadata.a100.mailToolProtocol < 1)) throw new Error(`managed Agent plugin has no local tool protocol: ${id}`);
+  return {id, version: metadata.version, payloadPrefix: `payload/managed-agent-plugins/${id}`};
+});
+fs.writeFileSync(outputPath, JSON.stringify(result));
+NODE
+
+while IFS= read -r plugin_id; do
+  [[ -n "$plugin_id" ]] || continue
+  plugin_source="$PLUGIN_SOURCE_ROOT/$plugin_id"
+  plugin_target="$work/payload/managed-agent-plugins/$plugin_id"
+  [[ ! -L "$plugin_source" ]] || { echo "managed Agent plugin source must not be a symlink: $plugin_id" >&2; exit 1; }
+  if find "$plugin_source" -type l -print -quit | grep -q .; then
+    echo "managed Agent plugin must not contain symlinks: $plugin_id" >&2
+    exit 1
+  fi
+  mkdir -p "$plugin_target"
+  while IFS= read -r -d '' plugin_file; do
+    relative="${plugin_file#"$plugin_source"/}"
+    install -D -m 0644 "$plugin_file" "$plugin_target/$relative"
+    digest="$(sha256sum "$plugin_target/$relative" | awk '{print $1}')"
+    printf '%s  %s\n' "$digest" "payload/managed-agent-plugins/$plugin_id/$relative" >> "$work/checksums.sha256"
+  done < <(find "$plugin_source" -type f -print0 | sort -z)
+done < <(node - "$plugin_plan" <<'NODE'
+const fs=require('fs');
+for (const plugin of JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))) console.log(plugin.id);
+NODE
+)
 checksums_sha="$(sha256sum "$work/checksums.sha256" | awk '{print $1}')"
 
-node - "$work/manifest.json" "$VERSION" "$RELEASE_SEQUENCE" "$ARCH" "$PROFILE" "$KEY_ID" "$checksums_sha" "$payload_sha" "$payload_size" "$MAIL_TOOL_PROTOCOL" <<'NODE'
+node - "$work/manifest.json" "$VERSION" "$RELEASE_SEQUENCE" "$ARCH" "$PROFILE" "$KEY_ID" "$checksums_sha" "$payload_sha" "$payload_size" "$MAIL_TOOL_PROTOCOL" "$plugin_plan" "$work/checksums.sha256" <<'NODE'
 const fs = require('fs');
-const [target, appVersion, releaseSequence, architecture, customerProfile, signingKeyId, checksumsSha256, payloadSha256, payloadSize, localToolProtocol] = process.argv.slice(2);
+const path=require('path');
+const [target, appVersion, releaseSequence, architecture, customerProfile, signingKeyId, checksumsSha256, payloadSha256, payloadSize, localToolProtocol, pluginPlanPath, checksumsPath] = process.argv.slice(2);
+const managedAgentPlugins=JSON.parse(fs.readFileSync(pluginPlanPath,'utf8'));
+const minimumUpgradeEngine=managedAgentPlugins.length > 0 ? 3 : 2;
+const payloads=fs.readFileSync(checksumsPath,'utf8').trim().split('\n').filter(Boolean).map(line=>{
+  const [sha256, payloadPath]=line.trim().split(/\s+/);
+  return {path:payloadPath,sha256,size:fs.statSync(path.join(path.dirname(checksumsPath),payloadPath)).size};
+});
 const manifest = {
   packageType: 'a100-offline-upgrade', formatVersion: 1, appVersion,
   releaseSequence: Number(releaseSequence), architecture, customerProfile,
-  minimumUpgradeEngine: 2, localToolProtocol: Number(localToolProtocol), signingKeyId, checksumsSha256,
+  minimumUpgradeEngine, localToolProtocol: Number(localToolProtocol), signingKeyId, checksumsSha256,
   openclawPolicy: { action: 'preserve', preserveState: true },
   stateMigrations: { planId: 'none' },
   database: { fromSchemas: [1], targetSchema: 1 },
-  payloads: [{ path: 'payload/app/a100-web', sha256: payloadSha256, size: Number(payloadSize) }]
+  managedAgentPlugins,
+  payloads
 };
 fs.writeFileSync(target, JSON.stringify(manifest) + '\n');
 NODE
@@ -109,5 +180,9 @@ rm -f "$work/manifest.sig.raw"
 
 output="$OUTPUT_DIR/a100-private-ai-assistant-${VERSION}-${PROFILE}-linux-${ARCH}-upgrade-${RELEASE_SEQUENCE}.zip"
 rm -f "$output"
-(cd "$work" && zip -q -X "$output" manifest.json manifest.sig checksums.sha256 payload/app/a100-web)
+(
+  cd "$work"
+  mapfile -d '' payload_files < <(find payload -type f -print0 | sort -z)
+  zip -q -X "$output" manifest.json manifest.sig checksums.sha256 "${payload_files[@]}"
+)
 echo "$output"

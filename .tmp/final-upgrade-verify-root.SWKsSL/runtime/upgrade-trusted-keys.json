@@ -1,0 +1,28 @@
+{
+  "keys": [
+    {
+      "id": "a100-test-upgrade-import-20261013",
+      "publicKey": "xGWbGeSb6ZBwljmxy+9tPqgFSC4PJ7pW0EP0Bjn/DoM="
+    },
+    {
+      "id": "a100-test-upgrade-flow-20261013",
+      "publicKey": "6+w2MkbRANuzUZyi2vHSUwCI08U/pTmoRFFdZwwBps4="
+    },
+    {
+      "id": "a100-offline-upgrade-20261013",
+      "publicKey": "JXWXFYj7Wrb7zDtr9eP1b5TBUf/6qXkX74bmo7J6mDM="
+    },
+    {
+      "id": "a100-offline-upgrade-20261014",
+      "publicKey": "E0e9kwnlyQqKUrVUP6nywA6WB7WcPTkPyzjivZB/d3M="
+    },
+    {
+      "id": "a100-offline-upgrade-20261014-v3",
+      "publicKey": "MAhZs5YONciwRsNQjEZv4XlU68mzkHlNNv5sQil7CKg="
+    },
+    {
+      "id": "a100-offline-upgrade-20261015-v4",
+      "publicKey": "zF2LoceIzy6maCxHoBOluarMPqzXpCXpuXslIZBg8nE="
+    }
+  ]
+}

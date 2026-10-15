@@ -44,6 +44,11 @@ while [[ $# -gt 0 ]]; do
 done
 
 command -v node >/dev/null || { echo "node is required" >&2; exit 1; }
+GO_TOOLCHAIN_BIN="${A100_GO_TOOLCHAIN_BIN:-$ROOT/.tools/go-1.25.1/bin}"
+if [[ -x "$GO_TOOLCHAIN_BIN/go" ]]; then
+  export PATH="$GO_TOOLCHAIN_BIN:$PATH"
+fi
+go version >/dev/null 2>&1 || { echo "a Go toolchain is required" >&2; exit 1; }
 mkdir -p "$ROOT/.tmp"
 
 [[ -f "$CONFIG" ]] || { echo "release configuration does not exist: $CONFIG" >&2; exit 2; }
@@ -106,7 +111,8 @@ try { trusted = JSON.parse(fs.readFileSync(trustedKeysPath, 'utf8')); } catch (e
 
 if (!isObject(config.deb) || typeof config.deb.enabled !== 'boolean') fail('deb.enabled must be a boolean');
 if (!isObject(config.offlineUpgrade) || typeof config.offlineUpgrade.enabled !== 'boolean') fail('offlineUpgrade.enabled must be a boolean');
-if (!config.deb.enabled && !config.offlineUpgrade.enabled) fail('at least one artifact must be enabled');
+if (config.factoryReset !== undefined && (!isObject(config.factoryReset) || typeof config.factoryReset.enabled !== 'boolean')) fail('factoryReset.enabled must be a boolean');
+if (!config.deb.enabled && !config.offlineUpgrade.enabled && !config.factoryReset?.enabled) fail('at least one artifact must be enabled');
 
 let deb = null;
 if (config.deb.enabled) {
@@ -129,6 +135,7 @@ if (config.offlineUpgrade.enabled) {
   if (!semver(upgrade.version)) fail('offlineUpgrade.version must be a semantic version');
   if (!Number.isSafeInteger(upgrade.releaseSequence) || upgrade.releaseSequence < 1) fail('offlineUpgrade.releaseSequence must be a positive integer');
   if (upgrade.policy !== 'preserve') fail('offlineUpgrade.policy must be preserve');
+  if (upgrade.managedAgentPlugins !== undefined && (!Array.isArray(upgrade.managedAgentPlugins) || upgrade.managedAgentPlugins.some(value => typeof value !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(value)))) fail('offlineUpgrade.managedAgentPlugins must be an array of plugin IDs');
   if (!keyId(upgrade.signingKeyId)) fail('offlineUpgrade.signingKeyId is invalid');
   if (typeof upgrade.signingKeyPath !== 'string' || !path.isAbsolute(upgrade.signingKeyPath)) fail('offlineUpgrade.signingKeyPath must be an absolute path');
   if (!deb) fail('offlineUpgrade requires an enabled deb artifact so architecture and customer profile are explicit');
@@ -151,7 +158,39 @@ if (config.offlineUpgrade.enabled) {
     releaseSequence: upgrade.releaseSequence,
     signingKeyId: upgrade.signingKeyId,
     signingKeyPath: path.resolve(upgrade.signingKeyPath),
+    managedAgentPlugins: [...new Set(upgrade.managedAgentPlugins || [])],
     filename: `a100-private-ai-assistant-${upgrade.version}-${deb.customerProfile}-linux-${deb.architecture}-upgrade-${upgrade.releaseSequence}.zip`
+  };
+}
+
+let factoryReset = null;
+if (config.factoryReset?.enabled) {
+  const reset = config.factoryReset;
+  if (!semver(reset.version)) fail('factoryReset.version must be a semantic version');
+  if (!Number.isSafeInteger(reset.releaseSequence) || reset.releaseSequence < 1) fail('factoryReset.releaseSequence must be a positive integer');
+  if (!keyId(reset.signingKeyId)) fail('factoryReset.signingKeyId is invalid');
+  if (typeof reset.signingKeyPath !== 'string' || !path.isAbsolute(reset.signingKeyPath)) fail('factoryReset.signingKeyPath must be an absolute path');
+  if (!deb) fail('factoryReset requires an enabled deb artifact so architecture and customer profile are explicit');
+  if (compareVersion(reset.version, deb.version) <= 0) fail('factoryReset.version must be later than deb.version');
+  if (!fs.existsSync(reset.signingKeyPath) || !fs.statSync(reset.signingKeyPath).isFile()) fail(`factoryReset signing key is not readable: ${reset.signingKeyPath}`);
+  fs.accessSync(reset.signingKeyPath, fs.constants.R_OK);
+  const trustedKey = Array.isArray(trusted.keys) ? trusted.keys.find(entry => entry && entry.id === reset.signingKeyId) : null;
+  if (!trustedKey || typeof trustedKey.publicKey !== 'string') fail(`factoryReset.signingKeyId is not trusted: ${reset.signingKeyId}`);
+  let actualPublicKey;
+  try {
+    const privateKey = crypto.createPrivateKey(fs.readFileSync(reset.signingKeyPath));
+    if (privateKey.asymmetricKeyType !== 'ed25519') fail('factoryReset signing key must be Ed25519');
+    const spki = crypto.createPublicKey(privateKey).export({ format: 'der', type: 'spki' });
+    actualPublicKey = spki.subarray(-32).toString('base64');
+  } catch (error) { fail(`read factoryReset Ed25519 private key: ${error.message}`); }
+  if (actualPublicKey !== trustedKey.publicKey) fail(`factoryReset signing key does not match trusted key ID ${reset.signingKeyId}`);
+  factoryReset = {
+    enabled: true,
+    version: reset.version,
+    releaseSequence: reset.releaseSequence,
+    signingKeyId: reset.signingKeyId,
+    signingKeyPath: path.resolve(reset.signingKeyPath),
+    filename: `a100-private-ai-assistant-${reset.version}-${deb.customerProfile}-linux-${deb.architecture}-factory-reset-${reset.releaseSequence}.zip`
   };
 }
 
@@ -162,9 +201,10 @@ const outputPath = filename => {
 };
 const plan = {
   outputDir,
-  cleanPreviousOutputs: config.cleanPreviousOutputs,
-  deb: deb && { ...deb, output: outputPath(deb.filename) },
-  offlineUpgrade: offlineUpgrade && { ...offlineUpgrade, output: outputPath(offlineUpgrade.filename) }
+	cleanPreviousOutputs: config.cleanPreviousOutputs,
+	deb: deb && { ...deb, output: outputPath(deb.filename) },
+	offlineUpgrade: offlineUpgrade && { ...offlineUpgrade, output: outputPath(offlineUpgrade.filename) },
+	factoryReset: factoryReset && { ...factoryReset, output: outputPath(factoryReset.filename) }
 };
 fs.writeFileSync(planPath, JSON.stringify(plan) + '\n', { mode: 0o600 });
 NODE
@@ -182,13 +222,16 @@ NODE
 OUTPUT_DIR="$(plan_value outputDir)"
 BUILD_DEB=0
 BUILD_UPGRADE=0
+BUILD_FACTORY_RESET=0
 if plan_value deb.enabled >/dev/null 2>&1; then BUILD_DEB=1; fi
 if plan_value offlineUpgrade.enabled >/dev/null 2>&1; then BUILD_UPGRADE=1; fi
+if plan_value factoryReset.enabled >/dev/null 2>&1; then BUILD_FACTORY_RESET=1; fi
 
 echo "release configuration validated: $CONFIG"
 echo "output directory: $OUTPUT_DIR"
 [[ "$BUILD_DEB" == 1 ]] && echo "Deb target: $(plan_value deb.output)"
 [[ "$BUILD_UPGRADE" == 1 ]] && echo "offline upgrade target: $(plan_value offlineUpgrade.output)"
+[[ "$BUILD_FACTORY_RESET" == 1 ]] && echo "factory-reset target: $(plan_value factoryReset.output)"
 if [[ "$CHECK_ONLY" == 1 ]]; then
   echo "check completed; no artifact was built or removed"
   exit 0
@@ -210,6 +253,7 @@ validate_publish_target() {
 
 [[ "$BUILD_DEB" == 1 ]] && validate_publish_target "$(plan_value deb.output)"
 [[ "$BUILD_UPGRADE" == 1 ]] && validate_publish_target "$(plan_value offlineUpgrade.output)"
+[[ "$BUILD_FACTORY_RESET" == 1 ]] && validate_publish_target "$(plan_value factoryReset.output)"
 
 command -v rsync >/dev/null || { echo "rsync is required" >&2; exit 1; }
 command -v dpkg-deb >/dev/null || { echo "dpkg-deb is required" >&2; exit 1; }
@@ -220,6 +264,7 @@ trap 'cleanup_work; cleanup_plan' EXIT
 SOURCE="$WORK/source"
 BUILD_OUTPUT="$WORK/output"
 UPGRADE_RELEASE="$WORK/upgrade-release"
+FACTORY_RELEASE="$WORK/factory-release"
 mkdir -p "$SOURCE" "$BUILD_OUTPUT"
 
 # link-dest makes the temporary source cheap while source/version is explicitly
@@ -239,6 +284,11 @@ if [[ ! -d "$NODE_MODULES" ]]; then
   echo "missing prepared OpenClaw dependencies: $NODE_MODULES" >&2
   exit 1
 fi
+HIMALAYA_CACHE="$ROOT/.deps/himalaya/linux-$ARCH"
+if [[ ! -x "$HIMALAYA_CACHE/himalaya" ]]; then
+  echo "missing prepared Himalaya binary: $HIMALAYA_CACHE/himalaya" >&2
+  exit 1
+fi
 
 if [[ "$BUILD_DEB" == 1 ]]; then
   DEB_VERSION="$(plan_value deb.version)"
@@ -248,6 +298,7 @@ if [[ "$BUILD_DEB" == 1 ]]; then
     A100_DEB_OUT_DIR="$BUILD_OUTPUT" \
     A100_DEB_WORK_DIR="$WORK/deb-work" \
     OPENCLAW_NODE_MODULES_DIR="$NODE_MODULES" \
+    HIMALAYA_CACHE_DIR="$HIMALAYA_CACHE" \
     "$SOURCE/scripts/package-deb.sh"
   DEB_ARTIFACT="$BUILD_OUTPUT/$(plan_value deb.filename)"
   [[ -f "$DEB_ARTIFACT" ]] || { echo "Deb artifact missing after build: $DEB_ARTIFACT" >&2; exit 1; }
@@ -259,7 +310,16 @@ if [[ "$BUILD_UPGRADE" == 1 ]]; then
   A100_CUSTOMER_PROFILE="$PROFILE" STA100_DEPLOY_START=0 STA100_OPEN_BROWSER=0 A100_SKIP_RECOVERY_ARCHIVE=1 \
     GOOS=linux GOARCH="$ARCH" RELEASE_DIR="$UPGRADE_RELEASE" \
     OPENCLAW_NODE_MODULES_DIR="$NODE_MODULES" \
+    HIMALAYA_CACHE_DIR="$HIMALAYA_CACHE" \
     "$SOURCE/scripts/deploy-local-release.sh" >/dev/null
+  upgrade_plugin_args=()
+  while IFS= read -r plugin_id; do
+    [[ -n "$plugin_id" ]] && upgrade_plugin_args+=(--managed-agent-plugin "$plugin_id")
+  done < <(node - "$PLAN" <<'NODE'
+const fs=require('fs');
+for (const id of JSON.parse(fs.readFileSync(process.argv[2], 'utf8')).offlineUpgrade.managedAgentPlugins || []) console.log(id);
+NODE
+)
   "$SOURCE/scripts/package-offline-upgrade.sh" \
     --arch "$ARCH" \
     --profile "$PROFILE" \
@@ -267,6 +327,8 @@ if [[ "$BUILD_UPGRADE" == 1 ]]; then
     --signing-key "$(plan_value offlineUpgrade.signingKeyPath)" \
     --key-id "$(plan_value offlineUpgrade.signingKeyId)" \
     --binary "$UPGRADE_RELEASE/bin/a100-web" \
+    --plugin-source-root "$UPGRADE_RELEASE/preinstalled-channel-plugins" \
+    "${upgrade_plugin_args[@]}" \
     --output-dir "$BUILD_OUTPUT"
   UPGRADE_ARTIFACT="$BUILD_OUTPUT/$(plan_value offlineUpgrade.filename)"
   [[ -f "$UPGRADE_ARTIFACT" ]] || { echo "offline upgrade artifact missing after build: $UPGRADE_ARTIFACT" >&2; exit 1; }
@@ -277,6 +339,7 @@ if [[ "$BUILD_UPGRADE" == 1 ]]; then
   VERIFY_ROOT="$WORK/verify-root"
   mkdir -p "$VERIFY_ROOT/runtime" "$VERIFY_ROOT/data/openclaw-state/extensions/a100-mail"
   install -m 0644 "$SOURCE/config/upgrade-trusted-keys.json" "$VERIFY_ROOT/runtime/upgrade-trusted-keys.json"
+  install -m 0644 "$SOURCE/config/managed-agent-plugins.json" "$VERIFY_ROOT/runtime/managed-agent-plugins.json"
   install -m 0644 "$SOURCE/openclaw-plugins/a100-mail/package.json" "$VERIFY_ROOT/data/openclaw-state/extensions/a100-mail/package.json"
   (cd "$SOURCE/sta100-web" && go build -trimpath -o "$WORK/a100-upgrade-verify" ./cmd/a100-upgrade-helper)
   "$WORK/a100-upgrade-verify" verify --package "$UPGRADE_ARTIFACT" --root "$VERIFY_ROOT" > "$WORK/verification.json"
@@ -290,6 +353,31 @@ if (manifest.appVersion !== version || manifest.architecture !== architecture ||
   throw new Error('verified offline upgrade manifest does not match the release configuration');
 }
 NODE
+fi
+
+if [[ "$BUILD_FACTORY_RESET" == 1 ]]; then
+  FACTORY_VERSION="$(plan_value factoryReset.version)"
+  printf '%s\n' "$FACTORY_VERSION" > "$SOURCE/version"
+  A100_CUSTOMER_PROFILE="$PROFILE" STA100_DEPLOY_START=0 STA100_OPEN_BROWSER=0 A100_SKIP_RECOVERY_ARCHIVE=1 \
+    GOOS=linux GOARCH="$ARCH" RELEASE_DIR="$FACTORY_RELEASE" \
+    OPENCLAW_NODE_MODULES_DIR="$NODE_MODULES" \
+    HIMALAYA_CACHE_DIR="$HIMALAYA_CACHE" \
+    "$SOURCE/scripts/deploy-local-release.sh" >/dev/null
+  "$SOURCE/scripts/package-factory-reset.sh" \
+    --arch "$ARCH" \
+    --profile "$PROFILE" \
+    --release-sequence "$(plan_value factoryReset.releaseSequence)" \
+    --signing-key "$(plan_value factoryReset.signingKeyPath)" \
+    --key-id "$(plan_value factoryReset.signingKeyId)" \
+    --release-dir "$FACTORY_RELEASE" \
+    --output-dir "$BUILD_OUTPUT"
+  FACTORY_ARTIFACT="$BUILD_OUTPUT/$(plan_value factoryReset.filename)"
+  [[ -f "$FACTORY_ARTIFACT" ]] || { echo "factory-reset artifact missing after build: $FACTORY_ARTIFACT" >&2; exit 1; }
+  VERIFY_ROOT="$WORK/factory-verify-root"
+  mkdir -p "$VERIFY_ROOT/runtime"
+  install -m 0644 "$SOURCE/config/upgrade-trusted-keys.json" "$VERIFY_ROOT/runtime/upgrade-trusted-keys.json"
+  (cd "$SOURCE/sta100-web" && go build -trimpath -o "$WORK/a100-upgrade-verify" ./cmd/a100-upgrade-helper)
+  "$WORK/a100-upgrade-verify" verify --package "$FACTORY_ARTIFACT" --root "$VERIFY_ROOT" > "$WORK/factory-verification.json"
 fi
 
 mkdir -p "$OUTPUT_DIR"
@@ -306,4 +394,5 @@ publish_artifact() {
 
 if [[ "$BUILD_DEB" == 1 ]]; then publish_artifact "$DEB_ARTIFACT" "$(plan_value deb.output)"; fi
 if [[ "$BUILD_UPGRADE" == 1 ]]; then publish_artifact "$UPGRADE_ARTIFACT" "$(plan_value offlineUpgrade.output)"; fi
+if [[ "$BUILD_FACTORY_RESET" == 1 ]]; then publish_artifact "$FACTORY_ARTIFACT" "$(plan_value factoryReset.output)"; fi
 echo "release packaging completed"

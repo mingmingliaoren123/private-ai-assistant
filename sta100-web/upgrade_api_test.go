@@ -114,3 +114,37 @@ func TestLoadImportedUpgradeDerivesPackagePathFromControlledDirectory(t *testing
 		t.Fatalf("package path = %q, want %q", loaded.PackagePath, want)
 	}
 }
+
+func TestOfflineUpgradeVerificationFailureMessageIsStableAndLocalizable(t *testing.T) {
+	message := offlineUpgradeVerificationFailureMessage(fmt.Errorf("verify offline upgrade: package size is invalid"))
+	if message != "升级包大小无效" {
+		t.Fatalf("message = %q", message)
+	}
+	if strings.Contains(message, "verify offline upgrade") {
+		t.Fatalf("internal helper error leaked into message: %q", message)
+	}
+}
+
+func TestDiscardUnverifiedImportedUpgradeRemovesOnlyGeneratedArtifacts(t *testing.T) {
+	directory := t.TempDir()
+	const id = "0123456789abcdef01234567"
+	for _, name := range []string{id + ".zip", id + ".json", id + ".json.tmp"} {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(directory, "unrelated.zip"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := discardUnverifiedImportedUpgrade(directory, id); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{id + ".zip", id + ".json", id + ".json.tmp"} {
+		if _, err := os.Stat(filepath.Join(directory, name)); !os.IsNotExist(err) {
+			t.Fatalf("unverified artifact remains at %s: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(directory, "unrelated.zip")); err != nil {
+		t.Fatalf("unrelated import was removed: %v", err)
+	}
+}

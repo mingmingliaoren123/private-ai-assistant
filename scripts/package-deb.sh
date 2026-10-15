@@ -153,7 +153,7 @@ Section: net
 Priority: optional
 Architecture: $ARCH
 Maintainer: A100
-Depends: nodejs (>= 22.22.3), sudo, util-linux
+Depends: nodejs (>= 22.22.3), sudo, util-linux, curl
 Description: A100 Private AI Assistant
  Local A100 configuration UI with bundled OpenClaw and Mail Agent.
  Node.js is provided by the target system and is not bundled.
@@ -161,6 +161,65 @@ EOF
 # Do not list the state directory as a dpkg conffile.  conffiles must contain
 # regular files; declaring a directory makes dpkg try to hash it during
 # configure and fails with "cannot compute MD5 hash ... Is a directory".
+cat > "$STAGE/DEBIAN/preinst" <<'EOF'
+#!/bin/sh
+set -e
+
+APP_ROOT=/opt/a100-private-ai-assistant
+STATE_DIR="$APP_ROOT/.upgrade/state"
+RESTART_MARKER=/run/a100-private-ai-assistant/deb-web-restart-request
+
+# dpkg unpacks /opt before postinst runs. Do not allow it to replace the
+# program while an offline Helper owns a non-terminal transaction.
+for status_file in "$STATE_DIR/public-status.json" "$STATE_DIR/current.json"; do
+  [ -r "$status_file" ] || continue
+  phase=$(sed -n 's/.*"phase"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$status_file" | head -n1)
+  case "$phase" in
+    ''|committed|rolled_back|failed) ;;
+    *)
+      echo "A100 offline upgrade transaction is active (phase: $phase); complete recovery before installing this Deb." >&2
+      exit 1
+      ;;
+  esac
+done
+
+mkdir -p "$(dirname "$RESTART_MARKER")"
+rm -f "$RESTART_MARKER"
+stopped=0
+for proc in /proc/[0-9]*; do
+  [ -e "$proc/exe" ] || continue
+  target=$(readlink "$proc/exe" 2>/dev/null || true)
+  case "$target" in
+    "$APP_ROOT/bin/a100-web"|"$APP_ROOT/bin/a100-web (deleted)")
+      pid=${proc#/proc/}
+      kill -TERM "$pid" 2>/dev/null || true
+      stopped=1
+      ;;
+  esac
+done
+
+if [ "$stopped" = 1 ]; then
+  for attempt in $(seq 1 30); do
+    alive=0
+    for proc in /proc/[0-9]*; do
+      [ -e "$proc/exe" ] || continue
+      target=$(readlink "$proc/exe" 2>/dev/null || true)
+      case "$target" in
+        "$APP_ROOT/bin/a100-web"|"$APP_ROOT/bin/a100-web (deleted)") alive=1 ;;
+      esac
+    done
+    [ "$alive" = 0 ] && break
+    sleep 1
+  done
+  if [ "$alive" != 0 ]; then
+    echo "A100 Web did not stop before Deb unpack; installation aborted without replacing application files." >&2
+    exit 1
+  fi
+  : >"$RESTART_MARKER"
+fi
+EOF
+chmod 0755 "$STAGE/DEBIAN/preinst"
+
 cat > "$STAGE/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
@@ -223,6 +282,48 @@ configure_upgrade_sudo() {
   chmod 0440 "$SUDOERS_FILE"
 }
 
+write_deb_release_record() {
+  [ -x "$APP_ROOT/bin/a100-web" ] || return 0
+  command -v sha256sum >/dev/null 2>&1 || return 0
+  deb_version=$(dpkg-query -W -f='${Version}' a100-private-ai-assistant 2>/dev/null || true)
+  web_sha=$(sha256sum "$APP_ROOT/bin/a100-web" | awk '{print $1}')
+  [ -n "$deb_version" ] && [ -n "$web_sha" ] || return 0
+  temporary=$(mktemp "$UPGRADE_STATE_DIR/deb-release.json.tmp.XXXXXX")
+  printf '{"debVersion":"%s","binarySha256":"%s","recordedAt":"%s"}\n' "$deb_version" "$web_sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$temporary"
+  chmod 0644 "$temporary"
+  mv -f "$temporary" "$UPGRADE_STATE_DIR/deb-release.json"
+  # A full Deb installation explicitly establishes a new binary baseline.
+  # Do not leave an older offline-release digest claiming ownership of the
+  # program that dpkg has just replaced.
+  rm -f "$UPGRADE_STATE_DIR/installed-release.json" "$UPGRADE_STATE_DIR/installed-release-public.json"
+}
+
+restart_web_after_deb_install() {
+  restart_marker=/run/a100-private-ai-assistant/deb-web-restart-request
+  [ -f "$restart_marker" ] || return 0
+  if ! is_human_user "$service_user" || [ -z "${service_home:-}" ] || ! command -v runuser >/dev/null 2>&1; then
+    echo "warning: A100 Web was stopped for Deb installation but could not be restarted for the installation user." >&2
+    return 0
+  fi
+  if ! runuser -u "$service_user" -- env HOME="$service_home" STA100_OPEN_BROWSER=0 "$APP_ROOT/scripts/sta100.sh" start; then
+    echo "warning: A100 Web was stopped for Deb installation and did not restart; launch A100 again after checking its log." >&2
+    return 1
+  fi
+  expected_version=$(dpkg-query -W -f='${Version}' a100-private-ai-assistant 2>/dev/null || true)
+  for attempt in $(seq 1 30); do
+    health=$(curl -fsS --max-time 2 http://127.0.0.1:18080/api/health 2>/dev/null || true)
+    case "$health" in
+      *"\"version\":\"$expected_version\""*)
+        rm -f "$restart_marker"
+        return 0
+        ;;
+    esac
+    sleep 1
+  done
+  echo "warning: A100 Web restarted after Deb installation but did not report the installed version; inspect the A100 Web log before using offline upgrade." >&2
+  return 1
+}
+
 service_user="${STA100_SERVICE_USER:-}"
 if ! is_human_user "$service_user"; then service_user="${SUDO_USER:-}"; fi
 if ! is_human_user "$service_user" && [ -r "$SERVICE_USER_FILE" ]; then
@@ -249,6 +350,7 @@ chmod 0711 "$UPGRADE_ROOT" "$UPGRADE_STATE_DIR"
 if [ ! -f "$UPGRADE_STATE_DIR/installation.json" ]; then
   install -m 0600 /usr/share/a100-private-ai-assistant/installation-seed.json "$UPGRADE_STATE_DIR/installation.json"
 fi
+write_deb_release_record
 if is_human_user "$service_user"; then
   service_home=$(getent passwd "$service_user" | awk -F: '{print $6}')
   printf '%s\n' "$service_user" >"$SERVICE_USER_FILE"
@@ -275,6 +377,7 @@ if command -v systemctl >/dev/null 2>&1 && systemctl show-environment >/dev/null
 else
   echo "warning: systemd is unavailable; run $APP_ROOT/scripts/sta100.sh install-autostart after booting Ubuntu." >&2
 fi
+restart_web_after_deb_install
 exit 0
 EOF
 chmod 0755 "$STAGE/DEBIAN/postinst"

@@ -4,7 +4,9 @@
 package main
 
 import (
+	"archive/tar"
 	"archive/zip"
+	"compress/gzip"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -21,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -30,7 +33,7 @@ import (
 )
 
 const (
-	engineVersion         = 2
+	engineVersion         = 4
 	webStopTimeout        = 30 * time.Second
 	webStartTimeout       = 45 * time.Second
 	webHealthCheckTimeout = 30 * time.Second
@@ -58,13 +61,49 @@ type manifest struct {
 		FromSchemas  []int `json:"fromSchemas"`
 		TargetSchema int   `json:"targetSchema"`
 	} `json:"database"`
-	Payloads []payload `json:"payloads"`
+	Payloads            []payload            `json:"payloads"`
+	ManagedAgentPlugins []managedAgentPlugin `json:"managedAgentPlugins,omitempty"`
+	FactoryReset        *factoryResetSpec    `json:"factoryReset,omitempty"`
+}
+
+type factoryResetSpec struct {
+	RuntimeArchive string `json:"runtimeArchive"`
+	ExpandedBytes  int64  `json:"expandedBytes"`
+	DataReset      bool   `json:"dataReset"`
 }
 
 type payload struct {
 	Path   string `json:"path"`
 	SHA256 string `json:"sha256"`
 	Size   int64  `json:"size"`
+}
+
+// managedAgentPlugin is deliberately a narrow allow-list entry. The helper
+// never accepts arbitrary plugin paths from a signed package.
+type managedAgentPlugin struct {
+	ID            string `json:"id"`
+	Version       string `json:"version"`
+	PayloadPrefix string `json:"payloadPrefix"`
+}
+
+type managedAgentPluginRegistry struct {
+	FormatVersion int `json:"formatVersion"`
+	Plugins       []struct {
+		ID                        string `json:"id"`
+		SourceDir                 string `json:"sourceDir"`
+		RuntimeDir                string `json:"runtimeDir"`
+		RequiresLocalToolProtocol bool   `json:"requiresLocalToolProtocol"`
+	} `json:"plugins"`
+}
+
+type managedPluginTransaction struct {
+	ID            string `json:"id"`
+	SourceLive    string `json:"sourceLive"`
+	RuntimeLive   string `json:"runtimeLive"`
+	SourceStage   string `json:"sourceStage"`
+	RuntimeStage  string `json:"runtimeStage"`
+	SourceBackup  string `json:"sourceBackup"`
+	RuntimeBackup string `json:"runtimeBackup"`
 }
 
 type trustedKeyFile struct {
@@ -83,26 +122,62 @@ type installation struct {
 }
 
 type transaction struct {
-	ID               string `json:"id"`
-	PackageSHA256    string `json:"packageSha256"`
-	AppVersion       string `json:"appVersion"`
-	ReleaseSequence  int64  `json:"releaseSequence"`
-	PreviousSequence int64  `json:"previousSequence,omitempty"`
-	Action           string `json:"action"`
-	Phase            string `json:"phase"`
-	Progress         int    `json:"progress"`
-	Message          string `json:"message"`
-	StartedAt        string `json:"startedAt"`
-	UpdatedAt        string `json:"updatedAt"`
-	CompletedAt      string `json:"completedAt,omitempty"`
-	BackupPath       string `json:"backupPath,omitempty"`
-	StagedPath       string `json:"stagedPath,omitempty"`
-	Error            string `json:"error,omitempty"`
-	ErrorCode        string `json:"errorCode,omitempty"`
-	WebUser          string `json:"webUser,omitempty"`
-	WebAddress       string `json:"webAddress,omitempty"`
-	HealthURL        string `json:"healthUrl,omitempty"`
-	SystemErrno      int    `json:"systemErrno,omitempty"`
+	ID               string                     `json:"id"`
+	PackageSHA256    string                     `json:"packageSha256"`
+	PayloadSHA256    string                     `json:"payloadSha256,omitempty"`
+	AppVersion       string                     `json:"appVersion"`
+	ReleaseSequence  int64                      `json:"releaseSequence"`
+	PreviousSequence int64                      `json:"previousSequence,omitempty"`
+	PreviousRelease  *installedRelease          `json:"previousRelease,omitempty"`
+	Action           string                     `json:"action"`
+	Phase            string                     `json:"phase"`
+	Progress         int                        `json:"progress"`
+	Message          string                     `json:"message"`
+	StartedAt        string                     `json:"startedAt"`
+	UpdatedAt        string                     `json:"updatedAt"`
+	CompletedAt      string                     `json:"completedAt,omitempty"`
+	BackupPath       string                     `json:"backupPath,omitempty"`
+	StagedPath       string                     `json:"stagedPath,omitempty"`
+	Error            string                     `json:"error,omitempty"`
+	ErrorCode        string                     `json:"errorCode,omitempty"`
+	WebUser          string                     `json:"webUser,omitempty"`
+	WebAddress       string                     `json:"webAddress,omitempty"`
+	HealthURL        string                     `json:"healthUrl,omitempty"`
+	SystemErrno      int                        `json:"systemErrno,omitempty"`
+	CleanupWarning   bool                       `json:"cleanupWarning,omitempty"`
+	ManagedPlugins   []managedPluginTransaction `json:"managedPlugins,omitempty"`
+	Factory          *factoryTransaction        `json:"factory,omitempty"`
+}
+
+type factoryTransaction struct {
+	StageRoot       string   `json:"stageRoot"`
+	BackupRoot      string   `json:"backupRoot"`
+	DataBackup      string   `json:"dataBackup"`
+	MovedComponents []string `json:"movedComponents,omitempty"`
+	DataMoved       bool     `json:"dataMoved,omitempty"`
+}
+
+// factoryRuntimeComponents is intentionally fixed in the Helper instead of
+// being accepted from a package. A factory-reset package may refresh a whole
+// supported runtime, but cannot write arbitrary files below the application
+// root or touch the upgrade control plane.
+var factoryRuntimeComponents = []string{
+	"bin",
+	"assets",
+	"apps",
+	"openclaw",
+	"preinstalled-channel-plugins",
+	"runtime",
+	"scripts",
+}
+
+type installedRelease struct {
+	AppVersion      string `json:"appVersion"`
+	ReleaseSequence int64  `json:"releaseSequence"`
+	PackageSHA256   string `json:"packageSha256"`
+	PayloadSHA256   string `json:"payloadSha256"`
+	BinarySHA256    string `json:"binarySha256"`
+	InstalledAt     string `json:"installedAt"`
 }
 
 type verification struct {
@@ -163,9 +238,55 @@ func installCommand(args []string) {
 		}
 		return
 	}
-	if err := installPreserve(*pkg, *root, *state, *keys, *webPID, *launcher, *healthURL, *transactionID); err != nil {
+	if err := installPackage(*pkg, *root, *state, *keys, *webPID, *launcher, *healthURL, *transactionID); err != nil {
 		fatalf("install offline upgrade: %v", err)
 	}
+}
+
+// installPackage chooses a transaction implementation from the declared
+// action only. The declaration is not trusted here: each implementation
+// repeats full signature and archive verification before it changes a file.
+func installPackage(packagePath, root, stateDir, keyFile string, webPID int, launcher, healthURL, transactionID string) error {
+	action, err := declaredPackageAction(packagePath)
+	if err == nil && action == "factory-reset" {
+		return installFactoryReset(packagePath, root, stateDir, keyFile, webPID, launcher, healthURL, transactionID)
+	}
+	return installPreserve(packagePath, root, stateDir, keyFile, webPID, launcher, healthURL, transactionID)
+}
+
+func declaredPackageAction(packagePath string) (string, error) {
+	archive, err := os.Open(packagePath)
+	if err != nil {
+		return "", err
+	}
+	defer archive.Close()
+	info, err := archive.Stat()
+	if err != nil {
+		return "", err
+	}
+	reader, err := zip.NewReader(archive, info.Size())
+	if err != nil {
+		return "", err
+	}
+	for _, file := range reader.File {
+		if file.Name != "manifest.json" {
+			continue
+		}
+		raw, err := readZip(file, 1<<20)
+		if err != nil {
+			return "", err
+		}
+		var value struct {
+			OpenClawPolicy struct {
+				Action string `json:"action"`
+			} `json:"openclawPolicy"`
+		}
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return "", err
+		}
+		return value.OpenClawPolicy.Action, nil
+	}
+	return "", errors.New("manifest.json is missing")
 }
 
 // launchBackgroundInstall is the short-lived, administrator-authorized entry
@@ -257,7 +378,11 @@ func launchBackgroundInstall(packagePath, root, stateDir, keyFile string, webPID
 	} else if !errors.Is(readErr, os.ErrNotExist) {
 		return fmt.Errorf("read existing upgrade transaction: %w", readErr)
 	}
-	t := transaction{ID: transactionID, Action: "preserve", Phase: "accepted", Progress: 1, Message: "管理员授权已确认，正在启动升级任务", StartedAt: now(), WebUser: webUser, WebAddress: webAddress}
+	action, actionErr := declaredPackageAction(packagePath)
+	if actionErr != nil || (action != "preserve" && action != "factory-reset") {
+		action = "pending-verification"
+	}
+	t := transaction{ID: transactionID, Action: action, Phase: "accepted", Progress: 1, Message: "管理员授权已确认，正在启动升级任务", StartedAt: now(), WebUser: webUser, WebAddress: webAddress}
 	stage = "accepted"
 	if err := saveTransaction(stateDir, &t); err != nil {
 		return fail(stateDir, &t, err)
@@ -317,6 +442,358 @@ func recoverCommand(args []string) {
 	}
 }
 
+func installFactoryReset(packagePath, root, stateDir, keyFile string, webPID int, launcher, healthURL, requestedTransactionID string) (err error) {
+	root, stateDir, err = normalizePaths(root, stateDir)
+	if err != nil {
+		return err
+	}
+	if requestedTransactionID != "" && !validRequestedTransactionID(requestedTransactionID) {
+		return errors.New("transaction identifier is invalid")
+	}
+	failAccepted := func(cause error) error {
+		if requestedTransactionID == "" {
+			return cause
+		}
+		if existing, readErr := readTransaction(stateDir); readErr == nil && existing.ID == requestedTransactionID && existing.Phase == "accepted" {
+			return fail(stateDir, &existing, cause)
+		}
+		return cause
+	}
+	if webPID < 2 {
+		return failAccepted(errors.New("a verified running a100-web PID is required"))
+	}
+	if strings.TrimSpace(launcher) == "" {
+		launcher = filepath.Join(root, "scripts", "sta100.sh")
+	}
+	webUser, err := verifyOwnedWebProcess(webPID, root)
+	if err != nil {
+		return failAccepted(err)
+	}
+	if err := requireInstallationIdentity(stateDir); err != nil {
+		return failAccepted(err)
+	}
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		return failAccepted(err)
+	}
+	lock, err := lockState(stateDir)
+	if err != nil {
+		return err
+	}
+	defer unlockState(lock)
+	var accepted transaction
+	if existing, readErr := readTransaction(stateDir); readErr == nil && !terminal(existing.Phase) {
+		if requestedTransactionID == "" || existing.ID != requestedTransactionID || existing.Phase != "accepted" {
+			return fmt.Errorf("an upgrade is already active (transaction %s, phase %s)", existing.ID, existing.Phase)
+		}
+		accepted = existing
+	}
+	transactionID := requestedTransactionID
+	if transactionID == "" {
+		transactionID = newID()
+	}
+	t := accepted
+	if t.ID == "" {
+		t = transaction{ID: transactionID, StartedAt: now(), WebUser: webUser}
+	}
+	t.Action, t.WebUser = "factory-reset", webUser
+	defer func() {
+		if err == nil {
+			return
+		}
+		if cleanupErr := removeManagedImportedPackage(root, packagePath, t.ID); cleanupErr != nil {
+			t.CleanupWarning = true
+			_ = saveTransaction(stateDir, &t)
+			appendTransactionLog(stateDir, &transaction{ID: t.ID, Phase: "cleanup_warning", ErrorCode: "UPGRADE_CLEANUP_FAILED"})
+		}
+	}()
+	if t.WebAddress, err = readWebAddress(webPID); err != nil {
+		return failAccepted(err)
+	}
+	_, port, err := net.SplitHostPort(t.WebAddress)
+	if err != nil {
+		return failAccepted(err)
+	}
+	healthURL = "http://127.0.0.1:" + port + "/api/health"
+	t.HealthURL = healthURL
+	t.Phase, t.Progress, t.Message, t.Error, t.ErrorCode = "validating", 5, "管理员授权已确认，正在校验恢复出厂升级包", "", ""
+	if err := saveTransaction(stateDir, &t); err != nil {
+		return err
+	}
+	v, err := verifyPackage(packagePath, root, keyFile)
+	if err != nil {
+		return fail(stateDir, &t, err)
+	}
+	if v.Manifest.OpenClawPolicy.Action != "factory-reset" || v.Manifest.FactoryReset == nil {
+		return fail(stateDir, &t, errors.New("package is not a factory-reset upgrade"))
+	}
+	identity, err := loadInstallationIdentity(stateDir)
+	if err != nil {
+		return fail(stateDir, &t, err)
+	}
+	if v.Manifest.Architecture != normalizedArch(runtime.GOARCH) || (identity.Architecture != "" && identity.Architecture != v.Manifest.Architecture) {
+		return fail(stateDir, &t, errors.New("package architecture does not match this installation"))
+	}
+	if identity.CustomerProfile != "" && identity.CustomerProfile != v.Manifest.CustomerProfile {
+		return fail(stateDir, &t, errors.New("package customer profile does not match installation identity"))
+	}
+	previousRelease, readErr := loadInstalledRelease(stateDir)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return fail(stateDir, &t, readErr)
+	}
+	if v.Manifest.ReleaseSequence <= previousRelease.ReleaseSequence {
+		return fail(stateDir, &t, fmt.Errorf("release sequence %d is not newer than installed sequence %d", v.Manifest.ReleaseSequence, previousRelease.ReleaseSequence))
+	}
+	p := factoryRuntimePayload(v.Manifest)
+	if err := reserveSpace(root, v.Manifest.FactoryReset.ExpandedBytes+p.Size+128<<20); err != nil {
+		return fail(stateDir, &t, err)
+	}
+	t.PackageSHA256, t.PayloadSHA256, t.AppVersion, t.ReleaseSequence = v.PackageSHA256, p.SHA256, v.Manifest.AppVersion, v.Manifest.ReleaseSequence
+	t.PreviousSequence = previousRelease.ReleaseSequence
+	if readErr == nil {
+		t.PreviousRelease = &previousRelease
+	}
+	stageBase := filepath.Join(root, ".upgrade", t.ID)
+	t.Factory = &factoryTransaction{StageRoot: filepath.Join(stageBase, "stage"), BackupRoot: filepath.Join(stageBase, "backup"), DataBackup: filepath.Join(stageBase, "backup", "data")}
+	t.StagedPath, t.BackupPath = t.Factory.StageRoot, t.Factory.BackupRoot
+	t.Progress, t.Message = 10, "恢复出厂包校验通过，正在完成新运行时只读验收"
+	if err := saveTransaction(stateDir, &t); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(t.Factory.StageRoot, 0700); err != nil {
+		return fail(stateDir, &t, err)
+	}
+	if err := stageFactoryRuntime(packagePath, p, t.Factory.StageRoot, v.Manifest.FactoryReset.ExpandedBytes); err != nil {
+		return fail(stateDir, &t, fmt.Errorf("stage factory-reset runtime: %w", err))
+	}
+	t.Phase, t.Progress, t.Message = "staged", 35, "新运行时已完成只读验收，正在等待服务排空"
+	if err := saveTransaction(stateDir, &t); err != nil {
+		return err
+	}
+	t.Phase, t.Progress, t.Message = "quiescing", 45, "正在停止 A100 Web 和 OpenClaw Gateway，准备恢复出厂"
+	if err := saveTransaction(stateDir, &t); err != nil {
+		return err
+	}
+	if err := syscall.Kill(webPID, syscall.SIGTERM); err != nil {
+		return fail(stateDir, &t, fmt.Errorf("stop running web: %w", err))
+	}
+	if err := waitProcessExit(webPID, webStopTimeout); err != nil {
+		return fail(stateDir, &t, err)
+	}
+	gatewayStopped := false
+	defer func() {
+		if err == nil || t.Phase == "rolled_back" || t.ErrorCode == "UPGRADE_ROLLBACK_FAILED" {
+			return
+		}
+		if recoveryErr := rollbackFactoryReset(root, stateDir, &t, launcher, err, gatewayStopped); recoveryErr != nil {
+			err = fmt.Errorf("%w; recovery: %v", err, recoveryErr)
+		}
+	}()
+	if err := controlGateway(launcher, "upgrade-stop-gateway", t.WebUser); err != nil {
+		return fmt.Errorf("stop OpenClaw Gateway for factory reset: %w", err)
+	}
+	gatewayStopped = true
+	t.Phase, t.Progress, t.Message = "replacing", 60, "正在替换 A100、OpenClaw 和受管插件，并清空应用数据"
+	if err := saveTransaction(stateDir, &t); err != nil {
+		return err
+	}
+	if err := activateFactoryRuntime(root, &t); err != nil {
+		return err
+	}
+	if err := resetFactoryData(root, t.WebUser); err != nil {
+		return err
+	}
+	t.Phase, t.Progress, t.Message = "restarting", 70, "正在初始化恢复出厂后的 OpenClaw Gateway"
+	if err := saveTransaction(stateDir, &t); err != nil {
+		return err
+	}
+	if err := controlGateway(launcher, "upgrade-start-gateway", t.WebUser); err != nil {
+		return err
+	}
+	t.Phase, t.Progress, t.Message = "restarting", 78, "正在启动恢复出厂后的 A100 Web 服务"
+	if err := saveTransaction(stateDir, &t); err != nil {
+		return err
+	}
+	if err := startWeb(launcher, t.ID, t.WebUser, stateDir, t.WebAddress); err != nil {
+		return err
+	}
+	if err := waitHealthy(healthURL, webHealthCheckTimeout); err != nil {
+		return err
+	}
+	if err := saveInstalledRelease(stateDir, &t, filepath.Join(root, "bin", "a100-web")); err != nil {
+		return err
+	}
+	t.Phase, t.Progress, t.Message, t.CompletedAt = "committed", 100, "恢复出厂升级完成，新版本服务运行正常", now()
+	if err := saveTransaction(stateDir, &t); err != nil {
+		t.Phase = "restarting"
+		return err
+	}
+	if err := cleanupCommittedArtifacts(root, packagePath, &t); err != nil {
+		t.CleanupWarning = true
+		_ = saveTransaction(stateDir, &t)
+		appendTransactionLog(stateDir, &transaction{ID: t.ID, Phase: "cleanup_warning", ErrorCode: "UPGRADE_CLEANUP_FAILED"})
+	}
+	return nil
+}
+
+func activateFactoryRuntime(root string, t *transaction) error {
+	if t.Factory == nil {
+		return errors.New("factory-reset transaction data is missing")
+	}
+	if err := os.MkdirAll(t.Factory.BackupRoot, 0700); err != nil {
+		return err
+	}
+	for _, component := range factoryRuntimeComponents {
+		live := filepath.Join(root, component)
+		backup := filepath.Join(t.Factory.BackupRoot, component)
+		staged := filepath.Join(t.Factory.StageRoot, component)
+		info, err := os.Lstat(live)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("current managed runtime directory %q is unavailable or unsafe", component)
+		}
+		if err := os.Rename(live, backup); err != nil {
+			return fmt.Errorf("backup managed runtime directory %q: %w", component, err)
+		}
+		t.Factory.MovedComponents = append(t.Factory.MovedComponents, component)
+		if err := saveTransaction(filepath.Join(root, ".upgrade", "state"), t); err != nil {
+			return err
+		}
+		if err := os.Rename(staged, live); err != nil {
+			return fmt.Errorf("activate managed runtime directory %q: %w", component, err)
+		}
+		if err := syncDir(root); err != nil {
+			return err
+		}
+	}
+	data := filepath.Join(root, "data")
+	info, err := os.Lstat(data)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("current application data directory is unavailable or unsafe")
+	}
+	if err := os.Rename(data, t.Factory.DataBackup); err != nil {
+		return fmt.Errorf("backup application data: %w", err)
+	}
+	t.Factory.DataMoved = true
+	return saveTransaction(filepath.Join(root, ".upgrade", "state"), t)
+}
+
+func resetFactoryData(root, webUser string) error {
+	for _, name := range []string{"data", ".run"} {
+		path := filepath.Join(root, name)
+		if name == ".run" {
+			if err := os.RemoveAll(path); err != nil {
+				return err
+			}
+		}
+		if err := os.MkdirAll(path, 0755); err != nil {
+			return err
+		}
+		if err := chownToWebUser(path, webUser); err != nil {
+			return err
+		}
+	}
+	return syncDir(root)
+}
+
+func chownToWebUser(path, webUser string) error {
+	account, err := user.Lookup(webUser)
+	if err != nil {
+		return fmt.Errorf("resolve Web user for factory reset: %w", err)
+	}
+	var uid, gid int
+	if _, err := fmt.Sscan(account.Uid, &uid); err != nil {
+		return err
+	}
+	if _, err := fmt.Sscan(account.Gid, &gid); err != nil {
+		return err
+	}
+	return os.Chown(path, uid, gid)
+}
+
+func rollbackFactoryReset(root, stateDir string, t *transaction, launcher string, cause error, gatewayStopped bool) error {
+	t.Phase, t.Progress, t.Message = "rolling_back", 85, "恢复出厂升级未通过验收，正在恢复原版本和原数据"
+	_ = saveTransaction(stateDir, t)
+	_ = stopOwnedWeb(root)
+	if gatewayStopped {
+		_ = controlGateway(launcher, "upgrade-stop-gateway", t.WebUser)
+	}
+	if t.Factory == nil {
+		return fail(stateDir, t, fmt.Errorf("%v; factory-reset backup record is unavailable", cause))
+	}
+	if t.Factory.DataMoved || pathExists(t.Factory.DataBackup) {
+		data := filepath.Join(root, "data")
+		failed := data + ".failed-" + t.ID
+		if err := os.Rename(data, failed); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fail(stateDir, t, fmt.Errorf("%v; preserve failed reset data: %w", cause, err))
+		}
+		if err := os.Rename(t.Factory.DataBackup, data); err != nil {
+			return fail(stateDir, t, fmt.Errorf("%v; restore application data: %w", cause, err))
+		}
+		_ = os.RemoveAll(failed)
+	}
+	components := factoryBackedUpComponents(t.Factory)
+	for index := len(components) - 1; index >= 0; index-- {
+		component := components[index]
+		live := filepath.Join(root, component)
+		backup := filepath.Join(t.Factory.BackupRoot, component)
+		failed := live + ".failed-" + t.ID
+		if err := os.Rename(live, failed); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fail(stateDir, t, fmt.Errorf("%v; preserve new runtime %q: %w", cause, component, err))
+		}
+		if err := os.Rename(backup, live); err != nil {
+			return fail(stateDir, t, fmt.Errorf("%v; restore runtime %q: %w", cause, component, err))
+		}
+		_ = os.RemoveAll(failed)
+	}
+	if err := resetFactoryRunDirectory(root, t.WebUser); err != nil {
+		return fail(stateDir, t, fmt.Errorf("%v; restore run directory permissions: %w", cause, err))
+	}
+	if err := controlGateway(launcher, "upgrade-start-gateway", t.WebUser); err != nil {
+		return fail(stateDir, t, fmt.Errorf("%v; restart old Gateway: %w", cause, err))
+	}
+	if err := restoreInstalledRelease(stateDir, t.PreviousRelease, t.PreviousSequence, filepath.Join(root, "bin", "a100-web")); err != nil {
+		return fail(stateDir, t, fmt.Errorf("restore old release record: %w", err))
+	}
+	if err := startWeb(launcher, t.ID, t.WebUser, stateDir, t.WebAddress); err != nil {
+		return fail(stateDir, t, fmt.Errorf("%v; restart old Web: %w", cause, err))
+	}
+	if t.HealthURL != "" {
+		if err := waitHealthy(t.HealthURL, webHealthCheckTimeout); err != nil {
+			return fail(stateDir, t, fmt.Errorf("%v; old Web is unhealthy: %w", cause, err))
+		}
+	}
+	t.Phase, t.Progress, t.Message, t.CompletedAt, t.Error, t.ErrorCode = "rolled_back", 100, "恢复出厂升级失败，已恢复原版本和原数据", now(), cause.Error(), "UPGRADE_ROLLED_BACK"
+	return saveTransaction(stateDir, t)
+}
+
+func pathExists(value string) bool {
+	_, err := os.Lstat(value)
+	return err == nil
+}
+
+func factoryBackedUpComponents(factory *factoryTransaction) []string {
+	if factory == nil {
+		return nil
+	}
+	components := make([]string, 0, len(factoryRuntimeComponents))
+	for _, component := range factoryRuntimeComponents {
+		if pathExists(filepath.Join(factory.BackupRoot, component)) {
+			components = append(components, component)
+		}
+	}
+	return components
+}
+
+func resetFactoryRunDirectory(root, webUser string) error {
+	run := filepath.Join(root, ".run")
+	if err := os.RemoveAll(run); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(run, 0755); err != nil {
+		return err
+	}
+	return chownToWebUser(run, webUser)
+}
+
 func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, launcher, healthURL, requestedTransactionID string) (err error) {
 	root, stateDir, err = normalizePaths(root, stateDir)
 	if err != nil {
@@ -373,6 +850,23 @@ func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, la
 	if t.ID == "" {
 		t = transaction{ID: transactionID, Action: "preserve", StartedAt: now(), WebUser: webUser}
 	}
+	// The archive is only needed while this transaction is running. On every
+	// terminal failure, remove the controlled import artifacts but retain the
+	// transaction directory and failure state for recovery and diagnosis.
+	// This defer is registered before the recovery defer below so it runs after
+	// any rollback or old-Web restart has completed.
+	defer func() {
+		if err == nil {
+			return
+		}
+		if cleanupErr := removeManagedImportedPackage(root, packagePath, t.ID); cleanupErr != nil {
+			t.CleanupWarning = true
+			_ = saveTransaction(stateDir, &t)
+			appendTransactionLog(stateDir, &transaction{
+				ID: t.ID, Phase: "cleanup_warning", ErrorCode: "UPGRADE_CLEANUP_FAILED",
+			})
+		}
+	}()
 	if t.WebAddress, err = readWebAddress(webPID); err != nil {
 		return failAccepted(err)
 	}
@@ -405,18 +899,23 @@ func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, la
 	if identity.CustomerProfile != "" && identity.CustomerProfile != v.Manifest.CustomerProfile {
 		return fail(stateDir, &t, errors.New("package customer profile does not match installation identity"))
 	}
-	if installed, readErr := installedReleaseSequence(stateDir); readErr != nil {
+	previousRelease, readErr := loadInstalledRelease(stateDir)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 		return fail(stateDir, &t, readErr)
-	} else if v.Manifest.ReleaseSequence <= installed {
-		return fail(stateDir, &t, fmt.Errorf("release sequence %d is not newer than installed sequence %d", v.Manifest.ReleaseSequence, installed))
-	} else {
-		t.PreviousSequence = installed
 	}
-	if err := reserveSpace(root, int64(v.Manifest.Payloads[0].Size)*3+16<<20); err != nil {
+	installed := previousRelease.ReleaseSequence
+	if v.Manifest.ReleaseSequence <= installed {
+		return fail(stateDir, &t, fmt.Errorf("release sequence %d is not newer than installed sequence %d", v.Manifest.ReleaseSequence, installed))
+	}
+	t.PreviousSequence = installed
+	if readErr == nil {
+		t.PreviousRelease = &previousRelease
+	}
+	if err := reserveSpace(root, payloadBytes(v.Manifest.Payloads)*3+16<<20); err != nil {
 		return fail(stateDir, &t, err)
 	}
 
-	t.PackageSHA256, t.AppVersion, t.ReleaseSequence = v.PackageSHA256, v.Manifest.AppVersion, v.Manifest.ReleaseSequence
+	t.PackageSHA256, t.PayloadSHA256, t.AppVersion, t.ReleaseSequence = v.PackageSHA256, webPayload(v.Manifest).SHA256, v.Manifest.AppVersion, v.Manifest.ReleaseSequence
 	t.Progress, t.Message = 10, "升级包校验通过，正在准备暂存"
 	if err := saveTransaction(stateDir, &t); err != nil {
 		return err
@@ -427,9 +926,14 @@ func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, la
 	if err := os.MkdirAll(filepath.Dir(t.StagedPath), 0700); err != nil {
 		return fail(stateDir, &t, err)
 	}
-	if err := extractPayload(packagePath, v.Manifest.Payloads[0], t.StagedPath); err != nil {
+	if err := extractPayload(packagePath, webPayload(v.Manifest), t.StagedPath); err != nil {
 		return fail(stateDir, &t, err)
 	}
+	plugins, err := stageManagedAgentPlugins(packagePath, root, stageRoot, v.Manifest)
+	if err != nil {
+		return fail(stateDir, &t, err)
+	}
+	t.ManagedPlugins = plugins
 	if err := runValidation(t.StagedPath); err != nil {
 		return fail(stateDir, &t, fmt.Errorf("new web validation failed: %w", err))
 	}
@@ -438,7 +942,11 @@ func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, la
 		return err
 	}
 
-	t.Phase, t.Progress, t.Message = "quiescing", 45, "正在停止 A100 Web 服务；OpenClaw Gateway 保持运行"
+	quiesceMessage := "正在停止 A100 Web 服务；OpenClaw Gateway 保持运行"
+	if len(t.ManagedPlugins) > 0 {
+		quiesceMessage = "正在停止 A100 Web 和 OpenClaw Gateway，准备更新受管智能体插件"
+	}
+	t.Phase, t.Progress, t.Message = "quiescing", 45, quiesceMessage
 	if err := saveTransaction(stateDir, &t); err != nil {
 		return err
 	}
@@ -448,6 +956,7 @@ func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, la
 	if err := waitProcessExit(webPID, webStopTimeout); err != nil {
 		return fail(stateDir, &t, err)
 	}
+	gatewayStopped := false
 	// From this point every error must restore service as well as files.
 	// In particular, low disk space after stopping the Web must not strand it.
 	defer func() {
@@ -459,6 +968,12 @@ func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, la
 				err = fmt.Errorf("%w; recovery: %v", err, recoveryErr)
 			}
 			return
+		}
+		if gatewayStopped {
+			if restoreGatewayErr := controlGateway(launcher, "upgrade-start-gateway", t.WebUser); restoreGatewayErr != nil {
+				_ = fail(stateDir, &t, fmt.Errorf("%w; restore old Gateway: %v", err, restoreGatewayErr))
+				return
+			}
 		}
 		if restoreErr := startWeb(launcher, t.ID, t.WebUser, stateDir, t.WebAddress); restoreErr != nil {
 			_ = fail(stateDir, &t, fmt.Errorf("%w; restore old Web: %v", err, restoreErr))
@@ -473,8 +988,14 @@ func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, la
 		}
 		_ = fail(stateDir, &t, err)
 	}()
-	if err := reserveSpace(root, int64(v.Manifest.Payloads[0].Size)*2+8<<20); err != nil {
+	if err := reserveSpace(root, payloadBytes(v.Manifest.Payloads)*2+8<<20); err != nil {
 		return err
+	}
+	if len(t.ManagedPlugins) > 0 {
+		if err := controlGateway(launcher, "upgrade-stop-gateway", t.WebUser); err != nil {
+			return fmt.Errorf("stop OpenClaw Gateway for managed plugin update: %w", err)
+		}
+		gatewayStopped = true
 	}
 
 	live := filepath.Join(root, "bin", "a100-web")
@@ -482,6 +1003,9 @@ func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, la
 		return err
 	}
 	t.Phase, t.Progress, t.Message = "replacing", 60, "正在原子替换 A100 Web 程序"
+	if len(t.ManagedPlugins) > 0 {
+		t.Message = "正在原子替换 A100 Web 和受管智能体插件"
+	}
 	if err := saveTransaction(stateDir, &t); err != nil {
 		return err
 	}
@@ -500,6 +1024,18 @@ func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, la
 	if err := syncDir(filepath.Dir(live)); err != nil {
 		return rollback(root, stateDir, &t, launcher, err)
 	}
+	if err := activateManagedAgentPlugins(&t); err != nil {
+		return rollback(root, stateDir, &t, launcher, err)
+	}
+	if len(t.ManagedPlugins) > 0 {
+		t.Phase, t.Progress, t.Message = "restarting", 70, "正在启动 OpenClaw Gateway 并验证受管智能体插件"
+		if err := saveTransaction(stateDir, &t); err != nil {
+			return rollback(root, stateDir, &t, launcher, err)
+		}
+		if err := controlGateway(launcher, "upgrade-start-gateway", t.WebUser); err != nil {
+			return rollback(root, stateDir, &t, launcher, err)
+		}
+	}
 	t.Phase, t.Progress, t.Message = "restarting", 75, "正在启动新版本 A100 Web 服务"
 	if err := saveTransaction(stateDir, &t); err != nil {
 		return rollback(root, stateDir, &t, launcher, err)
@@ -510,7 +1046,7 @@ func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, la
 	if err := waitHealthy(healthURL, webHealthCheckTimeout); err != nil {
 		return rollback(root, stateDir, &t, launcher, err)
 	}
-	if err := saveInstalledReleaseSequence(stateDir, t.ReleaseSequence); err != nil {
+	if err := saveInstalledRelease(stateDir, &t, live); err != nil {
 		return rollback(root, stateDir, &t, launcher, err)
 	}
 	t.Phase, t.Progress, t.Message, t.CompletedAt = "committed", 100, "升级完成，新版本服务运行正常", now()
@@ -524,6 +1060,8 @@ func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, la
 	// are diagnostic only: a successful upgrade must never be rolled back after
 	// it has been committed.
 	if err := cleanupCommittedArtifacts(root, packagePath, &t); err != nil {
+		t.CleanupWarning = true
+		_ = saveTransaction(stateDir, &t)
 		appendTransactionLog(stateDir, &transaction{
 			ID: t.ID, Phase: "cleanup_warning", ErrorCode: "UPGRADE_CLEANUP_FAILED",
 		})
@@ -586,35 +1124,49 @@ func verifyPackage(packagePath, root, keyFile string) (verification, error) {
 	if err := verifySignature(manifestBytes, files["manifest.sig"], m.SigningKeyID, root, keyFile); err != nil {
 		return verification{}, err
 	}
-	if err := requireLocalToolProtocol(root, m.LocalToolProtocol); err != nil {
-		return verification{}, err
-	}
 	checks, err := parseChecksums(checksums)
 	if err != nil {
 		return verification{}, err
 	}
-	if len(files) != 4 || files["manifest.sig"] == nil {
+	if files["manifest.sig"] == nil {
+		return verification{}, errors.New("package signature is missing")
+	}
+	if m.OpenClawPolicy.Action == "factory-reset" {
+		return verifyFactoryResetPackage(packagePath, root, files, checks, m)
+	}
+	if err := validateManagedAgentPlugins(root, m); err != nil {
+		return verification{}, err
+	}
+	declared := map[string]payload{}
+	for _, p := range m.Payloads {
+		if checks[p.Path] != p.SHA256 || files[p.Path] == nil {
+			return verification{}, errors.New("payload checksum does not match manifest")
+		}
+		if _, exists := declared[p.Path]; exists {
+			return verification{}, errors.New("manifest contains duplicate payload path")
+		}
+		declared[p.Path] = p
+		digest, header, err := hashZip(files[p.Path], p.Size)
+		if err != nil {
+			return verification{}, fmt.Errorf("read package payload: %w", err)
+		}
+		if digest != p.SHA256 {
+			return verification{}, errors.New("payload checksum or size mismatch")
+		}
+		if p.Path == "payload/app/a100-web" {
+			if err := checkTargetBinary(header, m.Architecture); err != nil {
+				return verification{}, err
+			}
+		}
+	}
+	if len(checks) != len(declared) || len(files) != len(declared)+3 {
 		return verification{}, errors.New("package contains files outside the preserve whitelist")
 	}
-	if len(m.Payloads) != 1 || m.Payloads[0].Path != "payload/app/a100-web" {
-		return verification{}, errors.New("preserve package must contain exactly payload/app/a100-web")
-	}
-	p := m.Payloads[0]
-	if checks[p.Path] != p.SHA256 {
-		return verification{}, errors.New("payload checksum does not match manifest")
-	}
-	f := files[p.Path]
-	if f == nil {
-		return verification{}, errors.New("web payload is missing")
-	}
-	payloadDigest, header, err := hashZip(f, p.Size)
-	if err != nil {
-		return verification{}, fmt.Errorf("read web payload: %w", err)
-	}
-	if payloadDigest != p.SHA256 {
-		return verification{}, errors.New("web payload checksum or size mismatch")
-	}
-	if err := checkTargetBinary(header, m.Architecture); err != nil {
+	if !managedPluginDeclared(m, "a100-mail") {
+		if err := requireLocalToolProtocol(root, m.LocalToolProtocol); err != nil {
+			return verification{}, err
+		}
+	} else if err := requireStagedMailToolProtocol(files, m); err != nil {
 		return verification{}, err
 	}
 	packageDigest, err := fileSHA256(packagePath)
@@ -622,6 +1174,42 @@ func verifyPackage(packagePath, root, keyFile string) (verification, error) {
 		return verification{}, err
 	}
 	return verification{Manifest: m, PackageSHA256: packageDigest}, nil
+}
+
+func verifyFactoryResetPackage(packagePath, root string, files map[string]*zip.File, checks map[string]string, m manifest) (verification, error) {
+	if m.FactoryReset == nil {
+		return verification{}, errors.New("factory-reset package is missing its runtime archive declaration")
+	}
+	p := factoryRuntimePayload(m)
+	if p.Path == "" || m.FactoryReset.RuntimeArchive != p.Path || checks[p.Path] != p.SHA256 || files[p.Path] == nil {
+		return verification{}, errors.New("factory-reset runtime archive declaration is invalid")
+	}
+	if len(m.Payloads) != 1 || len(files) != 4 || len(checks) != 1 {
+		return verification{}, errors.New("package contains files outside the factory-reset whitelist")
+	}
+	if digest, _, err := hashZip(files[p.Path], p.Size); err != nil || digest != p.SHA256 {
+		if err != nil {
+			return verification{}, fmt.Errorf("read factory-reset archive: %w", err)
+		}
+		return verification{}, errors.New("factory-reset archive checksum or size mismatch")
+	}
+	if err := validateFactoryRuntimeArchive(files[p.Path], m.FactoryReset.ExpandedBytes); err != nil {
+		return verification{}, err
+	}
+	packageDigest, err := fileSHA256(packagePath)
+	if err != nil {
+		return verification{}, err
+	}
+	return verification{Manifest: m, PackageSHA256: packageDigest}, nil
+}
+
+func managedPluginDeclared(m manifest, id string) bool {
+	for _, plugin := range m.ManagedAgentPlugins {
+		if plugin.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 func validateManifest(m manifest) error {
@@ -640,8 +1228,14 @@ func validateManifest(m manifest) error {
 	if m.Architecture != "amd64" && m.Architecture != "arm64" {
 		return errors.New("manifest architecture is unsupported")
 	}
+	if m.OpenClawPolicy.Action == "factory-reset" {
+		return validateFactoryResetManifest(m)
+	}
 	if m.OpenClawPolicy.Action != "preserve" || !m.OpenClawPolicy.PreserveState {
-		return errors.New("replace-runtime packages are blocked by this helper version")
+		return errors.New("offline upgrade action is unsupported")
+	}
+	if m.FactoryReset != nil {
+		return errors.New("preserve package must not contain factory-reset data")
 	}
 	if m.StateMigrations.PlanID != "none" {
 		return errors.New("preserve package must not declare state migrations")
@@ -649,10 +1243,63 @@ func validateManifest(m manifest) error {
 	if len(m.Database.FromSchemas) != 1 || m.Database.FromSchemas[0] != m.Database.TargetSchema {
 		return errors.New("preserve package must keep the database schema unchanged")
 	}
-	if len(m.Payloads) != 1 || m.Payloads[0].SHA256 == "" || m.Payloads[0].Size <= 0 || m.Payloads[0].Size > 4<<30 {
+	if len(m.Payloads) == 0 || len(m.Payloads) > 4096 {
 		return errors.New("manifest payload declaration is invalid")
 	}
+	seen := map[string]bool{}
+	webFound := false
+	for _, p := range m.Payloads {
+		if p.Path == "" || p.SHA256 == "" || p.Size <= 0 || p.Size > 4<<30 || seen[p.Path] {
+			return errors.New("manifest payload declaration is invalid")
+		}
+		seen[p.Path] = true
+		if p.Path == "payload/app/a100-web" {
+			webFound = true
+			continue
+		}
+		if !strings.HasPrefix(p.Path, "payload/managed-agent-plugins/") || strings.Contains(p.Path, "..") {
+			return errors.New("manifest payload path is not allowed")
+		}
+	}
+	if !webFound {
+		return errors.New("preserve package is missing payload/app/a100-web")
+	}
 	return nil
+}
+
+func validateFactoryResetManifest(m manifest) error {
+	if m.MinimumUpgradeEngine < 4 {
+		return errors.New("factory-reset package requires upgrade helper version 4")
+	}
+	if m.OpenClawPolicy.PreserveState || m.FactoryReset == nil || !m.FactoryReset.DataReset {
+		return errors.New("factory-reset package must explicitly reset all application data")
+	}
+	if m.StateMigrations.PlanID != "factory-reset-v1" {
+		return errors.New("factory-reset package declares an unsupported reset plan")
+	}
+	if m.Database.TargetSchema < 1 || len(m.Database.FromSchemas) != 0 {
+		return errors.New("factory-reset package must not depend on an existing database schema")
+	}
+	if len(m.ManagedAgentPlugins) != 0 || len(m.Payloads) != 1 {
+		return errors.New("factory-reset package must contain exactly one runtime archive")
+	}
+	p := m.Payloads[0]
+	if p.Path != "payload/factory-runtime.tar.gz" || p.SHA256 == "" || p.Size <= 0 || p.Size > 8<<30 || m.FactoryReset.RuntimeArchive != p.Path || m.FactoryReset.ExpandedBytes <= 0 || m.FactoryReset.ExpandedBytes > 32<<30 {
+		return errors.New("factory-reset runtime archive declaration is invalid")
+	}
+	return nil
+}
+
+func factoryRuntimePayload(m manifest) payload {
+	if m.FactoryReset == nil {
+		return payload{}
+	}
+	for _, p := range m.Payloads {
+		if p.Path == m.FactoryReset.RuntimeArchive {
+			return p
+		}
+	}
+	return payload{}
 }
 
 func requireLocalToolProtocol(root string, required int) error {
@@ -673,6 +1320,106 @@ func requireLocalToolProtocol(root string, required int) error {
 		return fmt.Errorf("installed a100-mail protocol %d is incompatible with required protocol %d; install the matching full A100 Deb package first", metadata.A100.MailToolProtocol, required)
 	}
 	return nil
+}
+
+func validateManagedAgentPlugins(root string, m manifest) error {
+	if len(m.ManagedAgentPlugins) == 0 {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(root, "runtime", "managed-agent-plugins.json"))
+	if err != nil {
+		return fmt.Errorf("read managed Agent plugin registry: %w", err)
+	}
+	var registry managedAgentPluginRegistry
+	if err := json.Unmarshal(raw, &registry); err != nil || registry.FormatVersion != 1 {
+		return errors.New("managed Agent plugin registry is invalid")
+	}
+	allowed := map[string]bool{}
+	for _, entry := range registry.Plugins {
+		if entry.ID == "" || entry.SourceDir != filepath.ToSlash(filepath.Join("preinstalled-channel-plugins", entry.ID)) || entry.RuntimeDir != filepath.ToSlash(filepath.Join("data", "openclaw-state", "extensions", entry.ID)) {
+			return errors.New("managed Agent plugin registry contains an unsafe path")
+		}
+		allowed[entry.ID] = true
+	}
+	seen := map[string]bool{}
+	payloads := map[string]bool{}
+	for _, p := range m.Payloads {
+		payloads[p.Path] = true
+	}
+	for _, plugin := range m.ManagedAgentPlugins {
+		if plugin.ID == "" || plugin.Version == "" || plugin.PayloadPrefix != filepath.ToSlash(filepath.Join("payload", "managed-agent-plugins", plugin.ID)) || !allowed[plugin.ID] || seen[plugin.ID] {
+			return errors.New("package declares an unsupported managed Agent plugin")
+		}
+		seen[plugin.ID] = true
+		prefix := plugin.PayloadPrefix + "/"
+		hasPayload := false
+		for path := range payloads {
+			if strings.HasPrefix(path, prefix) {
+				hasPayload = true
+				continue
+			}
+			if strings.HasPrefix(path, "payload/managed-agent-plugins/") && !strings.HasPrefix(path, prefix) {
+				continue
+			}
+		}
+		if !hasPayload || !payloads[prefix+"package.json"] || !payloads[prefix+"openclaw.plugin.json"] {
+			return fmt.Errorf("managed Agent plugin %q payload is incomplete", plugin.ID)
+		}
+	}
+	for path := range payloads {
+		if !strings.HasPrefix(path, "payload/managed-agent-plugins/") {
+			continue
+		}
+		matched := false
+		for _, plugin := range m.ManagedAgentPlugins {
+			if strings.HasPrefix(path, plugin.PayloadPrefix+"/") {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return errors.New("package contains payload for an undeclared managed Agent plugin")
+		}
+	}
+	return nil
+}
+
+func requireStagedMailToolProtocol(files map[string]*zip.File, m manifest) error {
+	for _, plugin := range m.ManagedAgentPlugins {
+		if plugin.ID != "a100-mail" {
+			continue
+		}
+		raw, err := readZip(files[plugin.PayloadPrefix+"/package.json"], 1<<20)
+		if err != nil {
+			return fmt.Errorf("read staged a100-mail plugin protocol: %w", err)
+		}
+		var metadata struct {
+			A100 struct {
+				MailToolProtocol int `json:"mailToolProtocol"`
+			} `json:"a100"`
+		}
+		if json.Unmarshal(raw, &metadata) != nil || metadata.A100.MailToolProtocol != m.LocalToolProtocol {
+			return errors.New("staged a100-mail plugin protocol is incompatible with the package")
+		}
+	}
+	return nil
+}
+
+func payloadBytes(values []payload) int64 {
+	var total int64
+	for _, value := range values {
+		total += value.Size
+	}
+	return total
+}
+
+func webPayload(m manifest) payload {
+	for _, value := range m.Payloads {
+		if value.Path == "payload/app/a100-web" {
+			return value
+		}
+	}
+	return payload{}
 }
 
 func verifySignature(manifestBytes []byte, sigFile *zip.File, keyID, root, override string) error {
@@ -733,6 +1480,10 @@ func loadInstallationIdentity(stateDir string) (installation, error) {
 }
 
 func extractPayload(packagePath string, p payload, target string) error {
+	return extractPayloadFile(packagePath, p, target, 0755)
+}
+
+func extractPayloadFile(packagePath string, p payload, target string, mode os.FileMode) error {
 	file, err := os.Open(packagePath)
 	if err != nil {
 		return err
@@ -754,7 +1505,7 @@ func extractPayload(packagePath string, p payload, target string) error {
 			}
 			defer reader.Close()
 			temporary := target + ".tmp"
-			output, err := os.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
+			output, err := os.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 			if err != nil {
 				return err
 			}
@@ -766,7 +1517,7 @@ func extractPayload(packagePath string, p payload, target string) error {
 				_ = os.Remove(temporary)
 				return errors.New("payload changed after verification")
 			}
-			if err := os.Chmod(temporary, 0755); err != nil {
+			if err := os.Chmod(temporary, mode); err != nil {
 				_ = os.Remove(temporary)
 				return err
 			}
@@ -774,6 +1525,405 @@ func extractPayload(packagePath string, p payload, target string) error {
 		}
 	}
 	return errors.New("payload not found while staging")
+}
+
+func validateFactoryRuntimeArchive(file *zip.File, maximumExpandedBytes int64) error {
+	if maximumExpandedBytes <= 0 || maximumExpandedBytes > 32<<30 {
+		return errors.New("factory-reset expanded archive size is invalid")
+	}
+	reader, err := file.Open()
+	if err != nil {
+		return err
+	}
+	defer reader.Close()
+	gzipReader, err := gzip.NewReader(reader)
+	if err != nil {
+		return errors.New("factory-reset runtime archive is not gzip data")
+	}
+	defer gzipReader.Close()
+	archive := tar.NewReader(gzipReader)
+	var expanded int64
+	entries := 0
+	for {
+		header, err := archive.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("read factory-reset runtime archive: %w", err)
+		}
+		entries++
+		if entries > 200000 {
+			return errors.New("factory-reset runtime archive has too many entries")
+		}
+		if err := validateFactoryTarHeader(header); err != nil {
+			return err
+		}
+		if header.Typeflag == tar.TypeReg || header.Typeflag == tar.TypeRegA {
+			expanded += header.Size
+			if expanded > maximumExpandedBytes {
+				return errors.New("factory-reset runtime archive exceeds declared expanded size")
+			}
+			if _, err := io.Copy(io.Discard, io.LimitReader(archive, header.Size+1)); err != nil {
+				return err
+			}
+		}
+	}
+	if entries == 0 {
+		return errors.New("factory-reset runtime archive is empty")
+	}
+	return nil
+}
+
+func validateFactoryTarHeader(header *tar.Header) error {
+	name := strings.TrimSuffix(header.Name, "/")
+	if name == "" || strings.HasPrefix(header.Name, "/") || path.Clean(name) != name || strings.HasPrefix(name, "../") || name == ".." {
+		return errors.New("factory-reset runtime archive contains an unsafe path")
+	}
+	component := strings.Split(name, "/")[0]
+	allowed := false
+	for _, value := range factoryRuntimeComponents {
+		if component == value {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return fmt.Errorf("factory-reset runtime archive path %q is not managed", header.Name)
+	}
+	switch header.Typeflag {
+	case tar.TypeDir, tar.TypeReg, tar.TypeRegA:
+		if header.Linkname != "" {
+			return errors.New("factory-reset regular archive entry contains a link target")
+		}
+	case tar.TypeSymlink:
+		if header.Linkname == "" || path.IsAbs(header.Linkname) || path.Clean(header.Linkname) != header.Linkname {
+			return errors.New("factory-reset runtime archive contains an unsafe symbolic link")
+		}
+	case tar.TypeLink:
+		return errors.New("factory-reset runtime archive contains a hard link")
+	default:
+		return errors.New("factory-reset runtime archive contains an unsupported special file")
+	}
+	return nil
+}
+
+func stageFactoryRuntime(packagePath string, p payload, stageRoot string, expandedBytes int64) error {
+	file, err := os.Open(packagePath)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	zipReader, err := zip.NewReader(file, info.Size())
+	if err != nil {
+		return err
+	}
+	var payloadFile *zip.File
+	for _, candidate := range zipReader.File {
+		if filepath.ToSlash(candidate.Name) == p.Path {
+			payloadFile = candidate
+			break
+		}
+	}
+	if payloadFile == nil {
+		return errors.New("factory-reset runtime archive is missing while staging")
+	}
+	input, err := payloadFile.Open()
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	archiveHash := sha256.New()
+	hashedInput := io.TeeReader(input, archiveHash)
+	gzipReader, err := gzip.NewReader(hashedInput)
+	if err != nil {
+		return err
+	}
+	archive := tar.NewReader(gzipReader)
+	var expanded int64
+	for {
+		header, err := archive.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if err := validateFactoryTarHeader(header); err != nil {
+			return err
+		}
+		name := strings.TrimSuffix(header.Name, "/")
+		target := filepath.Join(stageRoot, filepath.FromSlash(name))
+		if !inside(stageRoot, target) {
+			return errors.New("factory-reset runtime archive escaped its stage")
+		}
+		if err := ensureSafeStageParent(stageRoot, target); err != nil {
+			return err
+		}
+		switch header.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(target, os.FileMode(header.Mode)&0777); err != nil {
+				return err
+			}
+		case tar.TypeSymlink:
+			if err := os.Symlink(header.Linkname, target); err != nil {
+				return err
+			}
+		case tar.TypeReg, tar.TypeRegA:
+			expanded += header.Size
+			if expanded > expandedBytes {
+				return errors.New("factory-reset runtime archive exceeds declared expanded size")
+			}
+			output, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, os.FileMode(header.Mode)&0777)
+			if err != nil {
+				return err
+			}
+			written, copyErr := io.Copy(output, io.LimitReader(archive, header.Size+1))
+			syncErr := output.Sync()
+			closeErr := output.Close()
+			if copyErr != nil || syncErr != nil || closeErr != nil || written != header.Size {
+				_ = os.Remove(target)
+				return errors.New("factory-reset runtime archive changed while staging")
+			}
+		}
+	}
+	if err := gzipReader.Close(); err != nil {
+		return err
+	}
+	// Re-read the payload digest while staging. The verified import directory
+	// is private, but this second check preserves the same TOCTOU protection as
+	// the single-file preserve extractor when the archive is reopened.
+	if _, err := io.Copy(io.Discard, hashedInput); err != nil {
+		return err
+	}
+	if hex.EncodeToString(archiveHash.Sum(nil)) != p.SHA256 {
+		return errors.New("factory-reset runtime archive changed after verification")
+	}
+	return validateFactoryStage(stageRoot)
+}
+
+func ensureSafeStageParent(root, target string) error {
+	directory := filepath.Dir(target)
+	relative, err := filepath.Rel(root, directory)
+	if err != nil {
+		return err
+	}
+	current := root
+	if relative == "." {
+		return nil
+	}
+	for _, item := range strings.Split(relative, string(os.PathSeparator)) {
+		current = filepath.Join(current, item)
+		info, err := os.Lstat(current)
+		if errors.Is(err, os.ErrNotExist) {
+			if err := os.Mkdir(current, 0755); err != nil && !errors.Is(err, os.ErrExist) {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("factory-reset runtime archive has an unsafe parent path")
+		}
+	}
+	return nil
+}
+
+func validateFactoryStage(stageRoot string) error {
+	for _, component := range factoryRuntimeComponents {
+		info, err := os.Lstat(filepath.Join(stageRoot, component))
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("factory-reset runtime is missing managed directory %q", component)
+		}
+	}
+	required := []string{
+		"bin/a100-web", "openclaw/bin/openclaw", "scripts/sta100.sh",
+		"runtime/upgrade-trusted-keys.json", "runtime/managed-agent-plugins.json",
+	}
+	for _, item := range required {
+		info, err := os.Lstat(filepath.Join(stageRoot, filepath.FromSlash(item)))
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("factory-reset runtime is missing required file %q", item)
+		}
+	}
+	header, err := os.ReadFile(filepath.Join(stageRoot, "bin", "a100-web"))
+	if err != nil {
+		return err
+	}
+	if err := checkTargetBinary(header, normalizedArch(runtime.GOARCH)); err != nil {
+		return err
+	}
+	if err := filepath.Walk(stageRoot, func(candidate string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return nil
+		}
+		resolved, err := filepath.EvalSymlinks(candidate)
+		if err != nil || !inside(stageRoot, resolved) {
+			return errors.New("factory-reset runtime contains a symbolic link outside its stage")
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return runValidation(filepath.Join(stageRoot, "bin", "a100-web"))
+}
+
+func stageManagedAgentPlugins(packagePath, root, stageRoot string, m manifest) ([]managedPluginTransaction, error) {
+	if len(m.ManagedAgentPlugins) == 0 {
+		return nil, nil
+	}
+	registryRaw, err := os.ReadFile(filepath.Join(root, "runtime", "managed-agent-plugins.json"))
+	if err != nil {
+		return nil, err
+	}
+	var registry managedAgentPluginRegistry
+	if err := json.Unmarshal(registryRaw, &registry); err != nil {
+		return nil, err
+	}
+	entries := map[string]struct{ SourceDir, RuntimeDir string }{}
+	for _, entry := range registry.Plugins {
+		entries[entry.ID] = struct{ SourceDir, RuntimeDir string }{entry.SourceDir, entry.RuntimeDir}
+	}
+	byPath := map[string]payload{}
+	for _, p := range m.Payloads {
+		byPath[p.Path] = p
+	}
+	transactions := make([]managedPluginTransaction, 0, len(m.ManagedAgentPlugins))
+	for _, plugin := range m.ManagedAgentPlugins {
+		entry, ok := entries[plugin.ID]
+		if !ok {
+			return nil, fmt.Errorf("managed Agent plugin %q is not installed", plugin.ID)
+		}
+		tx := managedPluginTransaction{
+			ID:            plugin.ID,
+			SourceLive:    filepath.Join(root, filepath.FromSlash(entry.SourceDir)),
+			RuntimeLive:   filepath.Join(root, filepath.FromSlash(entry.RuntimeDir)),
+			SourceStage:   filepath.Join(stageRoot, "stage", filepath.FromSlash(entry.SourceDir)),
+			RuntimeStage:  filepath.Join(stageRoot, "stage", filepath.FromSlash(entry.RuntimeDir)),
+			SourceBackup:  filepath.Join(stageRoot, "backup", filepath.FromSlash(entry.SourceDir)),
+			RuntimeBackup: filepath.Join(stageRoot, "backup", filepath.FromSlash(entry.RuntimeDir)),
+		}
+		for _, live := range []string{tx.SourceLive, tx.RuntimeLive} {
+			info, statErr := os.Lstat(live)
+			if statErr != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+				return nil, fmt.Errorf("managed Agent plugin %q live directory is unavailable or unsafe", plugin.ID)
+			}
+		}
+		prefix := plugin.PayloadPrefix + "/"
+		for path, p := range byPath {
+			if !strings.HasPrefix(path, prefix) {
+				continue
+			}
+			relative := strings.TrimPrefix(path, prefix)
+			if relative == "" || strings.Contains(relative, "..") {
+				return nil, errors.New("managed Agent plugin payload path is unsafe")
+			}
+			for _, targetRoot := range []string{tx.SourceStage, tx.RuntimeStage} {
+				target := filepath.Join(targetRoot, filepath.FromSlash(relative))
+				if !inside(targetRoot, target) {
+					return nil, errors.New("managed Agent plugin staging path escaped")
+				}
+				if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+					return nil, err
+				}
+				if err := extractPayloadFile(packagePath, p, target, 0644); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if err := validateStagedManagedAgentPlugin(tx, plugin, m.LocalToolProtocol); err != nil {
+			return nil, err
+		}
+		transactions = append(transactions, tx)
+	}
+	return transactions, nil
+}
+
+func validateStagedManagedAgentPlugin(tx managedPluginTransaction, plugin managedAgentPlugin, requiredProtocol int) error {
+	raw, err := os.ReadFile(filepath.Join(tx.RuntimeStage, "package.json"))
+	if err != nil {
+		return fmt.Errorf("read staged managed Agent plugin %q metadata: %w", plugin.ID, err)
+	}
+	var metadata struct {
+		Version string `json:"version"`
+		A100    struct {
+			MailToolProtocol int `json:"mailToolProtocol"`
+		} `json:"a100"`
+	}
+	if json.Unmarshal(raw, &metadata) != nil || metadata.Version != plugin.Version {
+		return fmt.Errorf("staged managed Agent plugin %q metadata does not match manifest", plugin.ID)
+	}
+	pluginRaw, err := os.ReadFile(filepath.Join(tx.RuntimeStage, "openclaw.plugin.json"))
+	if err != nil {
+		return fmt.Errorf("read staged managed Agent plugin %q definition: %w", plugin.ID, err)
+	}
+	var definition struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(pluginRaw, &definition) != nil || definition.ID != plugin.ID {
+		return fmt.Errorf("staged managed Agent plugin %q definition does not match manifest", plugin.ID)
+	}
+	if plugin.ID == "a100-mail" && metadata.A100.MailToolProtocol != requiredProtocol {
+		return errors.New("staged a100-mail plugin protocol is incompatible with the package")
+	}
+	return nil
+}
+
+func activateManagedAgentPlugins(t *transaction) error {
+	for _, plugin := range t.ManagedPlugins {
+		for _, pair := range [][2]string{{plugin.SourceLive, plugin.SourceBackup}, {plugin.RuntimeLive, plugin.RuntimeBackup}} {
+			if err := os.MkdirAll(filepath.Dir(pair[1]), 0700); err != nil {
+				return err
+			}
+			if err := os.Rename(pair[0], pair[1]); err != nil {
+				return fmt.Errorf("backup managed Agent plugin %q: %w", plugin.ID, err)
+			}
+			if err := syncDir(filepath.Dir(pair[0])); err != nil {
+				return err
+			}
+		}
+		for _, pair := range [][2]string{{plugin.SourceStage, plugin.SourceLive}, {plugin.RuntimeStage, plugin.RuntimeLive}} {
+			if err := os.Rename(pair[0], pair[1]); err != nil {
+				return fmt.Errorf("activate managed Agent plugin %q: %w", plugin.ID, err)
+			}
+			if err := syncDir(filepath.Dir(pair[1])); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func restoreManagedAgentPlugins(t *transaction) error {
+	for index := len(t.ManagedPlugins) - 1; index >= 0; index-- {
+		plugin := t.ManagedPlugins[index]
+		for _, pair := range [][2]string{{plugin.SourceBackup, plugin.SourceLive}, {plugin.RuntimeBackup, plugin.RuntimeLive}} {
+			if _, err := os.Stat(pair[0]); err != nil {
+				continue
+			}
+			failed := pair[1] + ".failed-" + t.ID
+			if err := os.Rename(pair[1], failed); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			if err := os.Rename(pair[0], pair[1]); err != nil {
+				return err
+			}
+			_ = os.RemoveAll(failed)
+			if err := syncDir(filepath.Dir(pair[1])); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func runValidation(binary string) error {
@@ -873,6 +2023,22 @@ func startWeb(launcher, transactionID, webUser, stateDir string, address ...stri
 	}
 	return nil
 }
+
+func controlGateway(launcher, command, webUser string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 210*time.Second)
+	defer cancel()
+	result := exec.CommandContext(ctx, launcher, command)
+	result.Env = append(os.Environ(), "STA100_OPEN_BROWSER=0", "A100_UPGRADE_WEB_USER="+webUser)
+	output, err := result.CombinedOutput()
+	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("%s timed out", command)
+		}
+		return fmt.Errorf("%s: %w: %s", command, err, strings.TrimSpace(string(output)))
+	}
+	return nil
+}
+
 func waitHealthy(url string, timeout time.Duration) error {
 	client := &http.Client{Timeout: 2 * time.Second}
 	until := time.Now().Add(timeout)
@@ -907,6 +2073,17 @@ func rollback(root, stateDir string, t *transaction, launcher string, cause erro
 	if err := stopOwnedWeb(root); err != nil {
 		return fail(stateDir, t, fmt.Errorf("%v; stop Web for rollback: %w", cause, err))
 	}
+	if len(t.ManagedPlugins) > 0 {
+		if err := controlGateway(launcher, "upgrade-stop-gateway", t.WebUser); err != nil {
+			return fail(stateDir, t, fmt.Errorf("%v; stop Gateway for plugin rollback: %w", cause, err))
+		}
+		if err := restoreManagedAgentPlugins(t); err != nil {
+			return fail(stateDir, t, fmt.Errorf("%v; restore managed Agent plugins: %w", cause, err))
+		}
+		if err := controlGateway(launcher, "upgrade-start-gateway", t.WebUser); err != nil {
+			return fail(stateDir, t, fmt.Errorf("%v; restart old Gateway: %w", cause, err))
+		}
+	}
 	// Keep the backup available until recovery is fully finished. Linking on
 	// the same filesystem uses no extra payload blocks, and the final rename
 	// atomically replaces the executable even after an interrupted rollback.
@@ -921,8 +2098,8 @@ func rollback(root, stateDir string, t *transaction, launcher string, cause erro
 	if err := syncDir(filepath.Dir(live)); err != nil {
 		return fail(stateDir, t, err)
 	}
-	if err := saveInstalledReleaseSequence(stateDir, t.PreviousSequence); err != nil {
-		return fail(stateDir, t, fmt.Errorf("restore old release sequence: %w", err))
+	if err := restoreInstalledRelease(stateDir, t.PreviousRelease, t.PreviousSequence, live); err != nil {
+		return fail(stateDir, t, fmt.Errorf("restore old release record: %w", err))
 	}
 	if err := startWeb(launcher, t.ID, t.WebUser, stateDir, t.WebAddress); err != nil {
 		return fail(stateDir, t, fmt.Errorf("%v; restart old Web: %w", cause, err))
@@ -977,6 +2154,9 @@ func recover(root, stateDir, launcher string) error {
 	if err != nil {
 		return err
 	}
+	if t.Action == "factory-reset" {
+		return recoverFactoryReset(root, stateDir, &t, launcher)
+	}
 	retryOldWeb := t.Phase == "failed" && t.ErrorCode == "UPGRADE_OLD_WEB_RESTART_FAILED"
 	retryRollback := t.Phase == "failed" && t.ErrorCode == "UPGRADE_ROLLBACK_FAILED"
 	if terminal(t.Phase) && !retryOldWeb && !retryRollback {
@@ -989,6 +2169,11 @@ func recover(root, stateDir, launcher string) error {
 			t.Message, t.ErrorCode = "升级失败，原程序已保留但服务恢复失败，请检查升级日志", "UPGRADE_OLD_WEB_RESTART_FAILED"
 			_ = saveTransaction(stateDir, &t)
 			return cause
+		}
+		if len(t.ManagedPlugins) > 0 {
+			if err := controlGateway(launcher, "upgrade-start-gateway", t.WebUser); err != nil {
+				return failRecovery(fmt.Errorf("restore old Gateway: %w", err))
+			}
 		}
 		if err := startWeb(launcher, t.ID, t.WebUser, stateDir, t.WebAddress); err != nil {
 			return failRecovery(err)
@@ -1005,6 +2190,44 @@ func recover(root, stateDir, launcher string) error {
 		return nil
 	}
 	return rollback(root, stateDir, &t, launcher, errors.New("interrupted upgrade recovered"))
+}
+
+func recoverFactoryReset(root, stateDir string, t *transaction, launcher string) error {
+	if terminal(t.Phase) && t.ErrorCode != "UPGRADE_ROLLBACK_FAILED" && t.ErrorCode != "UPGRADE_OLD_WEB_RESTART_FAILED" {
+		return nil
+	}
+	if factoryHasBackup(t) {
+		return rollbackFactoryReset(root, stateDir, t, launcher, errors.New("interrupted factory-reset upgrade recovered"), true)
+	}
+	// No managed directory has moved. The old runtime and data are still
+	// authoritative, so recovery only restores services that may have been
+	// stopped after the transaction reached its quiescing phase.
+	if err := controlGateway(launcher, "upgrade-start-gateway", t.WebUser); err != nil {
+		return fail(stateDir, t, fmt.Errorf("restore old Gateway: %w", err))
+	}
+	if err := startWeb(launcher, t.ID, t.WebUser, stateDir, t.WebAddress); err != nil {
+		return fail(stateDir, t, err)
+	}
+	if t.HealthURL != "" {
+		if err := waitHealthy(t.HealthURL, webHealthCheckTimeout); err != nil {
+			return fail(stateDir, t, err)
+		}
+	}
+	t.Phase, t.Progress, t.Message, t.CompletedAt, t.ErrorCode = "rolled_back", 100, "恢复出厂升级在替换前中断，已保留原版本和原数据", now(), "UPGRADE_ROLLED_BACK"
+	return saveTransaction(stateDir, t)
+}
+
+func factoryHasBackup(t *transaction) bool {
+	if t.Factory == nil {
+		return false
+	}
+	for _, component := range factoryRuntimeComponents {
+		if _, err := os.Lstat(filepath.Join(t.Factory.BackupRoot, component)); err == nil {
+			return true
+		}
+	}
+	_, err := os.Lstat(t.Factory.DataBackup)
+	return err == nil
 }
 func fail(stateDir string, t *transaction, cause error) error {
 	failurePhase := t.Phase
@@ -1055,21 +2278,42 @@ func cleanupCommittedArtifacts(root, packagePath string, t *transaction) error {
 	if t == nil || !validRequestedTransactionID(t.ID) {
 		return errors.New("committed transaction identifier is invalid")
 	}
-	incoming := filepath.Join(root, ".upgrade", "incoming", t.ID+".zip")
-	if filepath.Clean(packagePath) != incoming {
-		return errors.New("committed package is outside the managed incoming directory")
-	}
 	transactionDir := filepath.Join(root, ".upgrade", t.ID)
-	if !inside(root, incoming) || !inside(root, transactionDir) {
+	if !inside(root, transactionDir) {
 		return errors.New("committed artifacts are outside the application root")
 	}
-	if err := os.Remove(incoming); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove imported upgrade package: %w", err)
+	if err := removeManagedImportedPackage(root, packagePath, t.ID); err != nil {
+		return err
 	}
 	if err := os.RemoveAll(transactionDir); err != nil {
 		return fmt.Errorf("remove committed upgrade artifacts: %w", err)
 	}
 	return nil
+}
+
+// removeManagedImportedPackage removes only the two files allocated for this
+// transaction in the application's import directory. It never accepts an
+// arbitrary package path, which keeps cleanup safe even when the helper runs
+// with administrator privileges.
+func removeManagedImportedPackage(root, packagePath, transactionID string) error {
+	if !validRequestedTransactionID(transactionID) {
+		return errors.New("managed import transaction identifier is invalid")
+	}
+	incomingDir := filepath.Join(root, ".upgrade", "incoming")
+	managedPackage := filepath.Join(incomingDir, transactionID+".zip")
+	managedMetadata := filepath.Join(incomingDir, transactionID+".json")
+	if filepath.Clean(packagePath) != managedPackage {
+		return errors.New("package is outside the managed incoming directory")
+	}
+	if !inside(root, managedPackage) || !inside(root, managedMetadata) {
+		return errors.New("managed import artifacts are outside the application root")
+	}
+	for _, path := range []string{managedPackage, managedMetadata} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove managed imported upgrade artifact: %w", err)
+		}
+	}
+	return syncDir(incomingDir)
 }
 
 func normalizePaths(root, stateDir string) (string, string, error) {
@@ -1156,6 +2400,11 @@ func saveTransaction(state string, t *transaction) error {
 	if err := savePublicStatus(state, t); err != nil {
 		return err
 	}
+	if terminal(t.Phase) {
+		// Audit history is public and non-authoritative. A failure here must not
+		// undo a healthy program replacement or block recovery.
+		_ = savePublicHistory(state, t)
+	}
 	if err := syncDir(state); err != nil {
 		return err
 	}
@@ -1164,23 +2413,65 @@ func saveTransaction(state string, t *transaction) error {
 }
 
 func savePublicStatus(state string, t *transaction) error {
-	public := struct {
-		ID          string `json:"id"`
-		AppVersion  string `json:"appVersion"`
-		Action      string `json:"action"`
-		Phase       string `json:"phase"`
-		Progress    int    `json:"progress"`
-		Message     string `json:"message"`
-		StartedAt   string `json:"startedAt"`
-		UpdatedAt   string `json:"updatedAt"`
-		CompletedAt string `json:"completedAt,omitempty"`
-		ErrorCode   string `json:"errorCode,omitempty"`
-	}{t.ID, t.AppVersion, t.Action, t.Phase, t.Progress, t.Message, t.StartedAt, t.UpdatedAt, t.CompletedAt, t.ErrorCode}
-	raw, err := json.Marshal(public)
+	raw, err := json.Marshal(publicTransaction(t))
 	if err != nil {
 		return err
 	}
-	temporary := filepath.Join(state, "public-status.json.tmp")
+	return savePublicJSON(filepath.Join(state, "public-status.json"), raw)
+}
+
+func publicTransaction(t *transaction) any {
+	return struct {
+		ID             string `json:"id"`
+		AppVersion     string `json:"appVersion"`
+		Action         string `json:"action"`
+		Phase          string `json:"phase"`
+		Progress       int    `json:"progress"`
+		Message        string `json:"message"`
+		StartedAt      string `json:"startedAt"`
+		UpdatedAt      string `json:"updatedAt"`
+		CompletedAt    string `json:"completedAt,omitempty"`
+		ErrorCode      string `json:"errorCode,omitempty"`
+		CleanupWarning bool   `json:"cleanupWarning,omitempty"`
+	}{t.ID, t.AppVersion, t.Action, t.Phase, t.Progress, t.Message, t.StartedAt, t.UpdatedAt, t.CompletedAt, t.ErrorCode, t.CleanupWarning}
+}
+
+func savePublicHistory(state string, t *transaction) error {
+	path := filepath.Join(state, "upgrade-history.json")
+	var history []json.RawMessage
+	if raw, err := os.ReadFile(path); err == nil {
+		if err := json.Unmarshal(raw, &history); err != nil {
+			return fmt.Errorf("decode public upgrade history: %w", err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	entry, err := json.Marshal(publicTransaction(t))
+	if err != nil {
+		return err
+	}
+	updated := []json.RawMessage{entry}
+	for _, item := range history {
+		var previous struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(item, &previous) == nil && previous.ID == t.ID {
+			continue
+		}
+		updated = append(updated, item)
+		if len(updated) == 20 {
+			break
+		}
+	}
+	raw, err := json.Marshal(updated)
+	if err != nil {
+		return err
+	}
+	return savePublicJSON(path, raw)
+}
+
+func savePublicJSON(path string, raw []byte) error {
+	temporary := path + ".tmp"
 	if err := os.WriteFile(temporary, raw, 0644); err != nil {
 		return err
 	}
@@ -1192,7 +2483,10 @@ func savePublicStatus(state string, t *transaction) error {
 	if err := syncFile(temporary); err != nil {
 		return err
 	}
-	return os.Rename(temporary, filepath.Join(state, "public-status.json"))
+	if err := os.Rename(temporary, path); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(path))
 }
 
 // appendTransactionLog is intentionally best-effort. A diagnostic write must
@@ -1211,7 +2505,7 @@ func appendTransactionLog(state string, t *transaction) {
 		return
 	}
 	level := "INFO"
-	if t.Phase == "failed" || t.Phase == "rolled_back" || strings.HasPrefix(t.Phase, "start_rejected_") {
+	if t.Phase == "failed" || t.Phase == "rolled_back" || t.Phase == "cleanup_warning" || strings.HasPrefix(t.Phase, "start_rejected_") {
 		level = "WARN"
 	}
 	_, _ = fmt.Fprintf(file, "%s [%s] transaction=%s phase=%s progress=%d error_code=%s errno=%d\n", time.Now().Format("2006-01-02 15:04:05"), level, t.ID, t.Phase, t.Progress, t.ErrorCode, t.SystemErrno)
@@ -1227,27 +2521,55 @@ func readTransaction(state string) (transaction, error) {
 }
 
 func installedReleaseSequence(state string) (int64, error) {
-	raw, err := os.ReadFile(filepath.Join(state, "installed-release.json"))
+	record, err := loadInstalledRelease(state)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
 	}
 	if err != nil {
 		return 0, err
 	}
-	var record struct {
-		ReleaseSequence int64 `json:"releaseSequence"`
-	}
-	if err := json.Unmarshal(raw, &record); err != nil {
-		return 0, fmt.Errorf("decode installed release record: %w", err)
-	}
 	return record.ReleaseSequence, nil
 }
 
-func saveInstalledReleaseSequence(state string, sequence int64) error {
-	raw, err := json.Marshal(struct {
-		ReleaseSequence int64  `json:"releaseSequence"`
-		InstalledAt     string `json:"installedAt"`
-	}{sequence, now()})
+func loadInstalledRelease(state string) (installedRelease, error) {
+	var record installedRelease
+	raw, err := os.ReadFile(filepath.Join(state, "installed-release.json"))
+	if err != nil {
+		return record, err
+	}
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return record, fmt.Errorf("decode installed release record: %w", err)
+	}
+	return record, nil
+}
+
+func saveInstalledRelease(state string, t *transaction, binary string) error {
+	digest, err := fileSHA256(binary)
+	if err != nil {
+		return fmt.Errorf("hash installed web binary: %w", err)
+	}
+	record := installedRelease{
+		AppVersion: t.AppVersion, ReleaseSequence: t.ReleaseSequence, PackageSHA256: t.PackageSHA256,
+		PayloadSHA256: t.PayloadSHA256, BinarySHA256: digest, InstalledAt: now(),
+	}
+	return saveInstalledReleaseRecord(state, record)
+}
+
+func restoreInstalledRelease(state string, previous *installedRelease, sequence int64, binary string) error {
+	digest, err := fileSHA256(binary)
+	if err != nil {
+		return fmt.Errorf("hash restored web binary: %w", err)
+	}
+	record := installedRelease{ReleaseSequence: sequence, BinarySHA256: digest, InstalledAt: now()}
+	if previous != nil {
+		record = *previous
+		record.BinarySHA256 = digest
+	}
+	return saveInstalledReleaseRecord(state, record)
+}
+
+func saveInstalledReleaseRecord(state string, record installedRelease) error {
+	raw, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
@@ -1261,7 +2583,14 @@ func saveInstalledReleaseSequence(state string, sequence int64) error {
 	if err := os.Rename(temporary, filepath.Join(state, "installed-release.json")); err != nil {
 		return err
 	}
-	return syncDir(state)
+	if err := syncDir(state); err != nil {
+		return err
+	}
+	// The private record is authoritative for release sequencing. The public
+	// copy is diagnostic only and must not trigger a rollback after health has
+	// already been verified.
+	_ = savePublicJSON(filepath.Join(state, "installed-release-public.json"), raw)
+	return nil
 }
 func syncFile(path string) error {
 	f, err := os.Open(path)
@@ -1353,8 +2682,8 @@ func parseChecksums(raw []byte) (map[string]string, error) {
 		}
 		values[fields[1]] = fields[0]
 	}
-	if len(values) != 1 {
-		return nil, errors.New("checksums file does not match preserve package")
+	if len(values) == 0 || len(values) > 4096 {
+		return nil, errors.New("checksums file has an invalid entry count")
 	}
 	return values, nil
 }

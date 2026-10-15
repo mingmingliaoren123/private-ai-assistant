@@ -830,25 +830,55 @@ func mergeOpenClawMailAccounts(local []MailAccount) []MailAccount {
 	return local
 }
 
+type mailAccountValidationError struct {
+	Field   string
+	Message string
+}
+
+func (e *mailAccountValidationError) Error() string { return e.Message }
+
+func invalidMailAccount(field, message string) error {
+	return &mailAccountValidationError{Field: field, Message: message}
+}
+
 func validateMailAccount(a MailAccount) error {
 	a.Protocol = strings.ToLower(strings.TrimSpace(a.Protocol))
 	if a.Address == "" || a.Username == "" || a.IMAPHost == "" || a.SMTPHost == "" {
-		return errors.New("邮箱地址、用户名、IMAP 和 SMTP 主机不能为空")
+		if a.Address == "" {
+			return invalidMailAccount("address", "邮箱地址不能为空")
+		}
+		if !emailAddressPattern.MatchString(a.Address) {
+			return invalidMailAccount("address", "邮箱地址格式无效")
+		}
+		if a.Username == "" {
+			return invalidMailAccount("username", "用户名不能为空")
+		}
+		if a.IMAPHost == "" {
+			return invalidMailAccount("imapHost", "IMAP 主机不能为空")
+		}
+		return invalidMailAccount("smtpHost", "SMTP 主机不能为空")
+	}
+	if !emailAddressPattern.MatchString(a.Address) {
+		return invalidMailAccount("address", "邮箱地址格式无效")
 	}
 	if a.Protocol != "imap" {
-		return errors.New("邮箱智能体目前只支持 IMAP 收件")
+		return invalidMailAccount("protocol", "邮箱智能体目前只支持 IMAP 收件")
 	}
 	if a.Backend != "" && a.Backend != "auto" && a.Backend != "himalaya" && a.Backend != "adapter" && a.Backend != "controlled-script" {
-		return errors.New("邮箱后端仅支持 auto、himalaya、adapter 或 controlled-script")
+		return invalidMailAccount("backend", "邮箱后端仅支持 auto、himalaya、adapter 或 controlled-script")
 	}
-	for _, p := range []int{a.IMAPPort, a.SMTPPort} {
-		if p < 1 || p > 65535 {
-			return errors.New("邮箱端口无效")
-		}
+	if a.IMAPPort < 1 || a.IMAPPort > 65535 {
+		return invalidMailAccount("imapPort", "IMAP 端口无效")
+	}
+	if a.SMTPPort < 1 || a.SMTPPort > 65535 {
+		return invalidMailAccount("smtpPort", "SMTP 端口无效")
 	}
 	valid := func(v string) bool { return v == "tls" || v == "starttls" || v == "none" }
-	if !valid(a.IMAPSecurity) || !valid(a.SMTPSecurity) {
-		return errors.New("安全方式仅支持 TLS、STARTTLS 或无加密")
+	if !valid(a.IMAPSecurity) {
+		return invalidMailAccount("imapSecurity", "IMAP 安全方式仅支持 TLS、STARTTLS 或无加密")
+	}
+	if !valid(a.SMTPSecurity) {
+		return invalidMailAccount("smtpSecurity", "SMTP 安全方式仅支持 TLS、STARTTLS 或无加密")
 	}
 	return nil
 }
@@ -1558,7 +1588,12 @@ func (a *businessAPI) mailAgentSaveAccount(w http.ResponseWriter, r *http.Reques
 	account.ID = id
 	normalizeMailAccount(&account)
 	if err := validateMailAccount(account); err != nil {
-		writeAPIError(w, http.StatusBadRequest, "MAIL_ACCOUNT_INVALID", err.Error())
+		details := map[string]any{}
+		var validation *mailAccountValidationError
+		if errors.As(err, &validation) {
+			details["field"] = validation.Field
+		}
+		writeAPIErrorDetails(w, http.StatusBadRequest, "MAIL_ACCOUNT_INVALID", err.Error(), details)
 		return
 	}
 	if account.Label == "" {

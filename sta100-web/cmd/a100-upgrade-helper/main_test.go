@@ -1,7 +1,9 @@
 package main
 
 import (
+	"archive/tar"
 	"archive/zip"
+	"compress/gzip"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -35,6 +37,26 @@ func TestVerifyPackageAcceptsSignedPreservePackage(t *testing.T) {
 	}
 	if len(public) != ed25519.PublicKeySize {
 		t.Fatal("test key was not generated")
+	}
+}
+
+func TestVerifyPackageAcceptsSignedFactoryResetPackage(t *testing.T) {
+	root := t.TempDir()
+	packagePath := makeSignedFactoryResetPackage(t, root, "bin/a100-web")
+	verification, err := verifyPackage(packagePath, root, "")
+	if err != nil {
+		t.Fatalf("verifyPackage() error = %v", err)
+	}
+	if verification.Manifest.OpenClawPolicy.Action != "factory-reset" || verification.Manifest.FactoryReset == nil {
+		t.Fatalf("factory-reset manifest was not preserved: %#v", verification.Manifest)
+	}
+}
+
+func TestVerifyPackageRejectsFactoryArchivePathEscape(t *testing.T) {
+	root := t.TempDir()
+	packagePath := makeSignedFactoryResetPackage(t, root, "../outside")
+	if _, err := verifyPackage(packagePath, root, ""); err == nil {
+		t.Fatal("verifyPackage() accepted a factory runtime path escape")
 	}
 }
 
@@ -149,6 +171,108 @@ func TestSaveTransactionWritesRedactedHelperLog(t *testing.T) {
 	}
 }
 
+func TestCommittedCleanupRemovesImportMetadata(t *testing.T) {
+	root := t.TempDir()
+	const id = "0123456789abcdef01234567"
+	incoming := filepath.Join(root, ".upgrade", "incoming")
+	transactionDir := filepath.Join(root, ".upgrade", id)
+	if err := os.MkdirAll(transactionDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	packagePath := filepath.Join(incoming, id+".zip")
+	if err := os.MkdirAll(incoming, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{packagePath, filepath.Join(incoming, id+".json")} {
+		if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cleanupCommittedArtifacts(root, packagePath, &transaction{ID: id}); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{packagePath, filepath.Join(incoming, id+".json"), transactionDir} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("committed artifact remains at %s: %v", path, err)
+		}
+	}
+}
+
+func TestFailedImportCleanupRemovesOnlyManagedImportArtifacts(t *testing.T) {
+	root := t.TempDir()
+	const id = "0123456789abcdef01234567"
+	incoming := filepath.Join(root, ".upgrade", "incoming")
+	transactionDir := filepath.Join(root, ".upgrade", id)
+	if err := os.MkdirAll(transactionDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	packagePath := filepath.Join(incoming, id+".zip")
+	if err := os.MkdirAll(incoming, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{packagePath, filepath.Join(incoming, id+".json")} {
+		if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(incoming, "unrelated.zip"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeManagedImportedPackage(root, packagePath, id); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{packagePath, filepath.Join(incoming, id+".json")} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("failed import artifact remains at %s: %v", path, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(incoming, "unrelated.zip")); err != nil {
+		t.Fatalf("unrelated import was removed: %v", err)
+	}
+	if _, err := os.Stat(transactionDir); err != nil {
+		t.Fatalf("failure evidence directory was removed: %v", err)
+	}
+}
+
+func TestFailedImportCleanupRejectsUnmanagedPackagePath(t *testing.T) {
+	root := t.TempDir()
+	const id = "0123456789abcdef01234567"
+	outside := filepath.Join(t.TempDir(), "outside.zip")
+	if err := os.WriteFile(outside, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeManagedImportedPackage(root, outside, id); err == nil {
+		t.Fatal("unmanaged package path was accepted")
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatalf("unmanaged package was removed: %v", err)
+	}
+}
+
+func TestTerminalTransactionsKeepBoundedPublicHistory(t *testing.T) {
+	state := t.TempDir()
+	for index := 0; index < 21; index++ {
+		tx := transaction{ID: fmt.Sprintf("%024x", index), Phase: "committed", Progress: 100, Error: "private diagnostic"}
+		if err := saveTransaction(state, &tx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(state, "upgrade-history.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var history []map[string]any
+	if err := json.Unmarshal(raw, &history); err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 20 || history[0]["id"] != fmt.Sprintf("%024x", 20) {
+		t.Fatalf("history = %#v", history)
+	}
+	if strings.Contains(string(raw), "private diagnostic") {
+		t.Fatalf("public history exposed private diagnostics: %s", raw)
+	}
+}
+
 func TestInstallPreserveMarksAcceptedTransactionFailedBeforeWebStops(t *testing.T) {
 	root := t.TempDir()
 	state := filepath.Join(root, ".upgrade", "state")
@@ -187,6 +311,107 @@ func TestVerifyPackageRejectsMismatchedMailToolProtocol(t *testing.T) {
 	writeMailToolProtocol(t, root, 1)
 	if _, err := verifyPackage(packagePath, root, ""); err == nil {
 		t.Fatal("verifyPackage() accepted a mismatched installed mail tool protocol")
+	}
+}
+
+func TestValidateManagedAgentPluginsRejectsUnregisteredPlugin(t *testing.T) {
+	root := t.TempDir()
+	writeManagedPluginRegistry(t, root)
+	m := manifest{ManagedAgentPlugins: []managedAgentPlugin{{ID: "not-registered", Version: "1.0.0", PayloadPrefix: "payload/managed-agent-plugins/not-registered"}}, Payloads: []payload{{Path: "payload/managed-agent-plugins/not-registered/package.json"}, {Path: "payload/managed-agent-plugins/not-registered/openclaw.plugin.json"}}}
+	if err := validateManagedAgentPlugins(root, m); err == nil {
+		t.Fatal("unregistered managed Agent plugin was accepted")
+	}
+}
+
+func TestManagedAgentPluginActivationAndRestore(t *testing.T) {
+	root := t.TempDir()
+	stage := filepath.Join(root, ".upgrade", "0123456789abcdef01234567")
+	plugin := managedPluginTransaction{
+		ID:            "a100-mail",
+		SourceLive:    filepath.Join(root, "preinstalled-channel-plugins", "a100-mail"),
+		RuntimeLive:   filepath.Join(root, "data", "openclaw-state", "extensions", "a100-mail"),
+		SourceStage:   filepath.Join(stage, "stage", "preinstalled-channel-plugins", "a100-mail"),
+		RuntimeStage:  filepath.Join(stage, "stage", "data", "openclaw-state", "extensions", "a100-mail"),
+		SourceBackup:  filepath.Join(stage, "backup", "preinstalled-channel-plugins", "a100-mail"),
+		RuntimeBackup: filepath.Join(stage, "backup", "data", "openclaw-state", "extensions", "a100-mail"),
+	}
+	for _, pair := range [][2]string{{plugin.SourceLive, "old-source"}, {plugin.RuntimeLive, "old-runtime"}, {plugin.SourceStage, "new-source"}, {plugin.RuntimeStage, "new-runtime"}} {
+		if err := os.MkdirAll(pair[0], 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(pair[0], "marker"), []byte(pair[1]), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx := transaction{ID: "0123456789abcdef01234567", ManagedPlugins: []managedPluginTransaction{plugin}}
+	if err := activateManagedAgentPlugins(&tx); err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range [][2]string{{plugin.SourceLive, "new-source"}, {plugin.RuntimeLive, "new-runtime"}} {
+		content, err := os.ReadFile(filepath.Join(pair[0], "marker"))
+		if err != nil || string(content) != pair[1] {
+			t.Fatalf("activated %s = %q, %v", pair[0], content, err)
+		}
+	}
+	if err := restoreManagedAgentPlugins(&tx); err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range [][2]string{{plugin.SourceLive, "old-source"}, {plugin.RuntimeLive, "old-runtime"}} {
+		content, err := os.ReadFile(filepath.Join(pair[0], "marker"))
+		if err != nil || string(content) != pair[1] {
+			t.Fatalf("restored %s = %q, %v", pair[0], content, err)
+		}
+	}
+}
+
+func TestActivateFactoryRuntimeMovesOnlyManagedDirectoriesAndData(t *testing.T) {
+	root := t.TempDir()
+	id := "0123456789abcdef01234567"
+	stageBase := filepath.Join(root, ".upgrade", id)
+	transaction := transaction{ID: id, Factory: &factoryTransaction{
+		StageRoot:  filepath.Join(stageBase, "stage"),
+		BackupRoot: filepath.Join(stageBase, "backup"),
+		DataBackup: filepath.Join(stageBase, "backup", "data"),
+	}}
+	if err := os.MkdirAll(filepath.Join(root, ".upgrade", "state"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, component := range factoryRuntimeComponents {
+		for directory, marker := range map[string]string{
+			filepath.Join(root, component):                          "old-" + component,
+			filepath.Join(transaction.Factory.StageRoot, component): "new-" + component,
+		} {
+			if err := os.MkdirAll(directory, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(directory, "marker"), []byte(marker), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(root, "data"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "data", "marker"), []byte("old-data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := activateFactoryRuntime(root, &transaction); err != nil {
+		t.Fatal(err)
+	}
+	for _, component := range factoryRuntimeComponents {
+		for directory, want := range map[string]string{
+			filepath.Join(root, component, "marker"):                           "new-" + component,
+			filepath.Join(transaction.Factory.BackupRoot, component, "marker"): "old-" + component,
+		} {
+			actual, err := os.ReadFile(directory)
+			if err != nil || string(actual) != want {
+				t.Fatalf("%s = %q, %v; want %q", directory, actual, err, want)
+			}
+		}
+	}
+	actual, err := os.ReadFile(filepath.Join(transaction.Factory.DataBackup, "marker"))
+	if err != nil || string(actual) != "old-data" || !transaction.Factory.DataMoved {
+		t.Fatalf("data backup = %q, moved=%v, err=%v", actual, transaction.Factory.DataMoved, err)
 	}
 }
 
@@ -259,6 +484,78 @@ func makeSignedPackage(t *testing.T, root string, extra bool, binaryPath ...stri
 	return private, public, packagePath
 }
 
+func makeSignedFactoryResetPackage(t *testing.T, root, archivePath string) string {
+	t.Helper()
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "runtime"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := json.Marshal(trustedKeyFile{Keys: []trustedKey{{ID: "test-key", PublicKey: base64.StdEncoding.EncodeToString(public)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "runtime", "upgrade-trusted-keys.json"), keys, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var archiveData strings.Builder
+	gzipWriter := gzip.NewWriter(&archiveData)
+	tarWriter := tar.NewWriter(gzipWriter)
+	data := []byte("fixture")
+	if err := tarWriter.WriteHeader(&tar.Header{Name: archivePath, Mode: 0755, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tarWriter.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := tarWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gzipWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	payloadData := []byte(archiveData.String())
+	p := payload{Path: "payload/factory-runtime.tar.gz", SHA256: sha256Text(payloadData), Size: int64(len(payloadData))}
+	checksums := []byte(p.SHA256 + "  " + p.Path + "\n")
+	m := manifest{PackageType: "a100-offline-upgrade", FormatVersion: 1, AppVersion: "1.0.1", ReleaseSequence: 2, Architecture: normalizedArch(runtime.GOARCH), CustomerProfile: "anfu", MinimumUpgradeEngine: 4, LocalToolProtocol: 2, SigningKeyID: "test-key", ChecksumsSHA256: sha256Text(checksums), Payloads: []payload{p}, FactoryReset: &factoryResetSpec{RuntimeArchive: p.Path, ExpandedBytes: 1024, DataReset: true}}
+	m.OpenClawPolicy.Action, m.OpenClawPolicy.PreserveState = "factory-reset", false
+	m.StateMigrations.PlanID = "factory-reset-v1"
+	m.Database.FromSchemas, m.Database.TargetSchema = []int{}, 1
+	manifestBytes, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packagePath := filepath.Join(root, "factory-reset.zip")
+	file, err := os.Create(packagePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := zip.NewWriter(file)
+	for name, content := range map[string][]byte{
+		"manifest.json":    manifestBytes,
+		"manifest.sig":     []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(private, manifestBytes)) + "\n"),
+		"checksums.sha256": checksums,
+		p.Path:             payloadData,
+	} {
+		entry, err := writer.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := entry.Write(content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return packagePath
+}
+
 func writeMailToolProtocol(t *testing.T, root string, protocol int) {
 	t.Helper()
 	directory := filepath.Join(root, "data", "openclaw-state", "extensions", "a100-mail")
@@ -267,6 +564,18 @@ func writeMailToolProtocol(t *testing.T, root string, protocol int) {
 	}
 	content := []byte(`{"a100":{"mailToolProtocol":` + fmt.Sprint(protocol) + `}}`)
 	if err := os.WriteFile(filepath.Join(directory, "package.json"), content, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeManagedPluginRegistry(t *testing.T, root string) {
+	t.Helper()
+	directory := filepath.Join(root, "runtime")
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	content := []byte(`{"formatVersion":1,"plugins":[{"id":"a100-mail","sourceDir":"preinstalled-channel-plugins/a100-mail","runtimeDir":"data/openclaw-state/extensions/a100-mail","requiresLocalToolProtocol":true}]}`)
+	if err := os.WriteFile(filepath.Join(directory, "managed-agent-plugins.json"), content, 0600); err != nil {
 		t.Fatal(err)
 	}
 }

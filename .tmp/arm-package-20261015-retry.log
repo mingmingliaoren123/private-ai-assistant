@@ -1,0 +1,15 @@
+release configuration validated: /home/soft/gitdir/private-ai-assistant/config/release-package.json
+output directory: /home/soft/gitdir/private-ai-assistant/release
+Deb target: /home/soft/gitdir/private-ai-assistant/release/a100-private-ai-assistant_1.0.0_arm64.deb
+offline upgrade target: /home/soft/gitdir/private-ai-assistant/release/a100-private-ai-assistant-1.0.1-anfu-linux-arm64-upgrade-1.zip
+factory-reset target: /home/soft/gitdir/private-ai-assistant/release/a100-private-ai-assistant-1.0.1-anfu-linux-arm64-factory-reset-1.zip
+building latest repository code...
+233M	/home/soft/gitdir/private-ai-assistant/.tmp/package-from-config.mjqKLl/source/.deps/openclaw/linux-arm64
+staging OpenClaw production files...
+/home/soft/gitdir/private-ai-assistant/.tmp/package-from-config.mjqKLl/output/a100-private-ai-assistant_1.0.0_arm64.deb
+/home/soft/gitdir/private-ai-assistant/.tmp/package-from-config.mjqKLl/output/a100-private-ai-assistant-1.0.1-anfu-linux-arm64-upgrade-1.zip
+/home/soft/gitdir/private-ai-assistant/.tmp/package-from-config.mjqKLl/output/a100-private-ai-assistant-1.0.1-anfu-linux-arm64-factory-reset-1.zip
+0946492b9ef5b6a24d7839a525cd13a76d863057ee02476e3632361ae94dea26  /home/soft/gitdir/private-ai-assistant/release/a100-private-ai-assistant_1.0.0_arm64.deb
+b40583f5bdab0e6665d0596de2987a6fccaa97602901d679fbc41a23b4321efa  /home/soft/gitdir/private-ai-assistant/release/a100-private-ai-assistant-1.0.1-anfu-linux-arm64-upgrade-1.zip
+9111cb7ae4110391dee6c7fb5795c3ffa72725e18397ee525bb65ae9de59ba77  /home/soft/gitdir/private-ai-assistant/release/a100-private-ai-assistant-1.0.1-anfu-linux-arm64-factory-reset-1.zip
+release packaging completed

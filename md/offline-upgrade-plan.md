@@ -13,12 +13,12 @@
 
 ### 1.1 实施范围与就绪结论
 
-本方案的架构决策已经确定，并已实现首期 `preserve` 基础代码：独立 Helper、签名包校验、上传确认、事务状态、同文件系统暂存、Web 二进制原子替换、回滚和启动围栏。`replace-runtime` 仍明确拒绝。代码完成与对客户开放升级仍是两个不同门槛：
+本方案的架构决策已经确定，并已实现首期 `preserve` 基础代码：独立 Helper、签名包校验、上传确认、事务状态、同文件系统暂存、Web 二进制原子替换、回滚和启动围栏。`preserve` 可选更新受管 Agent 插件清单中的插件源与运行副本，但不更新 OpenClaw 本体、Node 依赖或通道插件。`replace-runtime` 仍明确拒绝。代码完成与对客户开放升级仍是两个不同门槛：
 
 | 阶段 | 可做的事 | 放行条件 |
 | --- | --- | --- |
 | 基础编码 | 版本读取、Helper、事务存储、签名校验、升级保护、只读验收和页面状态 | 已实现首期代码；持续按第 13 节完成自动化与实机验证。 |
-| `preserve` 内部验证 | 仅替换 `bin/a100-web` | 启动围栏、Web 所有者恢复、`planId: none` 约束、Gateway/API 契约和 AMD64/ARM64 断电/回滚测试均通过。 |
+| `preserve` 内部验证 | 替换 `bin/a100-web`，可选替换受管 Agent 插件 | 启动围栏、Web/Gateway 所有者恢复、插件双目录回滚、`planId: none` 约束、Gateway/API 契约和 AMD64/ARM64 断电/回滚测试均通过。 |
 | `preserve` 正式发布 | 常规 A100 应用升级 | 内部验证通过，且目标安装已完成稳定组件迁移。 |
 | `replace-runtime` | 替换 OpenClaw 与受管插件 | 除 `preserve` 条件外，必须完成程序目录无写入改造、受管插件迁移、状态快照和跨版本回滚验证。 |
 
@@ -96,7 +96,7 @@ Helper 与 Web 在 Deb 、便携版中都使用完全相同的应用内布局，
 
 单文件覆盖可由一次原子重命名完成。多目录运行时替换无法作为一个文件系统操作整体原子完成，因此必须在所有相关服务停止后按固定顺序执行“旧目录重命名到备份 -> 暂存目录重命名到原路径”，每一步写入并 `fsync` 事务状态；任一步失败或断电，`recover` 根据记录恢复所有已移动组件。恢复完成前，启动器和 systemd 不得启动 Web/Gateway。
 
-用户状态始终位于允许覆盖范围外的受控数据目录，缓存使用独立的、带运行时指纹的目录，规则见第 5.1 节。`preserve` 仅覆盖 `bin/a100-web`，不写入 OpenClaw 程序、插件或配置，因此 Gateway 可以继续运行；其对本地 A100 工具的调用边界、失败语义和重试规则必须遵循第 3.1 与第 7.1.1 节，不能据此承诺所有外部对话在 Web 短暂停机内均可完成。
+用户状态始终位于允许覆盖范围外的受控数据目录，缓存使用独立的、带运行时指纹的目录，规则见第 5.1 节。普通 `preserve` 仅覆盖 `bin/a100-web`，Gateway 可以继续运行；若签名包明确声明受管 Agent 插件，则只允许覆盖清单列出的插件源和运行副本，并短暂重启 Gateway。两种情况都不得写入 OpenClaw 程序、Node 依赖、通道插件、插件配置或用户状态；其对本地 A100 工具的调用边界、失败语义和重试规则必须遵循第 3.1 与第 7.1.1 节，不能据此承诺所有外部对话在 Web 短暂停机内均可完成。
 
 完整安装时必须创建安装身份记录 `<release-root>/.upgrade/state/installation.json`。记录至少包含 `installationId`、`customerProfile`、`architecture`、初始完整安装包摘要、受信任签名密钥 ID、原程序根目录和创建时间。Deb 记录由 root 持有且不可由服务用户写入；便携版由安装目录所有者持有。Helper 只信任该记录，不得把可变的 `assets/branding.json` 作为客户类型或安装身份依据。
 
@@ -118,7 +118,7 @@ Helper 与 Web 在 Deb 、便携版中都使用完全相同的应用内布局，
 
 | 策略 | 含义 | OpenClaw Gateway | 适用场景 |
 | --- | --- | --- | --- |
-| `preserve` | 只升级 A100 应用，不替换任何 OpenClaw 程序文件 | 保持运行 | 普通页面、业务接口、模型目录和交互优化 |
+| `preserve` | 升级 A100 应用；可选替换清单中的受管 Agent 插件，不替换 OpenClaw 程序文件 | 普通包保持运行；插件包短暂重启 | 普通页面、业务接口、模型目录、交互优化及受管 Agent 插件修复 |
 | `replace-runtime` | 升级 A100，同时替换经过验证的 OpenClaw 程序、依赖和通道插件 | 需要停止并重新启动 | OpenClaw 缺陷修复、版本升级、运行文件整体修复 |
 
 不使用 `overwriteOpenClaw: true/false` 之类的布尔值，避免后续增加策略时产生歧义。策略字段必须存在并经过签名；字段缺失、值未知或被修改时直接拒绝升级，不能自行推断。
@@ -146,6 +146,17 @@ Helper 与 Web 在 Deb 、便携版中都使用完全相同的应用内布局，
 - 不从升级包写入任何 OpenClaw 用户配置、认证、会话、记忆或工作空间。
 - 替换前停止 Gateway，并对可变状态做一致性快照；升级成功后使用原状态启动目标版本。
 - 如果目标版本迁移状态后启动失败，恢复旧程序和升级前状态快照，再启动原版本。
+
+### 3.3 `factory-reset`（已实现的独立恢复路径）
+
+当现场 OpenClaw 配置、通道状态或运行文件已无法定位故障时，可使用独立的 `factory-reset` 离线包恢复到全新初始化状态。它不是 `preserve` 的参数，也不接受“只清理部分配置”的变体：清空范围、运行时归档和发布序号都在签名清单中声明。
+
+- 包只允许包含一个 `payload/factory-runtime.tar.gz`。归档仅含 `bin/`、`assets/`、`apps/`、`openclaw/`、`preinstalled-channel-plugins/`、`runtime/`、`scripts/` 这七个固定受管目录；`data/`、`logs/`、`.run/`、`.upgrade/` 不得出现在载荷中。
+- Helper 在服务仍运行时完成 ZIP 签名、摘要、gzip/tar 路径、软链接、文件类型、架构和新 Web 的只读验收。归档中的绝对路径、路径穿越、硬链接、设备文件、FIFO、白名单外目录及解析后逃出暂存根目录的软链接一律拒绝。
+- 通过验收后才停止 Web 和 Gateway。旧的七个运行时目录及整个 `data/` 被同文件系统重命名到事务备份；新目录重命名到原位置，再重新创建由原 Web 用户拥有的空 `data/` 与 `.run/`。
+- 新 Gateway 首次启动会沿用既有初始化脚本创建干净的 OpenClaw 配置、工作空间和随包插件副本；随后启动新 Web 并检查健康接口。成功后删除上传包和事务备份，只保留 `.upgrade/state/` 的安装身份、序号、状态和审计日志。
+- 任一步启动、健康检查或文件替换失败，Helper 停止新服务，逆序恢复旧运行时和旧 `data/`，然后恢复旧 Gateway/Web。断电恢复同样根据事务备份目录判断已移动组件，不能把半替换状态当作成功。
+- Web 在导入后会明确显示清空 A100 数据、模型/API Key、邮箱账户和凭据、通道绑定、OpenClaw 配置、会话及工作空间的范围；操作人必须输入 `RESET` 才能提交安装。普通 `preserve` 包的交互和行为不变。
 
 ## 4. 升级包格式
 
@@ -258,7 +269,9 @@ a100-offline-upgrade.zip
 - `replace-runtime` 必须在签名布局中同时列出 `openclaw/`、`preinstalled-channel-plugins/`、受管插件所有权清单及其相互引用的符号链接；Helper 在暂存根视图和覆盖后的原目录均执行解析校验。任何运行时文件需要在启动后由脚本改写时，包必须拒绝生成。
 - 仅当 `openclawPolicy.action` 为 `preserve` 时才允许出现 `preserveCompatibility`；其两个契约范围均须明确且可由当前 Gateway 读取验证。当前 Gateway 不支持版本暴露、目标 Web 不支持该协议，或本地工具含有未定义幂等语义的副作用操作时，打包器和 Helper 均必须拒绝 `preserve`。
 - `preserve` 必须同时校验 `stateMigrations.planId == "none"`、来源/目标数据库 schema 相同；任一不满足即拒绝。`replace-runtime` 才允许声明受支持的状态迁移计划和不同的目标 schema。
-- 当前已实现的 `preserve` 引擎还会校验 `localToolProtocol`：离线包和当前 `data/openclaw-state/extensions/a100-mail/package.json` 中的 `a100.mailToolProtocol` 必须完全一致。邮件工具 schema、工具说明或 `mail_reader` 指令发生变更时，不能只替换 Web；必须先通过完整 Deb 更新预装插件和受管指令，再允许后续 Web-only 离线包安装。此校验发生在停止 Web 前，失败时保持现有版本和所有用户状态不变。
+- 当前已实现的 `preserve` 引擎还会校验 `localToolProtocol`：Web-only 包要求离线包和当前 `data/openclaw-state/extensions/a100-mail/package.json` 中的 `a100.mailToolProtocol` 完全一致；声明 `a100-mail` 的受管插件包则要求包内插件协议与新 Web 完全一致。插件包在停机前校验签名、摘要、受管清单、双目录完整性和协议，随后依次替换 `preinstalled-channel-plugins/a100-mail` 与 `data/openclaw-state/extensions/a100-mail`，重启 Gateway 验收失败时恢复两处旧目录和旧 Gateway。其他插件、插件配置、邮箱账户与凭据保持不变。
+
+- 受管插件包的 `minimumUpgradeEngine` 为 3。首次使用此能力前必须安装包含引擎 3 的完整 Deb，因为旧 Helper 只认识 Web 单文件包，不能安全解析或回滚插件目录；旧 Helper 会在停机前明确拒绝该包。完成这次完整 Deb 安装后，后续受管插件包不需要更新 OpenClaw 本体。
 
 ## 5. 不能被升级包覆盖的内容
 
@@ -383,7 +396,7 @@ Gateway 在 `preserve` 期间若意外崩溃并被 systemd 或便携监督器拉
 ### 7.4 `preserve` 安装
 
 1. 只停止 `a100-web`，不调用会停止 Gateway 的通用 `stop` 命令。
-2. 将已校验的 `a100-web` 解包至原程序目录同文件系统的 `.upgrade/<transaction-id>/stage/`，完成权限、摘要、架构和只读预检；不得将 OpenClaw、受管插件或其他文件从 `preserve` 包写入原目录。
+2. 将已校验的 `a100-web` 及可选受管 Agent 插件解包至原程序目录同文件系统的 `.upgrade/<transaction-id>/stage/`，完成权限、摘要、架构、清单和只读预检；`preserve` 不得将 OpenClaw、Node 依赖、通道插件或其他文件写入原目录。
 3. Helper 使用“旧 `bin/a100-web` 重命名到 `backup/` -> 暂存新二进制重命名到原路径”的单文件原子替换，并在两个重命名之间持久化事务状态。
 4. 使用原环境变量、数据库路径和端口启动新应用的只读验收模式；不得调用当前普通启动中的配置修复或邮箱上下文写入。
 5. 按第 7.6 节完成 Web 存活、数据库读取、版本、客户配置、Gateway/API 契约与本地工具受控探针验收，并记录升级前后的 OpenClaw 版本必须完全相同；不要求扫描和哈希整个 OpenClaw 目录，避免 ARM 上无意义的高开销。
@@ -422,7 +435,7 @@ Gateway 在 `preserve` 期间若意外崩溃并被 systemd 或便携监督器拉
 
 ### 7.7 关键升级流程图
 
-#### `preserve`：只升级 A100，Gateway 持续运行
+#### `preserve`：Web-only 包保持 Gateway 运行；受管插件包短暂重启 Gateway
 
 ```mermaid
 sequenceDiagram
@@ -573,7 +586,7 @@ sequenceDiagram
 
 `preserve` 的确认文案建议为：
 
-> 本次只升级 A100 应用，不替换或重启 OpenClaw。现有模型、通道、邮箱、凭据、会话和工作空间保持不变。升级期间 A100 页面会短暂断开。
+> 本次升级 A100 应用。若包包含受管 Agent 插件，将短暂重启 OpenClaw Gateway 以加载该插件；不会替换 OpenClaw 本体、Node 依赖、通道插件、模型、通道、邮箱账户、凭据、会话或工作空间。升级期间 A100 页面会短暂断开。
 
 `replace-runtime` 的确认文案建议为：
 
@@ -656,7 +669,7 @@ sequenceDiagram
 21. Helper 公钥轮换、未知/撤销密钥、二次验签、包暂存篡改、序号持久化与包过期清理均须测试。
 22. systemd 托管、便携监督进程、端口被无关进程占用、服务用户不匹配、Node.js 或原生模块 ABI 不兼容时，均在切换前安全失败。
 23. 完整 Deb 安装、离线升级、Deb 再安装/卸载和回滚后，`dpkg` 管理的稳定文件与原目录中允许离线覆盖的运行时组件互不覆盖；完整 Deb 不得静默重置用户状态。
-24. `preserve` 仅原子替换 `bin/a100-web`，OpenClaw 与受管插件目录内容不变；`replace-runtime` 仅可按白名单完整替换 `bin/a100-web`、`openclaw/` 和 `preinstalled-channel-plugins/`。
+24. Web-only `preserve` 仅原子替换 `bin/a100-web`；受管插件 `preserve` 仅可额外替换签名清单列出的 `preinstalled-channel-plugins/<plugin-id>` 与 `data/openclaw-state/extensions/<plugin-id>` 双目录，并重启 Gateway。两者均不替换 OpenClaw、Node 依赖、通道插件或用户插件；`replace-runtime` 才可按白名单完整替换 `bin/a100-web`、`openclaw/` 和 `preinstalled-channel-plugins/`。
 25. 同一 `releaseSequence` 的相同摘要可以幂等重试，不同摘要必定拒绝；旧序号和未记录序号的恢复场景均符合反降级规则。
 26. 安装身份记录损坏、客户类型/架构不匹配、路径逃逸、错误所有者和可变品牌文件被修改时，Helper 均安全拒绝，且不影响已运行版本。
 27. 每个状态迁移计划都覆盖正常执行、重复执行、用户禁用通道、迁移中断、迁移失败回滚和审计记录；`planId: none` 的正常启动不得写入已有用户状态。

@@ -203,8 +203,16 @@ if [[ -f "$UPGRADE_STATUS_FILE" ]]; then
       case "$CMD" in
         start|start-gateway|start-gateway-background|restart|restart-gateway|initialize)
           if [[ "${A100_UPGRADE_HELPER_TRANSACTION:-}" != "$upgrade_id" ]]; then
-            echo "A100 Private AI Assistant is upgrading; please wait for completion" >&2
-            exit 1
+            # A killed Helper releases its flock but leaves a non-terminal
+            # transaction behind. Let the stable Helper decide whether it can
+            # recover; an active Helper still owns the lock and remains the
+            # sole writer of the transaction.
+            if A100_UPGRADE_RECOVERY_ATTEMPT="$upgrade_id" "$0" upgrade-recover; then
+              :
+            else
+              echo "A100 Private AI Assistant upgrade is active or requires recovery; please check upgrade status." >&2
+              exit 1
+            fi
           fi
           ;;
       esac
@@ -711,6 +719,32 @@ restart_openclaw_gateway() {
   fi
 }
 
+# These commands are reserved for the root-owned upgrade Helper. Unlike the
+# normal desktop stop command, they may control the systemd-owned Gateway, but
+# only after the Helper has verified a signed managed-plugin transaction.
+stop_openclaw_gateway_for_upgrade() {
+  if openclaw_gateway_service_managed; then
+    systemctl --no-ask-password stop "$GATEWAY_SERVICE_NAME"
+  else
+    if [[ "$EUID" -eq 0 && -n "${A100_UPGRADE_WEB_USER:-}" && "${A100_UPGRADE_GATEWAY_AS_USER:-}" != 1 ]]; then
+      exec runuser --preserve-environment -u "$A100_UPGRADE_WEB_USER" -- env A100_UPGRADE_GATEWAY_AS_USER=1 "$0" upgrade-stop-gateway
+    fi
+    stop_direct_openclaw_gateway
+  fi
+}
+
+start_openclaw_gateway_for_upgrade() {
+  if openclaw_gateway_service_managed; then
+    systemctl --no-ask-password start "$GATEWAY_SERVICE_NAME"
+  else
+    if [[ "$EUID" -eq 0 && -n "${A100_UPGRADE_WEB_USER:-}" && "${A100_UPGRADE_GATEWAY_AS_USER:-}" != 1 ]]; then
+      exec runuser --preserve-environment -u "$A100_UPGRADE_WEB_USER" -- env A100_UPGRADE_GATEWAY_AS_USER=1 "$0" upgrade-start-gateway
+    fi
+    start_openclaw_gateway
+  fi
+  wait_for_openclaw_gateway 180
+}
+
 stop() {
   if [[ -f "$PID_FILE" ]]; then
     local pid
@@ -900,6 +934,8 @@ case "$CMD" in
   start-gateway) start_openclaw_gateway; wait_for_openclaw_gateway 180 ;;
   start-gateway-background) start_openclaw_gateway ;;
   restart-gateway) restart_openclaw_gateway ;;
+  upgrade-stop-gateway) stop_openclaw_gateway_for_upgrade ;;
+  upgrade-start-gateway) start_openclaw_gateway_for_upgrade ;;
   restore-openclaw) exec "$ROOT/scripts/restore-openclaw.sh" ;;
   recover) recover_interrupted_state ;;
   upgrade-recover)
@@ -914,7 +950,7 @@ case "$CMD" in
   logs) logs "${2:-a100-web}" "${3:-80}" ;;
   install-autostart) install_autostart ;;
   uninstall-autostart) uninstall_autostart ;;
-  *) echo "usage: $0 {start|initialize|start-gateway|restart-gateway|restore-openclaw|recover|upgrade-recover|stop|restart|status|logs [name] [lines]|install-autostart|uninstall-autostart}" ; exit 2 ;;
+  *) echo "usage: $0 {start|initialize|start-gateway|restart-gateway|upgrade-stop-gateway|upgrade-start-gateway|restore-openclaw|recover|upgrade-recover|stop|restart|status|logs [name] [lines]|install-autostart|uninstall-autostart}" ; exit 2 ;;
 esac
 EOF
   chmod +x "$RELEASE_DIR/scripts/sta100.sh"
@@ -1102,6 +1138,7 @@ copy_runtime() {
   install -m 0755 "$ROOT/scripts/logging.sh" "$RELEASE_DIR/scripts/logging.sh"
   install -m 0755 "$ROOT/scripts/run-with-logs.sh" "$RELEASE_DIR/scripts/run-with-logs.sh"
   install -m 0644 "$ROOT/config/upgrade-trusted-keys.json" "$RELEASE_DIR/runtime/upgrade-trusted-keys.json"
+  install -m 0644 "$ROOT/config/managed-agent-plugins.json" "$RELEASE_DIR/runtime/managed-agent-plugins.json"
   local node_modules_source="${OPENCLAW_NODE_MODULES_DIR:-}"
   if [[ -z "$node_modules_source" ]]; then
     local prepared_node_modules="$ROOT/.deps/openclaw/linux-$GOARCH"
