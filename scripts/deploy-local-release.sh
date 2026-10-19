@@ -173,6 +173,10 @@ UPGRADE_AUTHORIZER="${A100_UPGRADE_AUTHORIZER:-$ROOT/bin/a100-upgrade-authorize}
 if [[ ! -x "$UPGRADE_AUTHORIZER" && -x /usr/libexec/a100-private-ai-assistant/a100-upgrade-authorize ]]; then
   UPGRADE_AUTHORIZER=/usr/libexec/a100-private-ai-assistant/a100-upgrade-authorize
 fi
+RUNTIME_LAUNCHER="${A100_RUNTIME_LAUNCHER:-$ROOT/scripts/sta100.sh}"
+if [[ "$ROOT" == /opt/a100-private-ai-assistant && -x /usr/libexec/a100-private-ai-assistant/a100-runtime-launcher ]]; then
+  RUNTIME_LAUNCHER=/usr/libexec/a100-private-ai-assistant/a100-runtime-launcher
+fi
 STA100_UPGRADE_HELPER="$UPGRADE_HELPER"
 # Make local helper commands shipped under $ROOT/bin available to the gateway
 # and the desktop-started web process.
@@ -190,10 +194,18 @@ OPENCLAW_INIT_LOCK="$RUN_DIR/openclaw-init.lock"
 OPENCLAW_INIT_LOG="$LOG_DIR/openclaw-init.log"
 CRON_MARKER="# STA100_AUTOSTART"
 
+running_in_gateway_systemd_invocation() {
+  [[ -n "${INVOCATION_ID:-}" ]] || return 1
+  local gateway_invocation
+  gateway_invocation="$(systemctl show -p InvocationID --value "$GATEWAY_SERVICE_NAME" 2>/dev/null || true)"
+  [[ -n "$gateway_invocation" && "$INVOCATION_ID" == "$gateway_invocation" ]]
+}
+
 # Do not let desktop clicks, systemd restarts or a manually issued start
 # race an upgrade helper which has already stopped the Web process. The
 # helper provides its transaction ID only when it is restoring the service.
 UPGRADE_STATUS_FILE="$UPGRADE_STATE_DIR/public-status.json"
+GATEWAY_START_TRANSACTION_FILE="$UPGRADE_STATE_DIR/gateway-start-transaction"
 if [[ -f "$UPGRADE_STATUS_FILE" ]]; then
   upgrade_phase="$(sed -n 's/.*"phase"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$UPGRADE_STATUS_FILE" | head -n1)"
   upgrade_id="$(sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$UPGRADE_STATUS_FILE" | head -n1)"
@@ -202,7 +214,24 @@ if [[ -f "$UPGRADE_STATUS_FILE" ]]; then
     *)
       case "$CMD" in
         start|start-gateway|start-gateway-background|restart|restart-gateway|initialize)
-          if [[ "${A100_UPGRADE_HELPER_TRANSACTION:-}" != "$upgrade_id" ]]; then
+          authorized_upgrade_transaction="${A100_UPGRADE_HELPER_TRANSACTION:-}"
+          if [[ "$CMD" == initialize && -r "$GATEWAY_START_TRANSACTION_FILE" ]]; then
+            read -r marker_transaction marker_helper_pid < "$GATEWAY_START_TRANSACTION_FILE" || true
+            marker_owner="$(stat -c '%u' "$GATEWAY_START_TRANSACTION_FILE" 2>/dev/null || true)"
+            state_owner="$(stat -c '%u' "$UPGRADE_STATE_DIR" 2>/dev/null || true)"
+            if [[ "$marker_transaction" == "$upgrade_id" && "$marker_helper_pid" =~ ^[0-9]+$ && -d "/proc/$marker_helper_pid" && -n "$marker_owner" && "$marker_owner" == "$state_owner" ]]; then
+              authorized_upgrade_transaction="$marker_transaction"
+            fi
+          fi
+          if [[ "$authorized_upgrade_transaction" != "$upgrade_id" ]]; then
+            # A Gateway unit must not synchronously recover an interrupted
+            # transaction from its own ExecStartPre: recovery may need to
+            # start this same unit. Stop this activation cleanly and let the
+            # stable desktop launcher recover outside the systemd job.
+            if [[ "$CMD" == initialize ]] && running_in_gateway_systemd_invocation; then
+              echo "A100 offline upgrade requires recovery before Gateway startup." >&2
+              exit 1
+            fi
             # A killed Helper releases its flock but leaves a non-terminal
             # transaction behind. Let the stable Helper decide whether it can
             # recover; an active Helper still owns the lock and remains the
@@ -234,7 +263,20 @@ if [[ "$CMD" != restore-openclaw && -f "$RUN_DIR/openclaw-restore.active" ]]; th
   fi
 fi
 
-mkdir -p "$RUN_DIR" "$LOG_DIR" "$DATA_DIR" "$OPENCLAW_HOME" "$OPENCLAW_STATE_DIR" "$ROOT/openclaw/workspace"
+# The privileged upgrade Helper starts the system Gateway as root, while the
+# service itself runs as the installation user. During factory reset the data
+# tree is intentionally empty, so let that user create every missing mutable
+# directory. Existing preserve-upgrade directories are left untouched.
+mkdir_mutable_runtime_dirs() {
+  if [[ "$CMD" == upgrade-start-gateway && "$EUID" -eq 0 && -n "${A100_UPGRADE_WEB_USER:-}" ]] &&
+    id "$A100_UPGRADE_WEB_USER" >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1; then
+    runuser -u "$A100_UPGRADE_WEB_USER" -- mkdir -p "$@"
+  else
+    mkdir -p "$@"
+  fi
+}
+
+mkdir_mutable_runtime_dirs "$RUN_DIR" "$LOG_DIR" "$DATA_DIR" "$OPENCLAW_HOME" "$OPENCLAW_STATE_DIR"
 mkdir -p "$ROOT/openclaw/workspace"
 
 export OPENCLAW_BIN OPENCLAW_HOME OPENCLAW_STATE_DIR OPENCLAW_CONFIG_PATH OPENCLAW_AGENT_MANIFEST OPENCLAW_PROFILE OPENCLAW_GATEWAY_PORT XDG_CACHE_HOME STA100_ASSET_DIR STA100_BRANDING_FILE
@@ -248,7 +290,7 @@ if [[ -z "${NODE_COMPILE_CACHE:-}" ]]; then
   NODE_COMPILE_CACHE="$DATA_DIR/openclaw-compile-cache/$cache_fingerprint"
 fi
 export NODE_COMPILE_CACHE
-mkdir -p "$NODE_COMPILE_CACHE" "$XDG_CACHE_HOME"
+mkdir_mutable_runtime_dirs "$NODE_COMPILE_CACHE" "$XDG_CACHE_HOME"
 mkdir -p "$ROOT/openclaw/workspace"
 if [[ ! -s "$ROOT/openclaw/workspace/AGENTS.md" ]]; then
   printf '%s\n' '# AI Assistant Workspace' '' 'This workspace is managed by OpenClaw.' > "$ROOT/openclaw/workspace/AGENTS.md"
@@ -275,6 +317,91 @@ systemd_active() {
 systemd_unit_loaded() {
   command -v systemctl >/dev/null 2>&1 || return 1
   [[ "$(systemctl show -p LoadState --value "$1" 2>/dev/null || true)" == "loaded" ]]
+}
+
+gateway_process_is_system_managed() {
+  local pid="$1"
+  [[ "$pid" == "$(systemd_main_pid "$GATEWAY_SERVICE_NAME")" ]] && return 0
+  [[ -r "/proc/$pid/cgroup" ]] && grep -Fq "$GATEWAY_SERVICE_NAME" "/proc/$pid/cgroup"
+}
+
+a100_gateway_pids() {
+  local process_path pid command_line
+  for process_path in /proc/[0-9]*; do
+    pid="${process_path##*/}"
+    [[ -r "$process_path/cmdline" ]] || continue
+    command_line="$(tr '\0' ' ' < "$process_path/cmdline" 2>/dev/null || true)"
+    [[ " $command_line " == *" $ROOT/openclaw/"* ]] || continue
+    [[ " $command_line " == *" gateway "* ]] || continue
+    if [[ " $command_line " != *" --port $OPENCLAW_GATEWAY_PORT "* && " $command_line " != *" --port=$OPENCLAW_GATEWAY_PORT "* ]]; then
+      continue
+    fi
+    printf '%s\n' "$pid"
+  done
+}
+
+gateway_port_is_bound() {
+  command -v ss >/dev/null 2>&1 || return 1
+  ss -H -ltn "sport = :$OPENCLAW_GATEWAY_PORT" 2>/dev/null | grep -q .
+}
+
+wait_for_gateway_port_release() {
+  local attempts="${1:-20}"
+  for _ in $(seq 1 "$attempts"); do
+    [[ -z "$(a100_gateway_pids)" ]] && ! gateway_port_is_bound && return 0
+    sleep 1
+  done
+  return 1
+}
+
+stop_residual_a100_gateway_processes() {
+  local pids pid
+  pids="$(a100_gateway_pids)"
+  [[ -n "$pids" ]] || return 0
+  for pid in $pids; do
+    kill -TERM "$pid" 2>/dev/null || true
+  done
+  for _ in $(seq 1 10); do
+    [[ -z "$(a100_gateway_pids)" ]] && return 0
+    sleep 1
+  done
+  pids="$(a100_gateway_pids)"
+  for pid in $pids; do
+    kill -KILL "$pid" 2>/dev/null || true
+  done
+  for _ in $(seq 1 5); do
+    [[ -z "$(a100_gateway_pids)" ]] && return 0
+    sleep 1
+  done
+  return 1
+}
+
+verify_gateway_ownership_for_upgrade() {
+  openclaw_gateway_service_managed || return 0
+  local active_state pids pid
+  active_state="$(systemctl show -p ActiveState --value "$GATEWAY_SERVICE_NAME" 2>/dev/null || true)"
+  case "$active_state" in
+    active|activating|reloading) ;;
+    *)
+      echo "A100 OpenClaw Gateway service is $active_state before upgrade; refusing to stop Web." >&2
+      return 1
+      ;;
+  esac
+  pids="$(a100_gateway_pids)"
+  if [[ -z "$pids" ]]; then
+    echo "A100 OpenClaw Gateway service has no matching Gateway process before upgrade" >&2
+    return 1
+  fi
+  for pid in $pids; do
+    if ! gateway_process_is_system_managed "$pid"; then
+      echo "A100 Gateway process $pid is not controlled by $GATEWAY_SERVICE_NAME; refusing to stop Web." >&2
+      return 1
+    fi
+  done
+  wait_for_openclaw_gateway 30 || {
+    echo "A100 OpenClaw Gateway is not ready before upgrade; refusing to stop Web." >&2
+    return 1
+  }
 }
 
 systemd_active_or_starting() {
@@ -311,6 +438,51 @@ openclaw_gateway_service_running() {
 
 openclaw_gateway_service_managed() {
   systemd_unit_loaded "$GATEWAY_SERVICE_NAME"
+}
+
+# A100 owns the Gateway through the system unit above. OpenClaw itself can
+# also install a per-user unit for the same profile; when both owners exist,
+# they race for port 18789 and the later process exits with 78/CONFIG. Only
+# touch the A100 profile's native unit and only when the user's systemd bus is
+# available. Other OpenClaw profiles and user services remain untouched.
+native_openclaw_gateway_unit() {
+  printf 'openclaw-gateway-%s.service' "$OPENCLAW_PROFILE"
+}
+
+disable_native_openclaw_user_gateway() {
+  local service_user="$1"
+  [[ -n "$service_user" && "$service_user" != root ]] || return 0
+  id "$service_user" >/dev/null 2>&1 || return 0
+
+  local service_uid service_home runtime_dir bus_address unit
+  service_uid="$(id -u "$service_user")"
+  service_home="$(getent passwd "$service_user" | awk -F: 'NR==1 {print $6}')"
+  runtime_dir="/run/user/$service_uid"
+  bus_address="unix:path=$runtime_dir/bus"
+  unit="$(native_openclaw_gateway_unit)"
+  # A user unit can only be live when its user manager is reachable through
+  # this bus. Treat an unavailable desktop session as no running user unit;
+  # the subsequent port and process ownership checks remain authoritative.
+  [[ -S "$runtime_dir/bus" ]] || return 0
+
+  runuser -u "$service_user" -- env \
+    HOME="$service_home" \
+    XDG_RUNTIME_DIR="$runtime_dir" \
+    DBUS_SESSION_BUS_ADDRESS="$bus_address" \
+    systemctl --user disable --now "$unit" >/dev/null 2>&1 || true
+
+  for _ in $(seq 1 10); do
+    if ! runuser -u "$service_user" -- env \
+      HOME="$service_home" \
+      XDG_RUNTIME_DIR="$runtime_dir" \
+      DBUS_SESSION_BUS_ADDRESS="$bus_address" \
+      systemctl --user is-active --quiet "$unit" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "native OpenClaw user Gateway $unit for $service_user remains active" >&2
+  return 1
 }
 
 recover_interrupted_state() {
@@ -432,7 +604,7 @@ bootstrap_openclaw_state_unlocked() {
       "workspace": "~/.openclaw/workspace-mail-reader",
       "role": "domain",
       "visibility": "business",
-      "instructions": "You are the OpenClaw mail_reader Agent with normal OpenClaw capabilities plus the A100 mailbox adapter. Use a100_mail for registered accounts when appropriate. Search sent mail with mailbox=sent and query=ALL; retain mailbox=sent when reading a sent result. Ask for confirmation before sending mail. Never request or expose passwords or authorization codes in chat."
+      "instructions": "You are the OpenClaw mail_reader Agent with normal OpenClaw capabilities plus the A100 mailbox adapter. Use a100_mail for registered accounts when appropriate. When the request permits internet search, use configured web_search or web_fetch tools for current public information, identify source URLs in the response, and explain clearly if the tool is unavailable. Search sent mail with mailbox=sent and query=ALL; retain mailbox=sent when reading a sent result. Ask for confirmation before sending mail. Never request or expose passwords or authorization codes in chat."
     }
   ]
 }
@@ -527,10 +699,40 @@ SUPERVISOR_EOF
 wait_for_openclaw_gateway() {
 	local attempts="${1:-30}"
 	for _ in $(seq 1 "$attempts"); do
+		if openclaw_gateway_service_managed; then
+			case "$(systemctl show -p ActiveState --value "$GATEWAY_SERVICE_NAME" 2>/dev/null || true)" in
+				active|activating|reloading) ;;
+				*) return 1 ;;
+			esac
+		fi
 		openclaw_gateway_ready && return 0
     sleep 1
   done
   return 1
+}
+
+gateway_upgrade_diagnostics() {
+	if openclaw_gateway_service_managed; then
+		echo "A100 Gateway systemd state:" >&2
+		systemctl show "$GATEWAY_SERVICE_NAME" \
+			-p ActiveState -p SubState -p Result -p ExecMainStatus -p MainPID --no-pager >&2 2>/dev/null || true
+	fi
+	local pids pid command_line
+	pids="$(a100_gateway_pids)"
+	if [[ -n "$pids" ]]; then
+		for pid in $pids; do
+			command_line="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+			echo "A100 Gateway process pid=$pid system_managed=$(gateway_process_is_system_managed "$pid" && echo yes || echo no) command=$command_line" >&2
+		done
+	else
+		echo "No A100 Gateway process matching this installation and port was found." >&2
+	fi
+	if gateway_port_is_bound; then
+		echo "Gateway port $OPENCLAW_GATEWAY_PORT is currently occupied:" >&2
+		ss -H -ltnp "sport = :$OPENCLAW_GATEWAY_PORT" >&2 2>/dev/null || true
+	else
+		echo "Gateway port $OPENCLAW_GATEWAY_PORT is not listening." >&2
+	fi
 }
 
 web_running() {
@@ -608,6 +810,9 @@ start() {
   local web_args=(-addr "$STA100_ADDR")
   if [[ -n "${A100_UPGRADE_HELPER_TRANSACTION:-}" ]]; then
     web_args=(--upgrade-start -addr "$STA100_ADDR")
+    if [[ "${A100_UPGRADE_FACTORY_RESET_START:-0}" == 1 ]]; then
+      web_args=(--upgrade-start --factory-reset-start -addr "$STA100_ADDR")
+    fi
   fi
   if [[ -x "$ROOT/bin/a100-log" ]]; then
     nohup setsid "$ROOT/scripts/run-with-logs.sh" a100-web "$BIN" "${web_args[@]}" >/dev/null 2>&1 </dev/null &
@@ -724,7 +929,21 @@ restart_openclaw_gateway() {
 # only after the Helper has verified a signed managed-plugin transaction.
 stop_openclaw_gateway_for_upgrade() {
   if openclaw_gateway_service_managed; then
-    systemctl --no-ask-password stop "$GATEWAY_SERVICE_NAME"
+    if ! systemctl --no-ask-password stop "$GATEWAY_SERVICE_NAME"; then
+      echo "A100 OpenClaw Gateway system service did not stop" >&2
+      return 1
+    fi
+    # Stop only a process whose command line is in this application root and
+    # uses this Gateway port. This handles a detached process without touching
+    # another application's listener.
+    stop_residual_a100_gateway_processes || {
+      echo "A100 OpenClaw Gateway residual process did not stop" >&2
+      return 1
+    }
+    if ! wait_for_gateway_port_release 20; then
+      echo "Gateway port $OPENCLAW_GATEWAY_PORT remains occupied after stopping A100 Gateway" >&2
+      return 1
+    fi
   else
     if [[ "$EUID" -eq 0 && -n "${A100_UPGRADE_WEB_USER:-}" && "${A100_UPGRADE_GATEWAY_AS_USER:-}" != 1 ]]; then
       exec runuser --preserve-environment -u "$A100_UPGRADE_WEB_USER" -- env A100_UPGRADE_GATEWAY_AS_USER=1 "$0" upgrade-stop-gateway
@@ -733,16 +952,65 @@ stop_openclaw_gateway_for_upgrade() {
   fi
 }
 
+preflight_openclaw_gateway_for_upgrade() {
+  disable_native_openclaw_user_gateway "${A100_UPGRADE_WEB_USER:-}" || return 1
+  verify_gateway_ownership_for_upgrade
+}
+
 start_openclaw_gateway_for_upgrade() {
   if openclaw_gateway_service_managed; then
-    systemctl --no-ask-password start "$GATEWAY_SERVICE_NAME"
+    # Repeat this immediately before the system service starts. A user-level
+    # OpenClaw service can be activated after preflight while Web is stopped.
+    disable_native_openclaw_user_gateway "${A100_UPGRADE_WEB_USER:-}" || return 1
+    if gateway_port_is_bound; then
+      echo "Gateway port $OPENCLAW_GATEWAY_PORT is occupied before starting A100 Gateway" >&2
+      return 1
+    fi
+    local marker_created=false start_result=0
+    if [[ "${A100_UPGRADE_HELPER_TRANSACTION:-}" =~ ^[a-f0-9]{24}$ ]]; then
+      # systemd does not inherit the environment of `systemctl start`. Keep a
+      # root-owned, short-lived identity so ExecStartPre can recognize the same
+      # active Helper instead of recursively invoking upgrade recovery.
+      printf '%s %s\n' "$A100_UPGRADE_HELPER_TRANSACTION" "$PPID" > "$GATEWAY_START_TRANSACTION_FILE"
+      chmod 0644 "$GATEWAY_START_TRANSACTION_FILE"
+      marker_created=true
+    fi
+    if ! systemctl --no-ask-password start "$GATEWAY_SERVICE_NAME"; then
+      start_result=1
+    fi
+    if [[ "$start_result" -eq 0 ]] && ! wait_for_openclaw_gateway 180; then
+      start_result=1
+    fi
+    if [[ "$start_result" -eq 0 ]] && ! verify_gateway_ownership_for_upgrade; then
+      start_result=1
+    fi
+    if [[ "$marker_created" == true ]]; then
+      rm -f "$GATEWAY_START_TRANSACTION_FILE"
+    fi
+    if [[ "$start_result" -ne 0 ]]; then
+      echo "A100 OpenClaw Gateway did not become ready after the managed plugin replacement" >&2
+      gateway_upgrade_diagnostics
+      return 1
+    fi
+    return 0
   else
     if [[ "$EUID" -eq 0 && -n "${A100_UPGRADE_WEB_USER:-}" && "${A100_UPGRADE_GATEWAY_AS_USER:-}" != 1 ]]; then
       exec runuser --preserve-environment -u "$A100_UPGRADE_WEB_USER" -- env A100_UPGRADE_GATEWAY_AS_USER=1 "$0" upgrade-start-gateway
     fi
     start_openclaw_gateway
   fi
-  wait_for_openclaw_gateway 180
+  if ! wait_for_openclaw_gateway 180; then
+    echo "A100 OpenClaw Gateway did not become ready after the managed plugin replacement" >&2
+    gateway_upgrade_diagnostics
+    return 1
+  fi
+  # /readyz alone is insufficient: a foreign/user-level process can answer
+  # it while the A100 system unit is failing. Require the listener to remain
+  # owned by the system unit after a managed-plugin replacement.
+  if ! verify_gateway_ownership_for_upgrade; then
+    gateway_upgrade_diagnostics
+    return 1
+  fi
 }
 
 stop() {
@@ -812,9 +1080,25 @@ fi
 
   run_root chown -R "$service_user:$service_group" "$RUN_DIR" "$LOG_DIR" "$DATA_DIR" 2>/dev/null || true
   run_root chmod 0755 "$ROOT" "$RUN_DIR" "$LOG_DIR" "$DATA_DIR" "$OPENCLAW_HOME" "$OPENCLAW_STATE_DIR" 2>/dev/null || true
-  run_root install -d -m 0711 "$UPGRADE_ROOT" "$UPGRADE_STATE_DIR"
+  # The A100 system unit is the only owner for profile a100. Clean up only
+  # OpenClaw's optional native user unit for this same profile; do not change
+  # other profiles or services belonging to the installation user.
+  disable_native_openclaw_user_gateway "$service_user" || {
+    echo "A100 native OpenClaw user Gateway could not be stopped" >&2
+    return 1
+  }
+  # Root owns the upgrade control plane. The desktop user's primary group has
+  # read-only access for status and diagnostics, so ordinary troubleshooting
+  # does not require sudo. setgid preserves that group for Helper-created
+  # files.
+  run_root install -d -o root -g "$service_group" -m 2750 "$UPGRADE_ROOT" "$UPGRADE_STATE_DIR"
+  if [[ -f "$UPGRADE_STATE_DIR/installation.json" ]]; then
+    run_root chown root:"$service_group" "$UPGRADE_STATE_DIR/installation.json"
+    run_root chmod 0640 "$UPGRADE_STATE_DIR/installation.json"
+  fi
   run_root sh -c 'printf "%s\n" "$1" >"$2"' sh "$service_user" "$SERVICE_USER_FILE"
-  run_root chmod 0600 "$SERVICE_USER_FILE"
+  run_root chown root:"$service_group" "$SERVICE_USER_FILE"
+  run_root chmod 0640 "$SERVICE_USER_FILE"
   if [[ -f "$EMOJI_FONT" ]]; then
     run_root install -d -m 0755 /usr/local/share/fonts/sta100 2>/dev/null || true
     run_root install -m 0644 "$EMOJI_FONT" /usr/local/share/fonts/sta100/NotoColorEmoji.ttf 2>/dev/null || true
@@ -847,15 +1131,21 @@ Environment=OPENCLAW_PROFILE=a100
 Environment=OPENCLAW_GATEWAY_PORT=${OPENCLAW_GATEWAY_PORT}
 Environment=OPENCLAW_REPO=$ROOT/openclaw
 Environment=OPENCLAW_NO_AUTO_UPDATE=1
+Environment=OPENCLAW_NO_RESPAWN=1
 Environment=STA100_MAIL_TOOL_URL=http://127.0.0.1:${STA100_ADDR##*:}/api/v1/mail-agent/tool
 Environment=A100_UPGRADE_STATE_DIR=$UPGRADE_STATE_DIR
+Environment=A100_RUNTIME_ROOT=$ROOT
+Environment=A100_RUNTIME_LAUNCHER=$RUNTIME_LAUNCHER
+Environment=A100_UPGRADE_HELPER=$UPGRADE_HELPER
+Environment=A100_UPGRADE_AUTHORIZER=$UPGRADE_AUTHORIZER
 Environment=NODE_COMPILE_CACHE=$NODE_COMPILE_CACHE
 Environment=PATH=$ROOT/bin:/usr/local/bin:/usr/bin:/bin
 PassEnvironment=A100_RESTORE_OWNER_PID
-ExecStartPre=-$ROOT/scripts/sta100.sh recover
-ExecStartPre=$ROOT/scripts/sta100.sh initialize
+ExecStartPre=-$RUNTIME_LAUNCHER recover
+ExecStartPre=$RUNTIME_LAUNCHER initialize
 ExecStart=$ROOT/scripts/run-with-logs.sh openclaw-gateway $ROOT/openclaw/bin/openclaw gateway --port ${OPENCLAW_GATEWAY_PORT}
-Restart=always
+Restart=on-failure
+RestartPreventExitStatus=78
 RestartSec=10s
 TimeoutStartSec=300s
 KillMode=control-group
@@ -934,6 +1224,7 @@ case "$CMD" in
   start-gateway) start_openclaw_gateway; wait_for_openclaw_gateway 180 ;;
   start-gateway-background) start_openclaw_gateway ;;
   restart-gateway) restart_openclaw_gateway ;;
+  upgrade-preflight-gateway) preflight_openclaw_gateway_for_upgrade ;;
   upgrade-stop-gateway) stop_openclaw_gateway_for_upgrade ;;
   upgrade-start-gateway) start_openclaw_gateway_for_upgrade ;;
   restore-openclaw) exec "$ROOT/scripts/restore-openclaw.sh" ;;
@@ -950,7 +1241,7 @@ case "$CMD" in
   logs) logs "${2:-a100-web}" "${3:-80}" ;;
   install-autostart) install_autostart ;;
   uninstall-autostart) uninstall_autostart ;;
-  *) echo "usage: $0 {start|initialize|start-gateway|restart-gateway|upgrade-stop-gateway|upgrade-start-gateway|restore-openclaw|recover|upgrade-recover|stop|restart|status|logs [name] [lines]|install-autostart|uninstall-autostart}" ; exit 2 ;;
+  *) echo "usage: $0 {start|initialize|start-gateway|restart-gateway|upgrade-preflight-gateway|upgrade-stop-gateway|upgrade-start-gateway|restore-openclaw|recover|upgrade-recover|stop|restart|status|logs [name] [lines]|install-autostart|uninstall-autostart}" ; exit 2 ;;
 esac
 EOF
   chmod +x "$RELEASE_DIR/scripts/sta100.sh"
@@ -1137,6 +1428,7 @@ copy_runtime() {
   install -m 0755 "$ROOT/scripts/openclaw-runtime/bootstrap-state.sh" "$RELEASE_DIR/openclaw/scripts/bootstrap-state.sh"
   install -m 0755 "$ROOT/scripts/logging.sh" "$RELEASE_DIR/scripts/logging.sh"
   install -m 0755 "$ROOT/scripts/run-with-logs.sh" "$RELEASE_DIR/scripts/run-with-logs.sh"
+  install -m 0755 "$ROOT/scripts/collect-upgrade-diagnostics.sh" "$RELEASE_DIR/scripts/collect-upgrade-diagnostics.sh"
   install -m 0644 "$ROOT/config/upgrade-trusted-keys.json" "$RELEASE_DIR/runtime/upgrade-trusted-keys.json"
   install -m 0644 "$ROOT/config/managed-agent-plugins.json" "$RELEASE_DIR/runtime/managed-agent-plugins.json"
   local node_modules_source="${OPENCLAW_NODE_MODULES_DIR:-}"

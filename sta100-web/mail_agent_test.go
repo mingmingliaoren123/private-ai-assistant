@@ -285,6 +285,21 @@ func TestMailAccountValidationIdentifiesInvalidField(t *testing.T) {
 	}
 }
 
+func TestMailAccountValidationEnforcesFieldLengths(t *testing.T) {
+	account := MailAccount{Label: strings.Repeat("名", 100), Address: "person@example.com", Username: "person@example.com", Protocol: "imap", IMAPHost: "imap.example.com", IMAPPort: 993, IMAPSecurity: "tls", SMTPHost: "smtp.example.com", SMTPPort: 465, SMTPSecurity: "tls"}
+	err := validateMailAccount(account)
+	var validation *mailAccountValidationError
+	if !errors.As(err, &validation) || validation.Field != "label" {
+		t.Fatalf("validation = %#v, err = %v", validation, err)
+	}
+	account.Label = "Primary mailbox"
+	account.Username = strings.Repeat("a", 255)
+	err = validateMailAccount(account)
+	if !errors.As(err, &validation) || validation.Field != "username" {
+		t.Fatalf("validation = %#v, err = %v", validation, err)
+	}
+}
+
 func TestMailAccountInvalidRequestReturnsFieldDetail(t *testing.T) {
 	api := testMailAgentAPI(t)
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/mail-agent/accounts/invalid", strings.NewReader(`{"address":"person@example.com","username":"person@example.com","imapHost":"imap.example.com","imapPort":70000,"imapSecurity":"tls","smtpHost":"smtp.example.com","smtpPort":465,"smtpSecurity":"tls"}`))
@@ -379,23 +394,42 @@ func TestMailAgentTestSaveWithoutCredentialStillSavesAccount(t *testing.T) {
 	}
 }
 
-func TestSentMailboxSelection(t *testing.T) {
+func TestLogicalMailboxSelection(t *testing.T) {
 	if !isSentMailQuery("查询 163 已发送邮件") {
 		t.Fatal("Chinese sent-mail query not detected")
 	}
-	if got := selectSentMailbox([]string{"INBOX", "草稿箱", "已发送", "垃圾箱"}); got != "已发送" {
+	mailboxes := []imapMailbox{
+		{Name: "INBOX", Attributes: map[string]bool{`\inbox`: true}},
+		{Name: "&XfJT0ZAB-", Attributes: map[string]bool{`\sent`: true}},
+		{Name: "&g0l6Pw-", Attributes: map[string]bool{`\drafts`: true}},
+		{Name: "Spam", Attributes: map[string]bool{`\junk`: true}},
+		{Name: "Deleted Items", Attributes: map[string]bool{`\trash`: true}},
+	}
+	if got := selectLogicalMailbox(mailboxes, "sent"); got != "&XfJT0ZAB-" {
 		t.Fatalf("sent mailbox=%q", got)
 	}
-	if got := selectSentMailbox([]string{"INBOX", "Sent Items"}); got != "Sent Items" {
-		t.Fatalf("sent mailbox=%q", got)
+	if got := selectLogicalMailbox(mailboxes, "drafts"); got != "&g0l6Pw-" {
+		t.Fatalf("drafts mailbox=%q", got)
 	}
-	if got := selectSentMailbox([]string{"INBOX", "Drafts"}); got != "" {
-		t.Fatalf("unexpected sent mailbox=%q", got)
+	if got := selectLogicalMailbox(mailboxes, "junk"); got != "Spam" {
+		t.Fatalf("junk mailbox=%q", got)
+	}
+	if got := selectLogicalMailbox(mailboxes, "trash"); got != "Deleted Items" {
+		t.Fatalf("trash mailbox=%q", got)
+	}
+	if got := selectLogicalMailbox([]imapMailbox{{Name: "&XfJT0ZAB-", Attributes: map[string]bool{}}}, "sent"); got != "&XfJT0ZAB-" {
+		t.Fatalf("modified UTF-7 fallback mailbox=%q", got)
+	}
+	if decoded, err := decodeModifiedUTF7Mailbox("&XfJT0ZAB-"); err != nil || decoded != "已发送" {
+		t.Fatalf("sent modified UTF-7 = %q, %v", decoded, err)
+	}
+	if decoded, err := decodeModifiedUTF7Mailbox("&XfJSIJZkkK5O9g-"); err != nil || decoded != "已删除邮件" {
+		t.Fatalf("trash modified UTF-7 = %q, %v", decoded, err)
 	}
 }
 
 func TestNormalizeMailToolMailbox(t *testing.T) {
-	for input, want := range map[string]string{"": "inbox", "INBOX": "inbox", "sent": "sent", " SeNt ": "sent"} {
+	for input, want := range map[string]string{"": "inbox", "INBOX": "inbox", "sent": "sent", " SeNt ": "sent", "drafts": "drafts", "junk": "junk", "trash": "trash"} {
 		got, err := normalizeMailToolMailbox(input)
 		if err != nil || got != want {
 			t.Fatalf("normalizeMailToolMailbox(%q) = %q, %v; want %q", input, got, err, want)
@@ -403,6 +437,23 @@ func TestNormalizeMailToolMailbox(t *testing.T) {
 	}
 	if _, err := normalizeMailToolMailbox("Sent Items"); err == nil {
 		t.Fatal("provider folder name was accepted as a tool mailbox")
+	}
+}
+
+func TestParseIMAPListMailboxPreservesSpecialUseAndServerName(t *testing.T) {
+	mailbox, literalBytes, err := parseIMAPListMailbox(`* LIST (\HasNoChildren \Sent) "/" "&XfJT0ZAB-"`)
+	if err != nil || literalBytes != -1 {
+		t.Fatalf("parse LIST = %#v, literal=%d, err=%v", mailbox, literalBytes, err)
+	}
+	if !mailbox.hasAnyAttribute(`\sent`) || mailbox.Name != "&XfJT0ZAB-" {
+		t.Fatalf("parsed mailbox = %#v", mailbox)
+	}
+	mailbox, literalBytes, err = parseIMAPListMailbox(`* LIST (\HasNoChildren \Trash) "/" {22}`)
+	if err != nil || literalBytes != 22 || !mailbox.hasAnyAttribute(`\trash`) {
+		t.Fatalf("parse literal LIST = %#v, literal=%d, err=%v", mailbox, literalBytes, err)
+	}
+	if got := selectLogicalMailbox([]imapMailbox{{Name: "Spam", Attributes: map[string]bool{`\spam`: true}}}, "junk"); got != "Spam" {
+		t.Fatalf("legacy spam mailbox=%q", got)
 	}
 }
 
@@ -433,8 +484,8 @@ func TestFetchMailIMAPSentMailboxUsesListedFolder(t *testing.T) {
 		}{
 			{"a001 LOGIN ", "a001 OK logged in\r\n"},
 			{"a002 ID ", "* ID NIL\r\na002 OK identity accepted\r\n"},
-			{"a003 LIST ", "* LIST (\\\\HasNoChildren) \"/\" \"INBOX\"\r\n* LIST (\\\\HasNoChildren) \"/\" \"已发送\"\r\na003 OK listed\r\n"},
-			{"a004 SELECT \"已发送\"", "a004 OK selected\r\n"},
+			{"a003 LIST ", "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n* LIST (\\HasNoChildren \\Sent) \"/\" \"&XfJT0ZAB-\"\r\na003 OK listed\r\n"},
+			{"a004 SELECT \"&XfJT0ZAB-\"", "a004 OK selected\r\n"},
 			{"a005 UID SEARCH ALL", "* SEARCH 42\r\na005 OK searched\r\n"},
 			{"a006 UID FETCH 42 ", fmt.Sprintf("* 1 FETCH (UID 42 BODY[]<0> {%d}\r\n%s)\r\na006 OK fetched\r\n", len(raw), raw)},
 		}

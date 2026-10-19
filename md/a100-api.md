@@ -122,7 +122,7 @@ curl -X POST 'http://127.0.0.1:18080/api/v1/openclaw/restart' \
 | `provider` | string | 预设提供商 ID 或 `generic`。预设由 `GET /mail-agent/providers` 返回。 |
 | `address` / `username` | string | 邮箱地址与登录名。 |
 | `protocol` | string | 协议配置。 |
-| `mailbox` | string | 默认收件目录；空时为 `INBOX`。邮件工具读取支持逻辑别名 `inbox` 与 `sent`。 |
+| `mailbox` | string | 默认收件目录；空时为 `INBOX`。邮件工具读取支持逻辑别名 `inbox`、`sent`、`drafts`、`junk`、`trash`；特殊目录通过 IMAP special-use 标记自动定位。 |
 | `imapHost` / `imapPort` / `imapSecurity` | string/integer/string | IMAP 连接信息；安全方式常用 `tls`。 |
 | `smtpHost` / `smtpPort` / `smtpSecurity` | string/integer/string | SMTP 连接信息；安全方式可为 `tls`、`starttls`、`none`。 |
 | `authMethod` | string | 常见值 `password`、`authorization-code`、`oauth-or-password`、`bridge`。 |
@@ -241,7 +241,7 @@ curl -X POST 'http://127.0.0.1:18080/api/v1/openclaw/restart' \
 {"to":["user@example.com"],"cc":["copy@example.com"],"subject":"主题","body":"正文"}
 ```
 
-测试成功返回 `{"ok":true,"message":"SMTP test email sent"}`；正式发送成功返回 `{"sent":true,"message":"邮件已通过 SMTP 发送"}`。未配置时返回 `400 EMAIL_NOT_CONFIGURED`，连接或投递失败返回 `502 EMAIL_TEST_FAILED` 或 `EMAIL_SEND_FAILED`。
+测试成功返回 `{"ok":true,"message":"SMTP test email sent"}`；正式发送成功返回 `{"sent":true,"deliveryStatus":"accepted_by_smtp","message":"邮件已被 SMTP 服务接收，等待服务商投递"}`。该状态仅表示 SMTP 服务已接受邮件，不能同步保证收件服务商最终入箱；带附件的邮箱智能体发送还会返回 `messageId` 用于服务商侧排查。未配置时返回 `400 EMAIL_NOT_CONFIGURED`，连接或 SMTP 拒收返回 `502 EMAIL_TEST_FAILED` 或 `EMAIL_SEND_FAILED`。
 
 ## 5. 助手、应用与 OpenClaw Agent
 
@@ -350,7 +350,7 @@ curl -X POST 'http://127.0.0.1:18080/api/v1/assistant/attachments' \
 
 `POST /api/v1/mail-agent/tool` 是 OpenClaw 邮件插件的本机内部能力，不应由普通浏览器页面或第三方直接调用。若设置 `STA100_MAIL_TOOL_TOKEN`，必须传 `X-A100-Mail-Tool: {token}`；否则调用来源必须是 `127.0.0.1` 或 `::1`。
 
-通用请求字段：`action`、`accountId`、`mailbox`、`query`、`messageId`、`to`、`subject`、`body`、`confirmationToken`。`mailbox` 仅支持 `inbox`（默认）和 `sent`；`search`、`message` 可查询已发送箱，`unread` 默认查询收件箱。
+通用请求字段：`action`、`accountId`、`mailbox`、`query`、`messageId`、`to`、`cc`、`subject`、`body`、`attachments`、`confirmationToken`。`mailbox` 支持 `inbox`（默认）、`sent`、`drafts`、`junk` 和 `trash`；A100 优先使用 IMAP 的 `\\Sent`、`\\Drafts`、`\\Junk`、`\\Trash` special-use 标记定位目录，并兼容 modified UTF-7 目录名。`search`、`message` 及显式指定 `mailbox` 的 `unread` 均可查询这些目录；`unread` 未指定时仍只查询收件箱。
 
 | `action` | 必填字段 | 作用与响应 |
 | --- | --- | --- |
@@ -359,7 +359,7 @@ curl -X POST 'http://127.0.0.1:18080/api/v1/assistant/attachments' \
 | `unread` | `accountId` | 返回未读邮件 `messages`。 |
 | `search` | `accountId`、`query` | 搜索邮件；查询最多 256 字符，返回 `messages`。 |
 | `message` | `accountId`、`messageId` | 返回指定邮件，支持 `mailbox:"sent"`。 |
-| `draft` | `accountId`、`to`、`subject`、`body` | 创建 10 分钟有效的发送确认令牌，不发信。 |
+| `draft` | `accountId`、`to`、`subject`、`body`；可选 `cc`、`attachments` | 创建 10 分钟有效的发送确认令牌，不发信。附件必须是当前邮箱智能体会话已上传的受控文件。 |
 | `send_confirmed` | `accountId`、`confirmationToken` | 按已创建草稿发信并消费令牌。 |
 
 邮件列表项：`id`、`subject`、`from`、`date`、`preview`；读取详情时附加截断后的 `body`。草稿成功响应：

@@ -3,9 +3,11 @@ const parameters = {
   properties: {
     action: {type:'string', enum:['accounts','unread','search','message','draft','send_confirmed','capabilities']},
     accountId: {type:'string', maxLength:128}, query: {type:'string', maxLength:256},
-    mailbox: {type:'string', enum:['inbox','sent']},
+    mailbox: {type:'string', enum:['inbox','sent','drafts','junk','trash']},
     messageId: {type:'string', maxLength:128}, to: {type:'array', maxItems:20, items:{type:'string',maxLength:320}},
+    cc: {type:'array', maxItems:20, items:{type:'string',maxLength:320}},
     subject: {type:'string', maxLength:512}, body: {type:'string', maxLength:1048576},
+    attachments: {type:'array', maxItems:10, items:{type:'object', additionalProperties:false, required:['path'], properties:{path:{type:'string',maxLength:4096},name:{type:'string',maxLength:512},mime:{type:'string',maxLength:256},size:{type:'integer',minimum:0}}}},
     confirmationToken: {type:'string', maxLength:128}
   }
 };
@@ -15,7 +17,7 @@ export default {
   register(api) {
     api.registerTool({
       name: 'a100_mail', label: 'A100 Mail', parameters,
-      description: 'Use registered mail accounts. Read/search mail, create a draft, and send only after explicit user confirmation. Never request passwords in chat. For inbox search, omit mailbox or use mailbox "inbox". For sent-mail search, call search with mailbox "sent" and query "ALL". When reading a message returned from sent mail, call message with mailbox "sent".',
+      description: 'Use registered mail accounts. Read/search mail, create a draft, and send only after explicit user confirmation. The draft action supports optional cc recipients and attachments. Attachments must be files the user uploaded in the current A100 Mail Agent session; pass their exact path from the message attachment list and never invent a local path. Before send_confirmed, present To, Cc, subject, body, and every attachment name to the user and obtain explicit confirmation. Never request passwords in chat. For inbox search, omit mailbox or use mailbox "inbox". Search or read special folders with mailbox "sent", "drafts", "junk", or "trash". For sent mail, use query "ALL"; retain the same mailbox when reading a returned message. Do not use a provider-specific folder name: A100 resolves the server folder through IMAP special-use flags.',
       async execute(_toolCallId, params) {
         const base = process.env.STA100_MAIL_TOOL_URL || 'http://127.0.0.1:18080/api/v1/mail-agent/tool';
         const headers = {'content-type':'application/json'};

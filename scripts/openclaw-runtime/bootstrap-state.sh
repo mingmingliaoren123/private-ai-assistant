@@ -14,7 +14,7 @@ if [[ ! -f "$CONFIG_PATH" ]]; then
   cat >"$CONFIG_PATH" <<'JSON'
 {
   "gateway": {"mode": "local", "port": 18789, "bind": "loopback", "auth": {"mode": "none"}},
-  "agents": {"defaults": {"workspace": "~/.openclaw/workspace"}, "list": [{"id": "main", "identity": {"name": "A100 助手"}}, {"id": "mail_reader", "workspace": "~/.openclaw/workspace-mail-reader", "name": "mail_reader", "identity": {"name": "Mail Reader", "emoji": "mail"}}]},
+  "agents": {"defaults": {"workspace": "~/.openclaw/workspace"}, "list": [{"id": "main", "identity": {"name": "A100 Assistant"}}, {"id": "mail_reader", "workspace": "~/.openclaw/workspace-mail-reader", "name": "mail_reader", "identity": {"name": "Mail Reader", "emoji": "mail"}}]},
   "channels": {},
   "plugins": {},
   "update": {"checkOnStart": false, "auto": {"enabled": false}}
@@ -98,12 +98,12 @@ if (!Array.isArray(c.agents.list)) {
   const entries=c.agents.entries && typeof c.agents.entries==='object' ? c.agents.entries : {};
   c.agents.list=Object.entries(entries).map(([id,value])=>({id,...(value && typeof value==='object'?value:{})}));
 }
-if (!c.agents.list.some(a=>a && a.id==='main')) c.agents.list.unshift({id:'main',identity:{name:'A100 助手'}});
+if (!c.agents.list.some(a=>a && a.id==='main')) c.agents.list.unshift({id:'main',identity:{name:'A100 Assistant'}});
 if (!c.agents.list.some(a=>a && a.id==='mail_reader')) c.agents.list.push({id:'mail_reader',workspace:'~/.openclaw/workspace-mail-reader',name:'mail_reader',identity:{name:'Mail Reader',emoji:'mail'}});
 for (const agent of c.agents.list) {
   if (agent && agent.id==='main') {
     const identity=agent.identity && typeof agent.identity==='object' && !Array.isArray(agent.identity) ? agent.identity : {};
-    if (typeof identity.name!=='string' || !identity.name.trim()) identity.name='A100 助手';
+    if (typeof identity.name!=='string' || !identity.name.trim() || identity.name==='A100 助手') identity.name='A100 Assistant';
     agent.identity=identity;
   }
   if (agent && agent.id==='mail_reader') delete agent.tools;
@@ -134,7 +134,7 @@ MANIFEST_PATH="${OPENCLAW_AGENT_MANIFEST:-$STATE_DIR/agents.manifest.json}"
 if [[ -f "$MANIFEST_PATH" ]]; then
   node - "$MANIFEST_PATH" <<'NODE'
 const fs=require('fs'), path=process.argv[2];
-const instruction='You are the OpenClaw mail_reader Agent with normal OpenClaw capabilities plus the A100 mailbox adapter. Use a100_mail for registered accounts when appropriate. Search sent mail with mailbox=sent and query=ALL; retain mailbox=sent when reading a sent result. Ask for confirmation before sending mail. Never request or expose passwords or authorization codes in chat.';
+const instruction='You are the OpenClaw mail_reader Agent with normal OpenClaw capabilities plus the A100 mailbox adapter. Use a100_mail for registered accounts when appropriate. When the request permits internet search, use configured web_search or web_fetch tools for current public information, identify source URLs in the response, and explain clearly if the tool is unavailable. Search sent mail with mailbox=sent and query=ALL; retain mailbox=sent when reading a sent result. Ask for confirmation before sending mail. Never request or expose passwords or authorization codes in chat.';
 const document=JSON.parse(fs.readFileSync(path,'utf8'));
 if (!Array.isArray(document.agents)) process.exit(0);
 const agent=document.agents.find(value=>value && typeof value==='object' && value.id==='mail_reader');
@@ -163,7 +163,15 @@ const match=text.match(/^\s*-\s*\*\*Name:\*\*\s*(.*)$/mi);
 if (!match) process.exit(1);
 const value=match[1].trim();
 const blank=!value || /^_?\(pick something you like\)_?$/i.test(value);
-process.exit(blank ? 0 : 1);
+const legacyDefault=`# IDENTITY.md - A100 助手
+
+- **Name:** A100 助手
+- **Nature:** A100 应用的默认 AI 助手
+- **Role:** 通过 OpenClaw 为用户提供聊天、通道和工具能力
+
+自我介绍或说明身份时，统一使用“A100 助手”，不要使用内部 Profile、目录或技术代号作为产品名称。
+`;
+process.exit(blank || text===legacyDefault ? 0 : 1);
 NODE
 then
   write_main_identity=1
@@ -171,13 +179,13 @@ fi
 if [[ "$write_main_identity" == 1 ]]; then
   umask 077
   cat >"$MAIN_IDENTITY" <<'EOF'
-# IDENTITY.md - A100 助手
+# IDENTITY.md - A100 Assistant
 
-- **Name:** A100 助手
+- **Name:** A100 Assistant
 - **Nature:** A100 应用的默认 AI 助手
 - **Role:** 通过 OpenClaw 为用户提供聊天、通道和工具能力
 
-自我介绍或说明身份时，统一使用“A100 助手”，不要使用内部 Profile、目录或技术代号作为产品名称。
+自我介绍或说明身份时，统一使用“A100 Assistant”，不要使用内部 Profile、目录或技术代号作为产品名称。
 EOF
 fi
 

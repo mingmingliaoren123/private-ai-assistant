@@ -71,7 +71,11 @@ func main() {
 	addr := flag.String("addr", ":8080", "HTTP listen address")
 	upgradeValidate := flag.Bool("upgrade-validate", false, "validate an offline-upgrade candidate without changing local state")
 	upgradeStart := flag.Bool("upgrade-start", false, "start after a validated offline upgrade without startup state mutations")
+	factoryResetStart := flag.Bool("factory-reset-start", false, "initialize empty A100 state after a validated factory reset")
 	flag.Parse()
+	if *factoryResetStart && !*upgradeStart {
+		log.Fatal("factory-reset-start requires upgrade-start")
+	}
 	if *upgradeValidate {
 		if err := validateUpgradeCandidate(); err != nil {
 			log.Printf("offline upgrade validation failed: %v", err)
@@ -87,7 +91,11 @@ func main() {
 			log.Printf("OpenClaw model configuration repair warning: %v", err)
 		}
 	}
-	store, err := openBusinessStore(!*upgradeStart)
+	// Preserve upgrades must only validate the existing schema. A factory reset
+	// intentionally replaces data with an empty directory, so its first Web
+	// process must create the baseline tables without enabling the other normal
+	// startup mutations guarded by upgradeStart.
+	store, err := openBusinessStore(!*upgradeStart || *factoryResetStart)
 	if err != nil {
 		log.Fatalf("initialize A100 Private AI Assistant business database: %v", err)
 	}

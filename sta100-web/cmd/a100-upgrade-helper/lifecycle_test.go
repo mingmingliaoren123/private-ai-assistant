@@ -1,7 +1,14 @@
 package main
 
 import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"crypto/ed25519"
+	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -286,6 +293,256 @@ fi
 			t.Fatal("invalid candidate layout returned exit 0")
 		}
 	})
+}
+
+func TestFactoryResetLifecycleWithRealWeb(t *testing.T) {
+	goCommand := filepath.Join(runtime.GOROOT(), "bin", "go")
+	build := t.TempDir()
+	web := filepath.Join(build, "bin", "a100-web")
+	if err := os.MkdirAll(filepath.Dir(web), 0700); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(goCommand, "build", "-o", web, "../..")
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("build Web: %v\n%s", err, output)
+	}
+
+	root := t.TempDir()
+	state := filepath.Join(root, ".upgrade", "state")
+	for _, directory := range append([]string{state, filepath.Join(root, "data")}, factoryRuntimeComponents...) {
+		path := directory
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(root, path)
+		}
+		if err := os.MkdirAll(path, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live := filepath.Join(root, "bin", "a100-web")
+	raw, err := os.ReadFile(web)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldBytes := append(append([]byte{}, raw...), []byte("\nold-factory-baseline\n")...)
+	if err := os.WriteFile(live, oldBytes, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, component := range factoryRuntimeComponents {
+		if component == "bin" {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(root, component, "old-marker"), []byte(component), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldData := filepath.Join(root, "data", "user-config.json")
+	if err := os.WriteFile(oldData, []byte(`{"channel":"wecom","account":"must-reset"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	databasePath := filepath.Join(root, "data", "sta100.db")
+	db, err := sql.Open("sqlite", databasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"settings", "mail_accounts", "mail_rag_items"} {
+		if _, err := db.Exec("CREATE TABLE " + table + " (id TEXT)"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	identity, _ := json.Marshal(installation{InstallationID: "factory-fixture", CustomerProfile: "anfu", Architecture: normalizedArch(runtime.GOARCH)})
+	if err := os.WriteFile(filepath.Join(state, "installation.json"), identity, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "deb-release.json"), []byte(`{"debVersion":"1.0.0"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, value := range map[string]string{
+		"STA100_DB_PATH": databasePath, "OPENCLAW_BIN": filepath.Join(root, "openclaw", "bin", "openclaw"),
+		"OPENCLAW_HOME": filepath.Join(root, "data", "openclaw-home"), "OPENCLAW_STATE_DIR": filepath.Join(root, "data", "openclaw-state"),
+		"OPENCLAW_CONFIG_PATH": filepath.Join(root, "data", "openclaw-state", "openclaw.json"), "HOME": root,
+	} {
+		t.Setenv(name, value)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	_ = listener.Close()
+	healthURL := "http://" + address + "/api/health"
+	logFile, err := os.Create(filepath.Join(root, "web.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logFile.Close()
+	old := exec.Command(live, "--upgrade-start", "-addr", address)
+	old.Stdout, old.Stderr = logFile, logFile
+	if err := old.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stopOwnedWeb(root); _ = old.Wait() })
+	if err := waitHealthy(healthURL, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	const transactionID = "0123456789abcdef01234567"
+	launcher := filepath.Join(root, "stable-launcher")
+	launcherText := `#!/bin/sh
+set -eu
+printf '%s\n' "$1" >> "$A100_RUNTIME_ROOT/gateway.commands"
+case "$1" in
+  upgrade-preflight-gateway|upgrade-stop-gateway|upgrade-start-gateway) exit 0 ;;
+  start)
+    args="--upgrade-start"
+    if [ "${A100_UPGRADE_FACTORY_RESET_START:-0}" = 1 ]; then args="$args --factory-reset-start"; fi
+    nohup "$A100_RUNTIME_ROOT/bin/a100-web" $args -addr "$STA100_ADDR" >>"$A100_RUNTIME_ROOT/web.log" 2>&1 </dev/null &
+    exit 0
+    ;;
+  *) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(launcher, []byte(launcherText), 0755); err != nil {
+		t.Fatal(err)
+	}
+	incoming := filepath.Join(root, ".upgrade", "incoming")
+	if err := os.MkdirAll(incoming, 0700); err != nil {
+		t.Fatal(err)
+	}
+	packagePath := makeFactoryLifecyclePackage(t, root, web, launcherText)
+	managedPackage := filepath.Join(incoming, transactionID+".zip")
+	if err := os.Rename(packagePath, managedPackage); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := installFactoryReset(managedPackage, root, state, "", old.Process.Pid, launcher, healthURL, transactionID); err != nil {
+		logs, _ := os.ReadFile(filepath.Join(root, "web.log"))
+		t.Fatalf("factory-reset lifecycle: %v\n%s", err, logs)
+	}
+	tx, err := readTransaction(state)
+	if err != nil || tx.Phase != "committed" || tx.Action != "factory-reset" {
+		t.Fatalf("factory-reset transaction = %+v, err = %v", tx, err)
+	}
+	if _, err := os.Stat(oldData); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("factory-reset retained old application data: %v", err)
+	}
+	newDB, err := sql.Open("sqlite", databasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer newDB.Close()
+	for _, table := range []string{"settings", "mail_accounts", "mail_rag_items"} {
+		var name string
+		if err := newDB.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&name); err != nil {
+			t.Fatalf("factory-reset table %s: %v", table, err)
+		}
+	}
+	commands, err := os.ReadFile(filepath.Join(root, "gateway.commands"))
+	if err != nil || string(commands) != "upgrade-preflight-gateway\nupgrade-stop-gateway\nupgrade-start-gateway\nstart\n" {
+		t.Fatalf("factory-reset command sequence = %q, err = %v", commands, err)
+	}
+	for _, path := range []string{managedPackage, filepath.Join(root, ".upgrade", transactionID)} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("committed factory-reset retained %s: %v", path, err)
+		}
+	}
+	if err := waitHealthy(healthURL, 5*time.Second); err != nil {
+		t.Fatalf("factory-reset Web is unhealthy: %v", err)
+	}
+}
+
+func makeFactoryLifecyclePackage(t *testing.T, root, web, launcherText string) string {
+	t.Helper()
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := json.Marshal(trustedKeyFile{Keys: []trustedKey{{ID: "test-key", PublicKey: base64.StdEncoding.EncodeToString(public)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "runtime", "upgrade-trusted-keys.json"), keys, 0600); err != nil {
+		t.Fatal(err)
+	}
+	webBytes, err := os.ReadFile(web)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{
+		"bin/a100-web":                       webBytes,
+		"openclaw/bin/openclaw":              []byte("#!/bin/sh\nexit 0\n"),
+		"scripts/sta100.sh":                  []byte(launcherText),
+		"runtime/upgrade-trusted-keys.json":  keys,
+		"runtime/managed-agent-plugins.json": []byte(`{"formatVersion":1,"plugins":[]}`),
+	}
+	var archiveData bytes.Buffer
+	gzipWriter := gzip.NewWriter(&archiveData)
+	tarWriter := tar.NewWriter(gzipWriter)
+	for _, component := range factoryRuntimeComponents {
+		if err := tarWriter.WriteHeader(&tar.Header{Name: component, Mode: 0755, Typeflag: tar.TypeDir}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var expanded int64
+	for name, data := range files {
+		mode := int64(0644)
+		if name == "bin/a100-web" || name == "openclaw/bin/openclaw" || name == "scripts/sta100.sh" {
+			mode = 0755
+		}
+		if err := tarWriter.WriteHeader(&tar.Header{Name: name, Mode: mode, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tarWriter.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		expanded += int64(len(data))
+	}
+	if err := tarWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gzipWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	payloadData := archiveData.Bytes()
+	p := payload{Path: "payload/factory-runtime.tar.gz", SHA256: sha256Text(payloadData), Size: int64(len(payloadData))}
+	checksums := []byte(p.SHA256 + "  " + p.Path + "\n")
+	m := manifest{PackageType: "a100-offline-upgrade", FormatVersion: 1, AppVersion: "1.0.0", ReleaseSequence: 1, Architecture: normalizedArch(runtime.GOARCH), CustomerProfile: "anfu", MinimumUpgradeEngine: 4, LocalToolProtocol: 2, SigningKeyID: "test-key", ChecksumsSHA256: sha256Text(checksums), Payloads: []payload{p}, FactoryReset: &factoryResetSpec{RuntimeArchive: p.Path, ExpandedBytes: expanded + 1024, DataReset: true}}
+	m.OpenClawPolicy.Action, m.OpenClawPolicy.PreserveState = "factory-reset", false
+	m.StateMigrations.PlanID = "factory-reset-v1"
+	m.Database.FromSchemas, m.Database.TargetSchema = []int{}, 1
+	manifestBytes, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packagePath := filepath.Join(root, "factory-lifecycle.zip")
+	file, err := os.Create(packagePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := zip.NewWriter(file)
+	for name, content := range map[string][]byte{
+		"manifest.json": manifestBytes, "manifest.sig": []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(private, manifestBytes)) + "\n"),
+		"checksums.sha256": checksums, p.Path: payloadData,
+	} {
+		entry, err := writer.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := entry.Write(content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return packagePath
 }
 
 func TestAdmissionWithRealWebReportsMissingInstallation(t *testing.T) {

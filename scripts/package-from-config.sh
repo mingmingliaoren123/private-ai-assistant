@@ -80,6 +80,20 @@ const compareVersion = (left, right) => {
   for (let i = 0; i < 3; i += 1) if (a[i] !== b[i]) return a[i] - b[i];
   return 0;
 };
+const pluginId = value => typeof value === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(value);
+const selectedPluginUpdates = upgrade => {
+  const legacy = upgrade.managedAgentPlugins;
+  const configured = upgrade.pluginUpdates;
+  if (legacy !== undefined && configured !== undefined) fail('offlineUpgrade.managedAgentPlugins and offlineUpgrade.pluginUpdates cannot be used together');
+  if (configured !== undefined) {
+    if (!isObject(configured) || Object.entries(configured).some(([id, enabled]) => !pluginId(id) || typeof enabled !== 'boolean')) {
+      fail('offlineUpgrade.pluginUpdates must map plugin IDs to boolean values');
+    }
+    return Object.entries(configured).filter(([, enabled]) => enabled).map(([id]) => id).sort();
+  }
+  if (legacy !== undefined && (!Array.isArray(legacy) || legacy.some(value => !pluginId(value)))) fail('offlineUpgrade.managedAgentPlugins must be an array of plugin IDs');
+  return [...new Set(legacy || [])];
+};
 
 let config;
 try { config = JSON.parse(fs.readFileSync(configPath, 'utf8')); } catch (error) { fail(`read release configuration: ${error.message}`); }
@@ -135,7 +149,7 @@ if (config.offlineUpgrade.enabled) {
   if (!semver(upgrade.version)) fail('offlineUpgrade.version must be a semantic version');
   if (!Number.isSafeInteger(upgrade.releaseSequence) || upgrade.releaseSequence < 1) fail('offlineUpgrade.releaseSequence must be a positive integer');
   if (upgrade.policy !== 'preserve') fail('offlineUpgrade.policy must be preserve');
-  if (upgrade.managedAgentPlugins !== undefined && (!Array.isArray(upgrade.managedAgentPlugins) || upgrade.managedAgentPlugins.some(value => typeof value !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(value)))) fail('offlineUpgrade.managedAgentPlugins must be an array of plugin IDs');
+	const managedAgentPlugins = selectedPluginUpdates(upgrade);
   if (!keyId(upgrade.signingKeyId)) fail('offlineUpgrade.signingKeyId is invalid');
   if (typeof upgrade.signingKeyPath !== 'string' || !path.isAbsolute(upgrade.signingKeyPath)) fail('offlineUpgrade.signingKeyPath must be an absolute path');
   if (!deb) fail('offlineUpgrade requires an enabled deb artifact so architecture and customer profile are explicit');
@@ -158,7 +172,7 @@ if (config.offlineUpgrade.enabled) {
     releaseSequence: upgrade.releaseSequence,
     signingKeyId: upgrade.signingKeyId,
     signingKeyPath: path.resolve(upgrade.signingKeyPath),
-    managedAgentPlugins: [...new Set(upgrade.managedAgentPlugins || [])],
+    managedAgentPlugins,
     filename: `a100-private-ai-assistant-${upgrade.version}-${deb.customerProfile}-linux-${deb.architecture}-upgrade-${upgrade.releaseSequence}.zip`
   };
 }
@@ -171,7 +185,10 @@ if (config.factoryReset?.enabled) {
   if (!keyId(reset.signingKeyId)) fail('factoryReset.signingKeyId is invalid');
   if (typeof reset.signingKeyPath !== 'string' || !path.isAbsolute(reset.signingKeyPath)) fail('factoryReset.signingKeyPath must be an absolute path');
   if (!deb) fail('factoryReset requires an enabled deb artifact so architecture and customer profile are explicit');
-  if (compareVersion(reset.version, deb.version) <= 0) fail('factoryReset.version must be later than deb.version');
+  // Factory reset replaces the managed runtime and clears state. It may
+  // therefore reinstall the same application version as the full Deb, while
+  // still refusing to construct a package that downgrades application code.
+  if (compareVersion(reset.version, deb.version) < 0) fail('factoryReset.version must not be older than deb.version');
   if (!fs.existsSync(reset.signingKeyPath) || !fs.statSync(reset.signingKeyPath).isFile()) fail(`factoryReset signing key is not readable: ${reset.signingKeyPath}`);
   fs.accessSync(reset.signingKeyPath, fs.constants.R_OK);
   const trustedKey = Array.isArray(trusted.keys) ? trusted.keys.find(entry => entry && entry.id === reset.signingKeyId) : null;

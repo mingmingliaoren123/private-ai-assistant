@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -178,6 +179,14 @@ type installedRelease struct {
 	PayloadSHA256   string `json:"payloadSha256"`
 	BinarySHA256    string `json:"binarySha256"`
 	InstalledAt     string `json:"installedAt"`
+}
+
+// debRelease is the immutable version baseline recorded by a full Deb install.
+// Once a preserve upgrade succeeds, installedRelease becomes the newer source
+// of truth. A factory reset may re-install its current target version, but it
+// must never use the reset path to downgrade the program.
+type debRelease struct {
+	DebVersion string `json:"debVersion"`
 }
 
 type verification struct {
@@ -540,8 +549,12 @@ func installFactoryReset(packagePath, root, stateDir, keyFile string, webPID int
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 		return fail(stateDir, &t, readErr)
 	}
-	if v.Manifest.ReleaseSequence <= previousRelease.ReleaseSequence {
-		return fail(stateDir, &t, fmt.Errorf("release sequence %d is not newer than installed sequence %d", v.Manifest.ReleaseSequence, previousRelease.ReleaseSequence))
+	currentVersion, err := installedApplicationVersion(stateDir, previousRelease, readErr)
+	if err != nil {
+		return fail(stateDir, &t, err)
+	}
+	if err := requireFactoryResetVersion(v.Manifest.AppVersion, currentVersion); err != nil {
+		return fail(stateDir, &t, err)
 	}
 	p := factoryRuntimePayload(v.Manifest)
 	if err := reserveSpace(root, v.Manifest.FactoryReset.ExpandedBytes+p.Size+128<<20); err != nil {
@@ -569,6 +582,16 @@ func installFactoryReset(packagePath, root, stateDir, keyFile string, webPID int
 	if err := saveTransaction(stateDir, &t); err != nil {
 		return err
 	}
+	// Verify Gateway ownership before stopping Web. A legacy user-scoped
+	// OpenClaw service can otherwise take the same port during replacement and
+	// leave the browser waiting for a Web process that was intentionally stopped.
+	t.Message = "正在检查 OpenClaw Gateway 服务所有权"
+	if err := saveTransaction(stateDir, &t); err != nil {
+		return err
+	}
+	if err := controlGateway(root, stateDir, launcher, "upgrade-preflight-gateway", t.WebUser, t.ID); err != nil {
+		return fail(stateDir, &t, fmt.Errorf("verify OpenClaw Gateway ownership before factory reset: %w", err))
+	}
 	t.Phase, t.Progress, t.Message = "quiescing", 45, "正在停止 A100 Web 和 OpenClaw Gateway，准备恢复出厂"
 	if err := saveTransaction(stateDir, &t); err != nil {
 		return err
@@ -581,14 +604,14 @@ func installFactoryReset(packagePath, root, stateDir, keyFile string, webPID int
 	}
 	gatewayStopped := false
 	defer func() {
-		if err == nil || t.Phase == "rolled_back" || t.ErrorCode == "UPGRADE_ROLLBACK_FAILED" {
+		if err == nil || t.Phase == "rolled_back" || t.ErrorCode == "UPGRADE_ROLLBACK_FAILED" || t.ErrorCode == "UPGRADE_GATEWAY_RESTORE_FAILED" {
 			return
 		}
 		if recoveryErr := rollbackFactoryReset(root, stateDir, &t, launcher, err, gatewayStopped); recoveryErr != nil {
 			err = fmt.Errorf("%w; recovery: %v", err, recoveryErr)
 		}
 	}()
-	if err := controlGateway(launcher, "upgrade-stop-gateway", t.WebUser); err != nil {
+	if err := controlGateway(root, stateDir, launcher, "upgrade-stop-gateway", t.WebUser, t.ID); err != nil {
 		return fmt.Errorf("stop OpenClaw Gateway for factory reset: %w", err)
 	}
 	gatewayStopped = true
@@ -599,21 +622,28 @@ func installFactoryReset(packagePath, root, stateDir, keyFile string, webPID int
 	if err := activateFactoryRuntime(root, &t); err != nil {
 		return err
 	}
+	t.Progress, t.Message = 65, "正在创建并校验恢复出厂后的数据目录"
+	if err := saveTransaction(stateDir, &t); err != nil {
+		return err
+	}
 	if err := resetFactoryData(root, t.WebUser); err != nil {
 		return err
+	}
+	if err := verifyFactoryDataWritable(root, t.WebUser); err != nil {
+		return fmt.Errorf("verify factory-reset data permissions: %w", err)
 	}
 	t.Phase, t.Progress, t.Message = "restarting", 70, "正在初始化恢复出厂后的 OpenClaw Gateway"
 	if err := saveTransaction(stateDir, &t); err != nil {
 		return err
 	}
-	if err := controlGateway(launcher, "upgrade-start-gateway", t.WebUser); err != nil {
+	if err := controlGateway(root, stateDir, launcher, "upgrade-start-gateway", t.WebUser, t.ID); err != nil {
 		return err
 	}
 	t.Phase, t.Progress, t.Message = "restarting", 78, "正在启动恢复出厂后的 A100 Web 服务"
 	if err := saveTransaction(stateDir, &t); err != nil {
 		return err
 	}
-	if err := startWeb(launcher, t.ID, t.WebUser, stateDir, t.WebAddress); err != nil {
+	if err := startFactoryResetWeb(launcher, t.ID, t.WebUser, stateDir, t.WebAddress); err != nil {
 		return err
 	}
 	if err := waitHealthy(healthURL, webHealthCheckTimeout); err != nil {
@@ -676,22 +706,70 @@ func activateFactoryRuntime(root string, t *transaction) error {
 	return saveTransaction(filepath.Join(root, ".upgrade", "state"), t)
 }
 
+var factoryWritableDirectories = []string{
+	"data",
+	"data/openclaw-home",
+	"data/openclaw-state",
+	"data/cache",
+	"data/openclaw-compile-cache",
+	".run",
+}
+
 func resetFactoryData(root, webUser string) error {
-	for _, name := range []string{"data", ".run"} {
-		path := filepath.Join(root, name)
-		if name == ".run" {
-			if err := os.RemoveAll(path); err != nil {
-				return err
-			}
-		}
+	if err := os.RemoveAll(filepath.Join(root, ".run")); err != nil {
+		return err
+	}
+	for _, name := range factoryWritableDirectories {
+		path := filepath.Join(root, filepath.FromSlash(name))
 		if err := os.MkdirAll(path, 0755); err != nil {
-			return err
+			return fmt.Errorf("create factory-reset runtime directory %q: %w", name, err)
 		}
 		if err := chownToWebUser(path, webUser); err != nil {
-			return err
+			return fmt.Errorf("set factory-reset runtime directory owner %q: %w", name, err)
 		}
 	}
 	return syncDir(root)
+}
+
+func verifyFactoryDataWritable(root, webUser string) error {
+	account, err := user.Lookup(webUser)
+	if err != nil {
+		return fmt.Errorf("resolve Web user %q: %w", webUser, err)
+	}
+	var uid int
+	if _, err := fmt.Sscan(account.Uid, &uid); err != nil {
+		return fmt.Errorf("resolve Web user ID %q: %w", webUser, err)
+	}
+	for _, name := range factoryWritableDirectories {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		info, err := os.Lstat(path)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("runtime directory %q is unavailable or unsafe", name)
+		}
+		if os.Geteuid() == uid {
+			probe, err := os.CreateTemp(path, ".a100-write-probe-")
+			if err != nil {
+				return fmt.Errorf("runtime directory %q is not writable by %s: %w", name, webUser, err)
+			}
+			probePath := probe.Name()
+			if closeErr := probe.Close(); closeErr != nil {
+				_ = os.Remove(probePath)
+				return fmt.Errorf("verify runtime directory %q for %s: %w", name, webUser, closeErr)
+			}
+			if err := os.Remove(probePath); err != nil {
+				return fmt.Errorf("clean runtime directory probe %q for %s: %w", name, webUser, err)
+			}
+			continue
+		}
+		if os.Geteuid() != 0 {
+			return fmt.Errorf("cannot verify runtime directory %q as Web user %s without root", name, webUser)
+		}
+		command := exec.Command("runuser", "-u", webUser, "--", "test", "-w", path)
+		if output, err := command.CombinedOutput(); err != nil {
+			return fmt.Errorf("runtime directory %q is not writable by %s: %w: %s", name, webUser, err, strings.TrimSpace(string(output)))
+		}
+	}
+	return nil
 }
 
 func chownToWebUser(path, webUser string) error {
@@ -710,11 +788,12 @@ func chownToWebUser(path, webUser string) error {
 }
 
 func rollbackFactoryReset(root, stateDir string, t *transaction, launcher string, cause error, gatewayStopped bool) error {
+	var gatewayRestoreErr error
 	t.Phase, t.Progress, t.Message = "rolling_back", 85, "恢复出厂升级未通过验收，正在恢复原版本和原数据"
 	_ = saveTransaction(stateDir, t)
 	_ = stopOwnedWeb(root)
 	if gatewayStopped {
-		_ = controlGateway(launcher, "upgrade-stop-gateway", t.WebUser)
+		_ = controlGateway(root, stateDir, launcher, "upgrade-stop-gateway", t.WebUser, t.ID)
 	}
 	if t.Factory == nil {
 		return fail(stateDir, t, fmt.Errorf("%v; factory-reset backup record is unavailable", cause))
@@ -747,8 +826,8 @@ func rollbackFactoryReset(root, stateDir string, t *transaction, launcher string
 	if err := resetFactoryRunDirectory(root, t.WebUser); err != nil {
 		return fail(stateDir, t, fmt.Errorf("%v; restore run directory permissions: %w", cause, err))
 	}
-	if err := controlGateway(launcher, "upgrade-start-gateway", t.WebUser); err != nil {
-		return fail(stateDir, t, fmt.Errorf("%v; restart old Gateway: %w", cause, err))
+	if err := controlGateway(root, stateDir, launcher, "upgrade-start-gateway", t.WebUser, t.ID); err != nil {
+		gatewayRestoreErr = fmt.Errorf("restart old Gateway: %w", err)
 	}
 	if err := restoreInstalledRelease(stateDir, t.PreviousRelease, t.PreviousSequence, filepath.Join(root, "bin", "a100-web")); err != nil {
 		return fail(stateDir, t, fmt.Errorf("restore old release record: %w", err))
@@ -760,6 +839,15 @@ func rollbackFactoryReset(root, stateDir string, t *transaction, launcher string
 		if err := waitHealthy(t.HealthURL, webHealthCheckTimeout); err != nil {
 			return fail(stateDir, t, fmt.Errorf("%v; old Web is unhealthy: %w", cause, err))
 		}
+	}
+	if gatewayRestoreErr != nil {
+		t.Phase, t.Progress, t.Message, t.CompletedAt = "failed", 100, "恢复出厂升级失败，A100 Web 已恢复；OpenClaw Gateway 未恢复，请检查升级日志", now()
+		t.ErrorCode = "UPGRADE_GATEWAY_RESTORE_FAILED"
+		t.Error = fmt.Sprintf("%v; %v", cause, gatewayRestoreErr)
+		if err := saveTransaction(stateDir, t); err != nil {
+			return fmt.Errorf("%v; record Gateway recovery failure: %w", gatewayRestoreErr, err)
+		}
+		return gatewayRestoreErr
 	}
 	t.Phase, t.Progress, t.Message, t.CompletedAt, t.Error, t.ErrorCode = "rolled_back", 100, "恢复出厂升级失败，已恢复原版本和原数据", now(), cause.Error(), "UPGRADE_ROLLED_BACK"
 	return saveTransaction(stateDir, t)
@@ -941,6 +1029,17 @@ func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, la
 	if err := saveTransaction(stateDir, &t); err != nil {
 		return err
 	}
+	if len(t.ManagedPlugins) > 0 {
+		// Managed plugin replacement requires stopping the Gateway. Verify that
+		// no legacy user service can retake its port before Web is stopped.
+		t.Message = "正在检查 OpenClaw Gateway 服务所有权"
+		if err := saveTransaction(stateDir, &t); err != nil {
+			return err
+		}
+		if err := controlGateway(root, stateDir, launcher, "upgrade-preflight-gateway", t.WebUser, t.ID); err != nil {
+			return fail(stateDir, &t, fmt.Errorf("verify OpenClaw Gateway ownership before managed plugin update: %w", err))
+		}
+	}
 
 	quiesceMessage := "正在停止 A100 Web 服务；OpenClaw Gateway 保持运行"
 	if len(t.ManagedPlugins) > 0 {
@@ -960,7 +1059,7 @@ func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, la
 	// From this point every error must restore service as well as files.
 	// In particular, low disk space after stopping the Web must not strand it.
 	defer func() {
-		if err == nil || t.Phase == "rolled_back" || t.ErrorCode == "UPGRADE_ROLLBACK_FAILED" {
+		if err == nil || t.Phase == "rolled_back" || t.ErrorCode == "UPGRADE_ROLLBACK_FAILED" || t.ErrorCode == "UPGRADE_GATEWAY_RESTORE_FAILED" {
 			return
 		}
 		if _, backupErr := os.Stat(t.BackupPath); backupErr == nil {
@@ -970,7 +1069,7 @@ func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, la
 			return
 		}
 		if gatewayStopped {
-			if restoreGatewayErr := controlGateway(launcher, "upgrade-start-gateway", t.WebUser); restoreGatewayErr != nil {
+			if restoreGatewayErr := controlGateway(root, stateDir, launcher, "upgrade-start-gateway", t.WebUser, t.ID); restoreGatewayErr != nil {
 				_ = fail(stateDir, &t, fmt.Errorf("%w; restore old Gateway: %v", err, restoreGatewayErr))
 				return
 			}
@@ -992,7 +1091,7 @@ func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, la
 		return err
 	}
 	if len(t.ManagedPlugins) > 0 {
-		if err := controlGateway(launcher, "upgrade-stop-gateway", t.WebUser); err != nil {
+		if err := controlGateway(root, stateDir, launcher, "upgrade-stop-gateway", t.WebUser, t.ID); err != nil {
 			return fmt.Errorf("stop OpenClaw Gateway for managed plugin update: %w", err)
 		}
 		gatewayStopped = true
@@ -1028,11 +1127,14 @@ func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, la
 		return rollback(root, stateDir, &t, launcher, err)
 	}
 	if len(t.ManagedPlugins) > 0 {
+		if err := validateManagedAgentPluginAccess(&t); err != nil {
+			return rollback(root, stateDir, &t, launcher, err)
+		}
 		t.Phase, t.Progress, t.Message = "restarting", 70, "正在启动 OpenClaw Gateway 并验证受管智能体插件"
 		if err := saveTransaction(stateDir, &t); err != nil {
 			return rollback(root, stateDir, &t, launcher, err)
 		}
-		if err := controlGateway(launcher, "upgrade-start-gateway", t.WebUser); err != nil {
+		if err := controlGateway(root, stateDir, launcher, "upgrade-start-gateway", t.WebUser, t.ID); err != nil {
 			return rollback(root, stateDir, &t, launcher, err)
 		}
 	}
@@ -1843,9 +1945,54 @@ func stageManagedAgentPlugins(packagePath, root, stageRoot string, m manifest) (
 		if err := validateStagedManagedAgentPlugin(tx, plugin, m.LocalToolProtocol); err != nil {
 			return nil, err
 		}
+		// The Helper runs as root and its private stage defaults to 0700. A
+		// staged plugin must not carry those root-only directory permissions
+		// into the live tree: the Gateway runs as the installation user. Match
+		// each existing live tree's owner, group and directory mode before the
+		// atomic rename. Payload files remain non-executable and read-only by
+		// policy (0644).
+		if err := inheritManagedPluginTreeAccess(tx.SourceLive, tx.SourceStage); err != nil {
+			return nil, fmt.Errorf("prepare managed Agent plugin %q source access: %w", plugin.ID, err)
+		}
+		if err := inheritManagedPluginTreeAccess(tx.RuntimeLive, tx.RuntimeStage); err != nil {
+			return nil, fmt.Errorf("prepare managed Agent plugin %q runtime access: %w", plugin.ID, err)
+		}
 		transactions = append(transactions, tx)
 	}
 	return transactions, nil
+}
+
+func inheritManagedPluginTreeAccess(liveRoot, stageRoot string) error {
+	liveInfo, err := os.Lstat(liveRoot)
+	if err != nil {
+		return err
+	}
+	stat, ok := liveInfo.Sys().(*syscall.Stat_t)
+	if !ok {
+		return errors.New("managed Agent plugin ownership is unavailable")
+	}
+	directoryMode := liveInfo.Mode().Perm()
+	if directoryMode&0500 != 0500 {
+		return errors.New("managed Agent plugin live directory is not owner-readable and searchable")
+	}
+	return filepath.Walk(stageRoot, func(candidate string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("managed Agent plugin stage contains a symbolic link")
+		}
+		if err := os.Chown(candidate, int(stat.Uid), int(stat.Gid)); err != nil {
+			return err
+		}
+		if info.IsDir() {
+			return os.Chmod(candidate, directoryMode)
+		}
+		if !info.Mode().IsRegular() {
+			return errors.New("managed Agent plugin stage contains an unsupported file")
+		}
+		return os.Chmod(candidate, 0644)
+	})
 }
 
 func validateStagedManagedAgentPlugin(tx managedPluginTransaction, plugin managedAgentPlugin, requiredProtocol int) error {
@@ -1901,6 +2048,63 @@ func activateManagedAgentPlugins(t *transaction) error {
 		}
 	}
 	return nil
+}
+
+func validateManagedAgentPluginAccess(t *transaction) error {
+	if strings.TrimSpace(t.WebUser) == "" {
+		return errors.New("Gateway service user is unavailable for managed Agent plugin validation")
+	}
+	for _, plugin := range t.ManagedPlugins {
+		for _, liveRoot := range []string{plugin.SourceLive, plugin.RuntimeLive} {
+			if err := validateTreeAccessAsUser(liveRoot, t.WebUser); err != nil {
+				return fmt.Errorf("managed Agent plugin %q is not accessible to Gateway user %q: %w", plugin.ID, t.WebUser, err)
+			}
+		}
+	}
+	return nil
+}
+
+func validateTreeAccessAsUser(root, username string) error {
+	account, err := user.Lookup(username)
+	if err != nil {
+		return fmt.Errorf("resolve user: %w", err)
+	}
+	uid, err := strconv.Atoi(account.Uid)
+	if err != nil {
+		return errors.New("Gateway service user ID is invalid")
+	}
+	check := func(flag, candidate string) error {
+		var command *exec.Cmd
+		if os.Geteuid() == uid {
+			command = exec.Command("test", flag, candidate)
+		} else if os.Geteuid() != 0 {
+			return errors.New("plugin access validation requires the Gateway user or root")
+		} else {
+			command = exec.Command("runuser", "-u", username, "--", "test", flag, candidate)
+		}
+		if output, err := command.CombinedOutput(); err != nil {
+			return fmt.Errorf("test %s: %w: %s", flag, err, strings.TrimSpace(string(output)))
+		}
+		return nil
+	}
+	return filepath.Walk(root, func(candidate string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("live managed Agent plugin contains a symbolic link")
+		}
+		if info.IsDir() {
+			if err := check("-r", candidate); err != nil {
+				return err
+			}
+			return check("-x", candidate)
+		}
+		if !info.Mode().IsRegular() {
+			return errors.New("live managed Agent plugin contains an unsupported file")
+		}
+		return check("-r", candidate)
+	})
 }
 
 func restoreManagedAgentPlugins(t *transaction) error {
@@ -1997,6 +2201,14 @@ func readWebAddress(pid int) (string, error) {
 }
 
 func startWeb(launcher, transactionID, webUser, stateDir string, address ...string) error {
+	return startWebForUpgrade(launcher, transactionID, webUser, stateDir, false, address...)
+}
+
+func startFactoryResetWeb(launcher, transactionID, webUser, stateDir string, address ...string) error {
+	return startWebForUpgrade(launcher, transactionID, webUser, stateDir, true, address...)
+}
+
+func startWebForUpgrade(launcher, transactionID, webUser, stateDir string, factoryReset bool, address ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), webStartTimeout)
 	defer cancel()
 	command := exec.CommandContext(ctx, launcher, "start")
@@ -2007,7 +2219,11 @@ func startWeb(launcher, transactionID, webUser, stateDir string, address ...stri
 		command = exec.CommandContext(ctx, "runuser", "--preserve-environment", "-u", webUser, "--", launcher, "start")
 	}
 	root := filepath.Dir(filepath.Dir(stateDir))
-	command.Env = append(os.Environ(), "A100_RUNTIME_ROOT="+root, "A100_UPGRADE_HELPER_TRANSACTION="+transactionID, "A100_UPGRADE_STATE_DIR="+stateDir, "STA100_OPEN_BROWSER=0")
+	factoryResetMode := "0"
+	if factoryReset {
+		factoryResetMode = "1"
+	}
+	command.Env = append(os.Environ(), "A100_RUNTIME_ROOT="+root, "A100_UPGRADE_HELPER_TRANSACTION="+transactionID, "A100_UPGRADE_STATE_DIR="+stateDir, "A100_UPGRADE_FACTORY_RESET_START="+factoryResetMode, "STA100_OPEN_BROWSER=0")
 	if len(address) > 0 && address[0] != "" {
 		command.Env = append(command.Env, "STA100_ADDR="+address[0])
 	}
@@ -2024,11 +2240,11 @@ func startWeb(launcher, transactionID, webUser, stateDir string, address ...stri
 	return nil
 }
 
-func controlGateway(launcher, command, webUser string) error {
+func controlGateway(root, stateDir, launcher, command, webUser, transactionID string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 210*time.Second)
 	defer cancel()
 	result := exec.CommandContext(ctx, launcher, command)
-	result.Env = append(os.Environ(), "STA100_OPEN_BROWSER=0", "A100_UPGRADE_WEB_USER="+webUser)
+	result.Env = append(os.Environ(), "A100_RUNTIME_ROOT="+root, "A100_UPGRADE_STATE_DIR="+stateDir, "STA100_OPEN_BROWSER=0", "A100_UPGRADE_WEB_USER="+webUser, "A100_UPGRADE_HELPER_TRANSACTION="+transactionID)
 	output, err := result.CombinedOutput()
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -2062,6 +2278,7 @@ func waitHealthy(url string, timeout time.Duration) error {
 
 func rollback(root, stateDir string, t *transaction, launcher string, cause error) error {
 	live := filepath.Join(root, "bin", "a100-web")
+	var gatewayRestoreErr error
 	t.Phase, t.Progress, t.Message = "rolling_back", 85, "升级未通过验收，正在恢复原版本和 Web 服务"
 	// State/log failures must not prevent recovery of program files.
 	_ = saveTransaction(stateDir, t)
@@ -2074,14 +2291,22 @@ func rollback(root, stateDir string, t *transaction, launcher string, cause erro
 		return fail(stateDir, t, fmt.Errorf("%v; stop Web for rollback: %w", cause, err))
 	}
 	if len(t.ManagedPlugins) > 0 {
-		if err := controlGateway(launcher, "upgrade-stop-gateway", t.WebUser); err != nil {
-			return fail(stateDir, t, fmt.Errorf("%v; stop Gateway for plugin rollback: %w", cause, err))
-		}
-		if err := restoreManagedAgentPlugins(t); err != nil {
-			return fail(stateDir, t, fmt.Errorf("%v; restore managed Agent plugins: %w", cause, err))
-		}
-		if err := controlGateway(launcher, "upgrade-start-gateway", t.WebUser); err != nil {
-			return fail(stateDir, t, fmt.Errorf("%v; restart old Gateway: %w", cause, err))
+		if err := controlGateway(root, stateDir, launcher, "upgrade-stop-gateway", t.WebUser, t.ID); err != nil {
+			// Never move plugin directories while a Gateway may still be reading
+			// them. Web recovery remains independent so the upgrade UI is not
+			// stranded when an external Gateway owner must be corrected manually.
+			gatewayRestoreErr = fmt.Errorf("stop Gateway for plugin rollback: %w", err)
+		} else {
+			if err := restoreManagedAgentPlugins(t); err != nil {
+				gatewayRestoreErr = fmt.Errorf("restore managed Agent plugins: %w", err)
+			}
+			if err := controlGateway(root, stateDir, launcher, "upgrade-start-gateway", t.WebUser, t.ID); err != nil {
+				if gatewayRestoreErr != nil {
+					gatewayRestoreErr = fmt.Errorf("%v; restart old Gateway: %w", gatewayRestoreErr, err)
+				} else {
+					gatewayRestoreErr = fmt.Errorf("restart old Gateway: %w", err)
+				}
+			}
 		}
 	}
 	// Keep the backup available until recovery is fully finished. Linking on
@@ -2108,6 +2333,15 @@ func rollback(root, stateDir string, t *transaction, launcher string, cause erro
 		if err := waitHealthy(t.HealthURL, webHealthCheckTimeout); err != nil {
 			return fail(stateDir, t, fmt.Errorf("%v; old Web is unhealthy: %w", cause, err))
 		}
+	}
+	if gatewayRestoreErr != nil {
+		t.Phase, t.Progress, t.Message, t.CompletedAt = "failed", 100, "升级失败，A100 Web 已恢复；OpenClaw Gateway 未恢复，请检查升级日志", now()
+		t.ErrorCode = "UPGRADE_GATEWAY_RESTORE_FAILED"
+		t.Error = fmt.Sprintf("%v; %v", cause, gatewayRestoreErr)
+		if err := saveTransaction(stateDir, t); err != nil {
+			return fmt.Errorf("%v; record Gateway recovery failure: %w", gatewayRestoreErr, err)
+		}
+		return gatewayRestoreErr
 	}
 	t.Phase, t.Progress, t.Message, t.CompletedAt, t.Error, t.ErrorCode = "rolled_back", 100, "升级失败，已恢复原版本", now(), cause.Error(), "UPGRADE_ROLLED_BACK"
 	return saveTransaction(stateDir, t)
@@ -2170,9 +2404,10 @@ func recover(root, stateDir, launcher string) error {
 			_ = saveTransaction(stateDir, &t)
 			return cause
 		}
+		var gatewayRestoreErr error
 		if len(t.ManagedPlugins) > 0 {
-			if err := controlGateway(launcher, "upgrade-start-gateway", t.WebUser); err != nil {
-				return failRecovery(fmt.Errorf("restore old Gateway: %w", err))
+			if err := controlGateway(root, stateDir, launcher, "upgrade-start-gateway", t.WebUser, t.ID); err != nil {
+				gatewayRestoreErr = fmt.Errorf("restore old Gateway: %w", err)
 			}
 		}
 		if err := startWeb(launcher, t.ID, t.WebUser, stateDir, t.WebAddress); err != nil {
@@ -2182,6 +2417,14 @@ func recover(root, stateDir, launcher string) error {
 			if err := waitHealthy(t.HealthURL, webHealthCheckTimeout); err != nil {
 				return failRecovery(err)
 			}
+		}
+		if gatewayRestoreErr != nil {
+			t.Phase, t.Progress, t.Message, t.CompletedAt = "failed", 100, "升级失败，A100 Web 已恢复；OpenClaw Gateway 未恢复，请检查升级日志", now()
+			t.ErrorCode, t.Error = "UPGRADE_GATEWAY_RESTORE_FAILED", gatewayRestoreErr.Error()
+			if err := saveTransaction(stateDir, &t); err != nil {
+				return err
+			}
+			return gatewayRestoreErr
 		}
 		t.Phase, t.Progress, t.Message, t.CompletedAt, t.ErrorCode = "rolled_back", 100, "升级在替换前中断，已保留原版本", now(), "UPGRADE_ROLLED_BACK"
 		if err := saveTransaction(stateDir, &t); err != nil {
@@ -2193,8 +2436,36 @@ func recover(root, stateDir, launcher string) error {
 }
 
 func recoverFactoryReset(root, stateDir string, t *transaction, launcher string) error {
-	if terminal(t.Phase) && t.ErrorCode != "UPGRADE_ROLLBACK_FAILED" && t.ErrorCode != "UPGRADE_OLD_WEB_RESTART_FAILED" {
+	retryGateway := t.Phase == "failed" && t.ErrorCode == "UPGRADE_GATEWAY_RESTORE_FAILED"
+	if terminal(t.Phase) && t.ErrorCode != "UPGRADE_ROLLBACK_FAILED" && t.ErrorCode != "UPGRADE_OLD_WEB_RESTART_FAILED" && !retryGateway {
 		return nil
+	}
+	if retryGateway {
+		if err := controlGateway(root, stateDir, launcher, "upgrade-start-gateway", t.WebUser, t.ID); err != nil {
+			t.UpdatedAt = ""
+			t.Error = fmt.Sprintf("retry old Gateway recovery: %v", err)
+			if saveErr := saveTransaction(stateDir, t); saveErr != nil {
+				return saveErr
+			}
+			return err
+		}
+		if err := startWeb(launcher, t.ID, t.WebUser, stateDir, t.WebAddress); err != nil {
+			t.Phase, t.Progress, t.Message, t.CompletedAt = "failed", 100, "恢复出厂升级失败，OpenClaw Gateway 已恢复；A100 Web 未恢复，请检查升级日志", now()
+			t.ErrorCode, t.Error = "UPGRADE_OLD_WEB_RESTART_FAILED", err.Error()
+			_ = saveTransaction(stateDir, t)
+			return err
+		}
+		if t.HealthURL != "" {
+			if err := waitHealthy(t.HealthURL, webHealthCheckTimeout); err != nil {
+				t.Phase, t.Progress, t.Message, t.CompletedAt = "failed", 100, "恢复出厂升级失败，OpenClaw Gateway 已恢复；A100 Web 未恢复，请检查升级日志", now()
+				t.ErrorCode, t.Error = "UPGRADE_OLD_WEB_RESTART_FAILED", err.Error()
+				_ = saveTransaction(stateDir, t)
+				return err
+			}
+		}
+		t.Phase, t.Progress, t.Message, t.CompletedAt = "rolled_back", 100, "恢复出厂升级失败，已恢复原版本和原数据", now()
+		t.ErrorCode = "UPGRADE_ROLLED_BACK"
+		return saveTransaction(stateDir, t)
 	}
 	if factoryHasBackup(t) {
 		return rollbackFactoryReset(root, stateDir, t, launcher, errors.New("interrupted factory-reset upgrade recovered"), true)
@@ -2202,9 +2473,7 @@ func recoverFactoryReset(root, stateDir string, t *transaction, launcher string)
 	// No managed directory has moved. The old runtime and data are still
 	// authoritative, so recovery only restores services that may have been
 	// stopped after the transaction reached its quiescing phase.
-	if err := controlGateway(launcher, "upgrade-start-gateway", t.WebUser); err != nil {
-		return fail(stateDir, t, fmt.Errorf("restore old Gateway: %w", err))
-	}
+	gatewayRestoreErr := controlGateway(root, stateDir, launcher, "upgrade-start-gateway", t.WebUser, t.ID)
 	if err := startWeb(launcher, t.ID, t.WebUser, stateDir, t.WebAddress); err != nil {
 		return fail(stateDir, t, err)
 	}
@@ -2212,6 +2481,14 @@ func recoverFactoryReset(root, stateDir string, t *transaction, launcher string)
 		if err := waitHealthy(t.HealthURL, webHealthCheckTimeout); err != nil {
 			return fail(stateDir, t, err)
 		}
+	}
+	if gatewayRestoreErr != nil {
+		t.Phase, t.Progress, t.Message, t.CompletedAt = "failed", 100, "恢复出厂升级失败，A100 Web 已恢复；OpenClaw Gateway 未恢复，请检查升级日志", now()
+		t.ErrorCode, t.Error = "UPGRADE_GATEWAY_RESTORE_FAILED", gatewayRestoreErr.Error()
+		if err := saveTransaction(stateDir, t); err != nil {
+			return err
+		}
+		return gatewayRestoreErr
 	}
 	t.Phase, t.Progress, t.Message, t.CompletedAt, t.ErrorCode = "rolled_back", 100, "恢复出厂升级在替换前中断，已保留原版本和原数据", now(), "UPGRADE_ROLLED_BACK"
 	return saveTransaction(stateDir, t)
@@ -2388,7 +2665,13 @@ func saveTransaction(state string, t *transaction) error {
 		return err
 	}
 	tmp := filepath.Join(state, "current.json.tmp")
-	if err := os.WriteFile(tmp, raw, 0600); err != nil {
+	// The state directory is root-owned and group-readable by the installation
+	// user. Keep transaction records immutable to that user while making the
+	// upgrade result and its fixed diagnostics inspectable without sudo.
+	if err := os.WriteFile(tmp, raw, 0640); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0640); err != nil {
 		return err
 	}
 	if err := syncFile(tmp); err != nil {
@@ -2495,11 +2778,14 @@ func savePublicJSON(path string, raw []byte) error {
 // package paths, uploaded content, credentials, or user configuration.
 func appendTransactionLog(state string, t *transaction) {
 	path := filepath.Join(state, "upgrade-helper.log")
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW, 0640)
 	if err != nil {
 		return
 	}
 	defer file.Close()
+	if err := file.Chmod(0640); err != nil {
+		return
+	}
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		return
@@ -2543,6 +2829,80 @@ func loadInstalledRelease(state string) (installedRelease, error) {
 	return record, nil
 }
 
+func installedApplicationVersion(state string, installed installedRelease, installedErr error) (string, error) {
+	if installedErr == nil {
+		if installed.AppVersion == "" {
+			return "", errors.New("installed offline release record is missing its application version")
+		}
+		return installed.AppVersion, nil
+	}
+	if !errors.Is(installedErr, os.ErrNotExist) {
+		return "", installedErr
+	}
+	raw, err := os.ReadFile(filepath.Join(state, "deb-release.json"))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", errors.New("installed application version baseline is unavailable; install a compatible full A100 Deb before factory reset")
+		}
+		return "", fmt.Errorf("read installed Deb release record: %w", err)
+	}
+	var record debRelease
+	if err := json.Unmarshal(raw, &record); err != nil || record.DebVersion == "" {
+		return "", errors.New("installed Deb release record is invalid")
+	}
+	return record.DebVersion, nil
+}
+
+// requireFactoryResetVersion permits a signed reset package to re-install the
+// same application version, unlike preserve upgrades which require a strictly
+// newer release sequence. The package still cannot downgrade application code.
+func requireFactoryResetVersion(target, current string) error {
+	comparison, err := compareApplicationVersions(target, current)
+	if err != nil {
+		return err
+	}
+	if comparison < 0 {
+		return fmt.Errorf("factory-reset target version %q is older than installed application version %q", target, current)
+	}
+	return nil
+}
+
+func compareApplicationVersions(left, right string) (int, error) {
+	parse := func(value string) ([3]int64, error) {
+		var parsed [3]int64
+		core := strings.SplitN(value, "-", 2)[0]
+		parts := strings.Split(core, ".")
+		if len(parts) < 3 {
+			return parsed, fmt.Errorf("invalid application version %q", value)
+		}
+		for index := range parsed {
+			number, err := strconv.ParseInt(parts[index], 10, 64)
+			if err != nil || number < 0 {
+				return parsed, fmt.Errorf("invalid application version %q", value)
+			}
+			parsed[index] = number
+		}
+		return parsed, nil
+	}
+	a, err := parse(left)
+	if err != nil {
+		return 0, err
+	}
+	b, err := parse(right)
+	if err != nil {
+		return 0, err
+	}
+	for index := range a {
+		if a[index] < b[index] {
+			return -1, nil
+		}
+		if a[index] > b[index] {
+			return 1, nil
+		}
+	}
+	return 0, nil
+}
+
 func saveInstalledRelease(state string, t *transaction, binary string) error {
 	digest, err := fileSHA256(binary)
 	if err != nil {
@@ -2574,7 +2934,10 @@ func saveInstalledReleaseRecord(state string, record installedRelease) error {
 		return err
 	}
 	temporary := filepath.Join(state, "installed-release.json.tmp")
-	if err := os.WriteFile(temporary, raw, 0600); err != nil {
+	if err := os.WriteFile(temporary, raw, 0640); err != nil {
+		return err
+	}
+	if err := os.Chmod(temporary, 0640); err != nil {
 		return err
 	}
 	if err := syncFile(temporary); err != nil {

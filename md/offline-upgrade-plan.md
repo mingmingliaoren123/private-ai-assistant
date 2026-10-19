@@ -136,6 +136,38 @@ Helper 与 Web 在 Deb 、便携版中都使用完全相同的应用内布局，
 - 清单还必须声明 `preserveCompatibility`，包括 Gateway API 契约和 A100 本地工具协议的最小/最大兼容版本。Helper 从当前运行 Gateway 的只读状态读取实际契约版本，确认新 Web 同时兼容当前 Gateway 与本机状态后才允许 `preserve`；不得只凭 OpenClaw 的 `package.json` 版本推断兼容性。
 - 如果本机 OpenClaw 版本或 Gateway/API 契约不在兼容范围内，则拒绝安装 A100 应用升级，避免新应用调用不兼容接口。无法证明兼容时必须改用经过完整验证的 `replace-runtime` 包，或拒绝升级。
 
+#### 3.1.1 健康端口存在但 Gateway 所有权不一致
+
+典型现场如下：
+
+1. 全新安装 Deb 1.0.0。
+2. 导入并安装 `preserve` 1.0.1；清单同时声明更新受管 `a100-mail` 插件，因此该事务需要短暂重启 Gateway。
+3. 页面先显示升级成功，随后显示“OpenClaw 启动失败；本地功能仍可使用，模型、通道和聊天操作需要恢复 Gateway”。
+4. 后台日志出现：
+
+   ```text
+   gateway already running under systemd; existing gateway is healthy, exiting with code 78 to prevent a systemd Restart=always loop
+   another gateway instance is already listening on ws://127.0.0.1:18789
+   listen EADDRINUSE: address already in use 127.0.0.1:18789
+   EADDRINUSE
+   ```
+
+5. 直接访问 `127.0.0.1:18789` 仍能正常使用。
+
+该现象不能仅按“端口可访问”或“`/readyz` 返回成功”判定升级成功。响应可能来自旧 Gateway、旧 Gateway 派生的残留子进程、用户级服务或其它监督器启动的实例；新 `a100-openclaw-gateway.service` 可能实际以状态 78 退出，或者未能取得端口。因此端口健康与本次升级启动的 Gateway 所有权必须分开验证。
+
+`preserve` 的提交条件必须同时满足：
+
+- `a100-openclaw-gateway.service` 处于预期的 `active` 状态，且没有最近一次启动失败或状态 78 退出；
+- 实际监听 `18789` 的 PID 属于该 systemd unit 的 cgroup，而不是只匹配端口或 `/readyz`；
+- 监听进程的执行路径、运行用户、OpenClaw 配置路径、启动描述/事务标识和启动时间与本次启动一致；
+- systemd `MainPID`、cgroup 内子进程、端口监听 PID 及其它 Gateway/监督器进程之间不存在第二个实例或残留占用；
+- Gateway API、本地工具协议和受管插件状态检查通过，并经过稳定观察窗口后仍健康。
+
+只要出现 systemd 启动状态 78、`EADDRINUSE`、监听 PID 无法归属于本次 Gateway，或稳定观察窗口内归属发生变化，事务不得进入 `committed`。页面必须保持“Gateway 恢复中/未恢复”的真实状态，不能先显示升级成功再被后台状态覆盖。Helper 和审计日志应记录脱敏后的实际监听 PID、systemd `MainPID`、cgroup、端口占用进程、运行用户、配置路径和对应错误日志。
+
+纯 Web-only `preserve` 不应因为 Gateway 已经健康运行而重启 Gateway；只有清单明确包含受管插件更新时才允许重启，并且必须执行完整的停止、端口释放、启动、实例归属和稳定性验收。回滚或恢复同样必须验证 Gateway 实例归属，不能因任意健康监听器可访问就提前提交成功。
+
 ### 3.2 `replace-runtime`
 
 - 升级包必须包含经过签名和完整性校验的 OpenClaw 运行载荷。
@@ -697,6 +729,7 @@ sequenceDiagram
 49. `quiescing` 到 `committed` 或回滚终态之间点击桌面入口、执行普通启动命令、systemd 自动拉起和 Gateway 自动重启时，启动围栏不得产生第二个 Web/Gateway，也不得与 Helper 竞争端口或清理事务。
 50. 暂存完成后人为耗尽磁盘空间、预分配失败、服务停止后快照失败等场景均在移动原目录组件前恢复旧 Web/Gateway；不得留下“服务已停止且无法继续”的升级事务。
 51. 新二进制的只读验收成功但正常服务启动失败、监听失败、运行用户错误或 30 秒稳定检查失败时，事务必须在 `committed` 前恢复旧二进制及旧服务。
+52. `preserve` 受管插件升级期间，旧 Gateway、残留派生进程或其它监督器仍能访问 `127.0.0.1:18789`，但新的 `a100-openclaw-gateway.service` 因重复实例或 `EADDRINUSE` 启动失败时，必须识别实际监听 PID 与 systemd cgroup 的归属；端口健康不能伪造提交成功，页面状态、审计日志和最终事务状态必须与 Gateway 实际恢复结果一致。
 
 ## 13. 编码实施顺序与放行
 

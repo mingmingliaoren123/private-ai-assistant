@@ -342,19 +342,33 @@ fi
 configure_upgrade_sudo
 
 install -d -m 0755 "$APP_ROOT/data" "$APP_ROOT/logs" "$APP_ROOT/.run"
-# The control directories are searchable but not listable by the desktop
-# user. It can read only the Helper-written public status by its fixed name;
-# installation identity, private transactions and logs remain root-owned.
-install -d -o root -g root -m 0711 "$UPGRADE_ROOT" "$UPGRADE_STATE_DIR"
-chmod 0711 "$UPGRADE_ROOT" "$UPGRADE_STATE_DIR"
-if [ ! -f "$UPGRADE_STATE_DIR/installation.json" ]; then
-  install -m 0600 /usr/share/a100-private-ai-assistant/installation-seed.json "$UPGRADE_STATE_DIR/installation.json"
+# The control directories remain root-owned, but the installation user's
+# primary group can inspect transaction state and fixed diagnostic logs.
+if is_human_user "$service_user"; then
+  service_group="$(id -gn "$service_user")"
+else
+  service_group=root
 fi
+# The Helper remains the only writer (root), while the installation user can
+# inspect state and fixed diagnostic logs without sudo. The setgid bit keeps
+# files created by the root Helper in the installation user's group.
+install -d -o root -g "$service_group" -m 2750 "$UPGRADE_ROOT" "$UPGRADE_STATE_DIR"
+chmod 2750 "$UPGRADE_ROOT" "$UPGRADE_STATE_DIR"
+if [ ! -f "$UPGRADE_STATE_DIR/installation.json" ]; then
+  install -o root -g "$service_group" -m 0640 /usr/share/a100-private-ai-assistant/installation-seed.json "$UPGRADE_STATE_DIR/installation.json"
+fi
+for state_file in installation.json current.json installed-release.json upgrade-helper.log upgrade.lock service-user; do
+  state_path="$UPGRADE_STATE_DIR/$state_file"
+  [ -e "$state_path" ] || continue
+  chown root:"$service_group" "$state_path"
+  chmod 0640 "$state_path"
+done
 write_deb_release_record
 if is_human_user "$service_user"; then
   service_home=$(getent passwd "$service_user" | awk -F: '{print $6}')
   printf '%s\n' "$service_user" >"$SERVICE_USER_FILE"
-  chmod 0600 "$SERVICE_USER_FILE"
+  chown root:"$service_group" "$SERVICE_USER_FILE"
+  chmod 0640 "$SERVICE_USER_FILE"
   chown -R "$service_user":"$(id -gn "$service_user")" "$APP_ROOT/data" "$APP_ROOT/logs" "$APP_ROOT/.run"
   install -d -m 0700 -o "$service_user" -g "$(id -gn "$service_user")" "$UPGRADE_INCOMING_DIR"
   # Register both the application-menu entry and a visible desktop shortcut.

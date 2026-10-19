@@ -13,13 +13,15 @@
     "version": "1.0.1",
     "releaseSequence": 1,
     "policy": "preserve",
-    "managedAgentPlugins": ["a100-mail"],
+    "pluginUpdates": {
+      "a100-mail": true
+    },
     "signingKeyId": "a100-offline-upgrade-20261015-v4",
     "signingKeyPath": "/home/soft/.a100-release/a100-offline-upgrade-20261015-v4.pem"
   },
   "factoryReset": {
     "enabled": true,
-    "version": "1.0.1",
+    "version": "1.0.0",
     "releaseSequence": 1,
     "signingKeyId": "a100-offline-upgrade-20261015-v4",
     "signingKeyPath": "/home/soft/.a100-release/a100-offline-upgrade-20261015-v4.pem"

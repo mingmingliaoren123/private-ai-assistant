@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -60,6 +61,104 @@ func TestVerifyPackageRejectsFactoryArchivePathEscape(t *testing.T) {
 	}
 }
 
+func TestFactoryResetVersionCompatibility(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		current string
+		target  string
+		wantErr bool
+	}{
+		{name: "same version is a permitted reset", current: "1.0.1", target: "1.0.1"},
+		{name: "newer target is permitted", current: "1.0.1", target: "1.0.2"},
+		{name: "older target is rejected", current: "1.0.2", target: "1.0.1", wantErr: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := requireFactoryResetVersion(test.target, test.current)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("requireFactoryResetVersion(%q, %q) error = %v, want error=%v", test.target, test.current, err, test.wantErr)
+			}
+		})
+	}
+}
+
+func TestInstalledApplicationVersionUsesOfflineReleaseBeforeDebBaseline(t *testing.T) {
+	state := t.TempDir()
+	installed := installedRelease{AppVersion: "1.0.2"}
+	if err := os.WriteFile(filepath.Join(state, "installed-release.json"), []byte(`{"appVersion":"1.0.2"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "deb-release.json"), []byte(`{"debVersion":"1.0.0"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	version, err := installedApplicationVersion(state, installed, nil)
+	if err != nil || version != "1.0.2" {
+		t.Fatalf("offline release version = %q, %v", version, err)
+	}
+
+	version, err = installedApplicationVersion(state, installedRelease{}, os.ErrNotExist)
+	if err != nil || version != "1.0.0" {
+		t.Fatalf("Deb baseline version = %q, %v", version, err)
+	}
+}
+
+func TestInstalledApplicationVersionRequiresBaseline(t *testing.T) {
+	_, err := installedApplicationVersion(t.TempDir(), installedRelease{}, os.ErrNotExist)
+	if err == nil {
+		t.Fatal("factory reset accepted a missing application version baseline")
+	}
+}
+
+func TestResetFactoryDataCreatesWritableRuntimeTree(t *testing.T) {
+	root := t.TempDir()
+	current, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleRun := filepath.Join(root, ".run", "stale.pid")
+	if err := os.MkdirAll(filepath.Dir(staleRun), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staleRun, []byte("stale"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := resetFactoryData(root, current.Username); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyFactoryDataWritable(root, current.Username); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(staleRun); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale runtime state was retained: %v", err)
+	}
+	for _, name := range factoryWritableDirectories {
+		info, err := os.Stat(filepath.Join(root, filepath.FromSlash(name)))
+		if err != nil || !info.IsDir() {
+			t.Fatalf("factory runtime directory %q: info=%v err=%v", name, info, err)
+		}
+	}
+}
+
+func TestVerifyFactoryDataWritableRejectsBlockedDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root intentionally bypasses Unix write permission checks")
+	}
+	root := t.TempDir()
+	current, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := resetFactoryData(root, current.Username); err != nil {
+		t.Fatal(err)
+	}
+	blocked := filepath.Join(root, "data", "openclaw-state")
+	if err := os.Chmod(blocked, 0555); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyFactoryDataWritable(root, current.Username); err == nil || !strings.Contains(err.Error(), "openclaw-state") {
+		t.Fatalf("blocked OpenClaw state directory was accepted: %v", err)
+	}
+}
+
 func TestPublicStatusReadableWithRestrictiveUmask(t *testing.T) {
 	state := t.TempDir()
 	old := syscall.Umask(0077)
@@ -68,7 +167,7 @@ func TestPublicStatusReadableWithRestrictiveUmask(t *testing.T) {
 	if err := saveTransaction(state, &tx); err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string]os.FileMode{"current.json": 0600, "public-status.json": 0644} {
+	for name, want := range map[string]os.FileMode{"current.json": 0640, "public-status.json": 0644} {
 		info, err := os.Stat(filepath.Join(state, name))
 		if err != nil || info.Mode().Perm() != want {
 			t.Fatalf("%s: info=%v err=%v, want %o", name, info, err, want)
@@ -112,6 +211,131 @@ func TestRecoveryDoesNotRaceAnActiveHelper(t *testing.T) {
 	defer unlockState(lock)
 	if err := recover(root, state, "unused-launcher"); err == nil {
 		t.Fatal("recovery was allowed while the install lock is held")
+	}
+}
+
+func TestControlGatewayPassesUpgradeTransactionIdentity(t *testing.T) {
+	launcher := filepath.Join(t.TempDir(), "launcher.sh")
+	const transactionID = "0123456789abcdef01234567"
+	root := t.TempDir()
+	stateDir := filepath.Join(root, ".upgrade", "state")
+	script := `#!/bin/sh
+set -eu
+test "$1" = upgrade-start-gateway
+test "$A100_UPGRADE_WEB_USER" = test-user
+test "$A100_UPGRADE_HELPER_TRANSACTION" = ` + transactionID + `
+test "$STA100_OPEN_BROWSER" = 0
+test "$A100_RUNTIME_ROOT" = ` + root + `
+test "$A100_UPGRADE_STATE_DIR" = ` + stateDir + `
+`
+	if err := os.WriteFile(launcher, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := controlGateway(root, stateDir, launcher, "upgrade-start-gateway", "test-user", transactionID); err != nil {
+		t.Fatalf("controlGateway() did not propagate transaction identity: %v", err)
+	}
+}
+
+func TestWebStartKeepsFactoryResetInitializationOutOfPreserve(t *testing.T) {
+	current, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := t.TempDir()
+	marker := filepath.Join(directory, "mode")
+	launcher := filepath.Join(directory, "launcher.sh")
+	script := `#!/bin/sh
+set -eu
+test "$1" = start
+printf '%s' "$A100_UPGRADE_FACTORY_RESET_START" > "$A100_TEST_MODE_MARKER"
+`
+	if err := os.WriteFile(launcher, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("A100_TEST_MODE_MARKER", marker)
+	// Simulate a stale inherited value. The preserve path must override it.
+	t.Setenv("A100_UPGRADE_FACTORY_RESET_START", "1")
+	stateDir := filepath.Join(directory, ".upgrade", "state")
+	const transactionID = "0123456789abcdef01234567"
+
+	if err := startWeb(launcher, transactionID, current.Username, stateDir); err != nil {
+		t.Fatalf("start preserve Web: %v", err)
+	}
+	if mode, err := os.ReadFile(marker); err != nil || string(mode) != "0" {
+		t.Fatalf("preserve factory-reset mode = %q, err = %v", mode, err)
+	}
+
+	if err := startFactoryResetWeb(launcher, transactionID, current.Username, stateDir); err != nil {
+		t.Fatalf("start factory-reset Web: %v", err)
+	}
+	if mode, err := os.ReadFile(marker); err != nil || string(mode) != "1" {
+		t.Fatalf("factory-reset mode = %q, err = %v", mode, err)
+	}
+}
+
+func TestFactoryResetRecoveryRetriesGatewayRestoreFailure(t *testing.T) {
+	current, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	state := filepath.Join(root, ".upgrade", "state")
+	if err := os.MkdirAll(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	launcher := filepath.Join(root, "stable-launcher")
+	commands := filepath.Join(root, "commands")
+	script := `#!/bin/sh
+set -eu
+case "$1" in
+  upgrade-start-gateway|start) printf '%s\n' "$1" >> "$A100_TEST_COMMANDS" ;;
+  *) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(launcher, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("A100_TEST_COMMANDS", commands)
+	tx := transaction{
+		ID: "0123456789abcdef01234567", Action: "factory-reset", Phase: "failed", Progress: 100,
+		Message:   "恢复出厂升级失败，A100 Web 已恢复；OpenClaw Gateway 未恢复，请检查升级日志",
+		ErrorCode: "UPGRADE_GATEWAY_RESTORE_FAILED", WebUser: current.Username,
+	}
+	if err := recoverFactoryReset(root, state, &tx, launcher); err != nil {
+		t.Fatalf("retry factory-reset Gateway recovery: %v", err)
+	}
+	if tx.Phase != "rolled_back" || tx.ErrorCode != "UPGRADE_ROLLED_BACK" {
+		t.Fatalf("recovered transaction = %+v", tx)
+	}
+	raw, err := os.ReadFile(commands)
+	if err != nil || string(raw) != "upgrade-start-gateway\nstart\n" {
+		t.Fatalf("recovery commands = %q, err = %v", raw, err)
+	}
+}
+
+func TestFactoryResetRecoveryKeepsGatewayFailureRetryable(t *testing.T) {
+	current, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	state := filepath.Join(root, ".upgrade", "state")
+	if err := os.MkdirAll(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	launcher := filepath.Join(root, "stable-launcher")
+	if err := os.WriteFile(launcher, []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	tx := transaction{
+		ID: "0123456789abcdef01234567", Action: "factory-reset", Phase: "failed", Progress: 100,
+		ErrorCode: "UPGRADE_GATEWAY_RESTORE_FAILED", WebUser: current.Username,
+	}
+	if err := recoverFactoryReset(root, state, &tx, launcher); err == nil {
+		t.Fatal("failed Gateway recovery retry was reported as successful")
+	}
+	if tx.Phase != "failed" || tx.ErrorCode != "UPGRADE_GATEWAY_RESTORE_FAILED" {
+		t.Fatalf("retryable Gateway failure was lost: %+v", tx)
 	}
 }
 
@@ -361,6 +585,69 @@ func TestManagedAgentPluginActivationAndRestore(t *testing.T) {
 		if err != nil || string(content) != pair[1] {
 			t.Fatalf("restored %s = %q, %v", pair[0], content, err)
 		}
+	}
+}
+
+func TestInheritManagedPluginTreeAccessRemovesRootOnlyStageDirectories(t *testing.T) {
+	root := t.TempDir()
+	live := filepath.Join(root, "live")
+	stage := filepath.Join(root, "private", "stage")
+	if err := os.MkdirAll(live, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(stage, "nested"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "nested", "index.js"), []byte("export {};"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := inheritManagedPluginTreeAccess(live, stage); err != nil {
+		t.Fatal(err)
+	}
+	for _, directory := range []string{stage, filepath.Join(stage, "nested")} {
+		info, err := os.Stat(directory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0755 {
+			t.Fatalf("%s mode = %o, want 755", directory, info.Mode().Perm())
+		}
+	}
+	info, err := os.Stat(filepath.Join(stage, "nested", "index.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0644 {
+		t.Fatalf("payload mode = %o, want 644", info.Mode().Perm())
+	}
+}
+
+func TestValidateManagedAgentPluginAccessRejectsUnreadableRuntime(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "source")
+	runtimeRoot := filepath.Join(root, "runtime")
+	for _, directory := range []string{source, runtimeRoot} {
+		if err := os.MkdirAll(directory, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(directory, "index.js"), []byte("export {};"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	account, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := transaction{WebUser: account.Username, ManagedPlugins: []managedPluginTransaction{{ID: "a100-mail", SourceLive: source, RuntimeLive: runtimeRoot}}}
+	if err := validateManagedAgentPluginAccess(&tx); err != nil {
+		t.Fatalf("readable plugin rejected: %v", err)
+	}
+	if err := os.Chmod(runtimeRoot, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(runtimeRoot, 0755) })
+	if err := validateManagedAgentPluginAccess(&tx); err == nil {
+		t.Fatal("root-only runtime directory was accepted")
 	}
 }
 

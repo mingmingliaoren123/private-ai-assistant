@@ -161,6 +161,8 @@ const state = {
   mailAccountActionPending: false,
   mailAccountTestingID: '',
   mailAgentSetupDraft: null,
+  mailAgentChatDraft: '',
+  mailAgentInternetSearch: localStorage.getItem('a100-mail-agent-internet-search') === 'true',
   tasksLoading: false,
   tasksLoaded: false,
   showApiKey: false,
@@ -186,9 +188,13 @@ const state = {
   selectedUploadFile: null,
   selectedUpgradeFile: null,
   pendingUpgrade: null,
+  upgradeImportPending: false,
   upgradeStatusUpdatedAt: '',
   upgradeStatusObservedAt: 0,
   upgradeStatusStaleNotified: false,
+  upgradeInstallPending: false,
+  upgradeStatusPollToken: 0,
+  upgradeResumeChecked: false,
   systemHealth: null,
   systemHealthLoading: false,
   lastAgentBackup: null,
@@ -543,6 +549,7 @@ async function showAuthenticatedApp() {
 	// The global entry must become available even when the initial route is an
 	// optional module instead of the model page.
 	void loadOpenClawModels(true);
+	void restoreOfflineUpgradeModal();
 }
 async function logoutUser() {
   try { await apiFetch('/api/v1/auth/logout', { method: 'POST', body: '{}' }); } catch { /* session may already be expired */ }
@@ -778,11 +785,12 @@ const englishUITranslations = [
   ['内置通道不能删除，已停用并通过 OpenClaw 目录复核', 'Bundled channels cannot be removed; the channel was disabled and verified in the OpenClaw catalog'],
   ['通道插件已卸载并通过 OpenClaw 目录复核', 'The channel plugin was removed and verified in the OpenClaw catalog'],
   ['邮箱连接已保存。', 'Mailbox connection saved.'], ['尚未配置邮箱。', 'No mailbox is configured.'], ['SMTP 连通性测试成功', 'SMTP connectivity test passed'], ['SMTP 连通性测试失败', 'SMTP connectivity test failed'], ['测试 IMAP 登录', 'Test IMAP login'], ['发送邮件', 'Send email'],
+  ['邮件已被 SMTP 服务接收，等待服务商投递', 'The message was accepted by the SMTP service and is awaiting provider delivery.'],
   ['邮箱凭据无法解密，请重新授权邮箱', 'Mailbox credentials could not be decrypted. Authorize the mailbox again.'], ['邮箱凭据密钥不存在，请重新授权邮箱', 'The mailbox credential key is missing. Authorize the mailbox again.'],
   ['邮箱凭据密钥格式无效，请重新授权邮箱', 'The mailbox credential key is invalid. Authorize the mailbox again.'], ['该邮箱尚未完成 OpenClaw 安全授权', 'This mailbox has not completed secure OpenClaw authorization.'],
   ['邮箱智能体账号不存在，请先配置账号', 'The Email Agent account was not found. Configure it first.'], ['邮箱智能体账号已不存在', 'The Email Agent account no longer exists.'],
   ['请填写收件和发件授权码；如果两者相同，可选择共用授权码', 'Enter incoming and outgoing credentials, or choose to share one credential.'], ['邮箱地址格式无效', 'The email address is invalid.'],
-  ['邮箱地址不能为空', 'The email address is required.'], ['邮箱用户名不能为空', 'The username is required.'], ['用户名不能为空', 'The username is required.'], ['IMAP 主机不能为空', 'The IMAP host is required.'], ['SMTP 主机不能为空', 'The SMTP host is required.'], ['邮箱地址格式无效', 'The email address is invalid.'], ['IMAP 端口无效', 'The IMAP port is invalid.'], ['SMTP 端口无效', 'The SMTP port is invalid.'], ['IMAP 安全方式仅支持 TLS、STARTTLS 或无加密', 'IMAP security must be TLS, STARTTLS, or None.'], ['SMTP 安全方式仅支持 TLS、STARTTLS 或无加密', 'SMTP security must be TLS, STARTTLS, or None.'], ['请完整填写 IMAP 和 SMTP 服务器及账号', 'Complete the IMAP and SMTP server and account fields.'], ['邮箱服务器端口无效', 'The mail server port is invalid.'],
+  ['邮箱地址不能为空', 'The email address is required.'], ['邮箱用户名不能为空', 'The username is required.'], ['用户名不能为空', 'The username is required.'], ['邮箱账号名称不能超过 99 个字符', 'The account label must not exceed 99 characters.'], ['邮箱地址长度不能超过 254 个字符', 'The email address must not exceed 254 characters.'], ['邮箱用户名不能超过 254 个字符', 'The mailbox username must not exceed 254 characters.'], ['IMAP 主机名不能超过 253 个字符', 'The IMAP hostname must not exceed 253 characters.'], ['SMTP 主机名不能超过 253 个字符', 'The SMTP hostname must not exceed 253 characters.'], ['IMAP 主机不能为空', 'The IMAP host is required.'], ['SMTP 主机不能为空', 'The SMTP host is required.'], ['邮箱地址格式无效', 'The email address is invalid.'], ['IMAP 端口无效', 'The IMAP port is invalid.'], ['SMTP 端口无效', 'The SMTP port is invalid.'], ['IMAP 安全方式仅支持 TLS、STARTTLS 或无加密', 'IMAP security must be TLS, STARTTLS, or None.'], ['SMTP 安全方式仅支持 TLS、STARTTLS 或无加密', 'SMTP security must be TLS, STARTTLS, or None.'], ['请完整填写 IMAP 和 SMTP 服务器及账号', 'Complete the IMAP and SMTP server and account fields.'], ['邮箱服务器端口无效', 'The mail server port is invalid.'],
   ['邮箱账号标识无效', 'The mailbox identifier is invalid.'], ['OpenClaw 邮箱授权不存在', 'The OpenClaw mailbox authorization does not exist.'], ['不支持的邮箱凭据文件版本', 'The mailbox credential file version is not supported.'],
   ['邮箱授权已验证，但加密保存失败', 'Authorization succeeded, but encrypted storage failed'], ['邮箱凭据文件格式无效', 'The mailbox credential file is invalid'],
   ['邮箱连接验证成功，但验证状态加密保存失败', 'Mailbox verification succeeded, but the verified state could not be stored securely'],
@@ -1001,7 +1009,37 @@ async function apiFetch(path, options = {}) {
         'API Key 格式无效': 'Invalid API key format.',
         '模型配置删除失败': 'Model configuration deletion failed.',
       };
-      message = translations[message] || localizeEnglishValue(message);
+      const upgradeMessagesByCode = {
+        API_NOT_FOUND: 'The offline upgrade endpoint is unavailable.',
+        UPGRADE_IN_PROGRESS: 'The system is upgrading. Wait until the upgrade finishes before performing other actions.',
+        UPGRADE_STATE_INVALID: 'The upgrade state is invalid. Run the upgrade recovery command before trying again.',
+        UPGRADE_VERSION_DRIFT: 'The on-disk program, running program, or installation record versions do not match. Restart A100 or complete Deb installation recovery before upgrading.',
+        UPGRADE_PENDING_IMPORT: 'A verified upgrade package is already waiting. Install or cancel it before importing another package.',
+        UPGRADE_IMPORT_SPACE_INSUFFICIENT: 'Insufficient disk space to import the upgrade package safely.',
+        UPGRADE_PACKAGE_REQUIRED: 'Choose a valid .zip offline upgrade package.',
+        UPGRADE_PACKAGE_TYPE_INVALID: 'The offline upgrade package must be a .zip file.',
+        UPGRADE_PACKAGE_TOO_LARGE: 'The offline upgrade package exceeds the allowed size.',
+        UPGRADE_IMPORT_WRITE_FAILED: 'Cannot write the upgrade package. Check disk space and directory permissions.',
+        UPGRADE_PACKAGE_REJECTED: 'Offline upgrade package validation failed. Confirm that the selected package is complete and matches this device.',
+        UPGRADE_UPLOAD_INVALID: 'The upgrade package identifier is invalid.',
+        UPGRADE_TRANSACTION_ACTIVE: 'This upgrade package has entered installation and cannot be cancelled.',
+        UPGRADE_PACKAGE_NOT_FOUND: 'The verified upgrade package was not found. Import it again.',
+        UPGRADE_HELPER_START_TIMEOUT: 'Administrator authorization or upgrade service startup timed out. The upgrade did not start; check the upgrade log and try again.',
+        UPGRADE_HELPER_START_FAILED: 'The upgrade helper could not start. Check the error code and failed stage in the A100 Web log.',
+        UPGRADE_WEB_IDENTITY_INVALID: 'Cannot verify ownership of the running A100 Web process. The upgrade did not start; check the A100 Web log.',
+        UPGRADE_INSTALLATION_INVALID: 'The installation identity is missing or invalid. Reinstall a full Deb package that supports offline upgrades.',
+        UPGRADE_PACKAGE_UNAVAILABLE: 'The upgrade helper cannot read the imported package. Check .upgrade/incoming permissions and import it again.',
+        UPGRADE_STATE_PERMISSION_DENIED: 'The upgrade helper cannot access .upgrade/state. Check installation permissions and administrator authorization.',
+        UPGRADE_STATE_WRITE_FAILED: 'Cannot write upgrade state. Check disk space and .upgrade/state permissions.',
+        UPGRADE_TRANSACTION_CONFLICT: 'An upgrade is active or needs recovery. Check its status and log before starting another upgrade.',
+        UPGRADE_WORKER_START_FAILED: 'Cannot start the independent upgrade worker. Check .upgrade/state/upgrade-helper.log.',
+        UPGRADE_AUTH_EXECUTABLE_MISSING: 'sudo or an upgrade component is missing. Reinstall the full Deb package.',
+        UPGRADE_SUDO_NOT_AUTHORIZED: 'The installation user is not authorized for offline upgrades. Reinstall the full Deb package and try again.',
+        UPGRADE_AUTH_CANCELLED: 'Administrator authorization was cancelled. The upgrade did not start; you can confirm again.',
+        UPGRADE_AUTH_UNAVAILABLE: 'The upgrade authorization tool is unavailable. Check the full Deb installation and sudo configuration.',
+        UPGRADE_UNAVAILABLE: 'Offline upgrade service is unavailable. Check the A100 installation and upgrade log.',
+      };
+      message = translations[message] || upgradeMessagesByCode[data?.error?.code] || localizeEnglishValue(message);
     }
 	const error = new Error(message);
 	error.code = data?.error?.code || '';
@@ -2220,6 +2258,11 @@ function offlineUpgradeModal() {
   void showPendingOfflineUpgrade();
 }
 
+function upgradeImportStatusHTML(code, message, loading=false, warning=false) {
+  const statusCode=String(code||'').trim();
+  return `<div class="model-warning${warning?' error':''}" style="margin-top:14px" role="status" aria-live="polite"><span>${icon(loading?'loader-circle':warning?'triangle-alert':'check-circle-2')} <strong>${text('状态码','Status code')}：${escapeHTML(statusCode)}</strong><br>${escapeHTML(message||'')}</span></div>`;
+}
+
 async function showPendingOfflineUpgrade() {
   try {
     const status=await apiFetch('/api/v1/system/upgrade/status');
@@ -2230,7 +2273,7 @@ async function showPendingOfflineUpgrade() {
     const footer=document.getElementById('modalFooter');
     if(!body||!footer)return;
     const isFactoryReset=pending.action==='factory-reset';
-    body.innerHTML=isFactoryReset?factoryResetConfirmationHTML():`<div class="empty-state"><div>${icon('package-check')}</div><div><h3>${text('已有待安装升级包', 'An upgrade package is waiting')}</h3><p>${text('该包已通过校验。可确认安装，或取消导入以释放本地空间后选择其它升级包。', 'This package has been verified. Confirm installation, or cancel the import to free local space before choosing another package.')}</p></div></div>`;
+    body.innerHTML=`${upgradeImportStatusHTML('UPGRADE_VERIFIED',text('已有升级包已完成后端校验，等待确认安装。','An upgrade package has passed backend validation and is waiting for installation confirmation.'))}${isFactoryReset?factoryResetConfirmationHTML():`<div class="empty-state"><div>${icon('package-check')}</div><div><h3>${text('已有待安装升级包', 'An upgrade package is waiting')}</h3><p>${text('该包已通过校验。可确认安装，或取消导入以释放本地空间后选择其它升级包。', 'This package has been verified. Confirm installation, or cancel the import to free local space before choosing another package.')}</p></div></div>`}`;
     footer.innerHTML=`<button class="button" data-action="cancel-imported-upgrade">${text('取消导入', 'Cancel import')}</button><button id="confirmOfflineUpgradeButton" class="button primary" data-action="confirm-offline-upgrade"${isFactoryReset?' disabled':''}>${icon('shield-check')}${text(isFactoryReset?'确认恢复出厂':'确认安装', isFactoryReset?'Confirm factory reset':'Confirm install')}</button>`;
     if(isFactoryReset)bindFactoryResetConfirmation();
     applyIcons();
@@ -2240,19 +2283,27 @@ async function showPendingOfflineUpgrade() {
 }
 
 function verifyUpgradePackage(file) {
-  if (!file) return;
+  if (!file || state.upgradeImportPending) return;
   const body = document.getElementById('modalBody');
   const footer = document.getElementById('modalFooter');
   const valid = file.name.toLowerCase().endsWith('.zip');
   state.selectedUpgradeFile=valid?file:null;
   body.innerHTML = `<div class="upgrade-file"><span class="upload-icon">${icon(valid ? 'file-check-2' : 'file-warning')}</span><div><strong>${escapeHTML(file.name)}</strong><small>${formatBytes(file.size)} · ${text('本机文件', 'Local file')}</small></div></div><div class="upgrade-checks"><div>${icon(valid?'check-circle-2':'circle-x')}<span>${text('文件扩展名', 'File extension')}</span><strong>${valid?text('通过本地检查','Local check passed'):text('失败','Failed')}</strong></div><div>${icon('cpu')}<span>${text('目标架构', 'Target architecture')}</span><strong>${text('等待后端解析','Waiting for backend')}</strong></div><div>${icon('shield-check')}<span>${text('签名与完整性', 'Signature and integrity')}</span><strong>${text('等待后端校验','Waiting for backend')}</strong></div><div>${icon('hard-drive')}<span>${text('磁盘空间', 'Disk space')}</span><strong>${text('安装前校验','Checked before install')}</strong></div></div>`;
-  footer.innerHTML = `<button class="button" data-action="close-modal">${text('取消', 'Cancel')}</button>${valid ? `<button class="button primary" data-action="import-upgrade-package">${icon('shield-check')}${text('提交后端校验', 'Submit for backend validation')}</button>` : ''}`;
+  footer.innerHTML = `<button class="button" data-action="close-modal">${text('取消', 'Cancel')}</button>${valid ? `<button id="importUpgradePackageButton" class="button primary" data-action="import-upgrade-package">${icon('shield-check')}${text('提交后端校验', 'Submit for backend validation')}</button>` : ''}`;
   applyIcons();
 }
 
 async function importOfflineUpgrade() {
-  if(!state.selectedUpgradeFile)return;
+  if(!state.selectedUpgradeFile||state.upgradeImportPending)return;
+  state.upgradeImportPending=true;
+  state.modalDismissOnBackdrop=false;
+  const selectedFile=state.selectedUpgradeFile;
   const form=new FormData();form.append('file',state.selectedUpgradeFile);
+  const bodyBefore=document.getElementById('modalBody');
+  const footerBefore=document.getElementById('modalFooter');
+  if(bodyBefore)bodyBefore.innerHTML=`<div class="upgrade-file"><span class="upload-icon">${icon('file-up')}</span><div><strong>${escapeHTML(selectedFile.name)}</strong><small>${formatBytes(selectedFile.size)} · ${text('正在上传并校验','Uploading and validating')}</small></div></div>${upgradeImportStatusHTML('UPGRADE_VERIFYING',text('后端正在校验包版本、架构、签名、完整性和兼容性，请勿重复提交。','The backend is validating package version, architecture, signature, integrity, and compatibility. Do not submit again.'),true)}`;
+  if(footerBefore)footerBefore.innerHTML=`<button class="button" disabled>${text('校验中','Validating')}</button><button id="importUpgradePackageButton" class="button primary" disabled>${icon('loader-circle')}${text('后端校验中','Backend validation in progress')}</button>`;
+  applyIcons();
   try {
     const result=await apiFetch('/api/v1/system/upgrade/import',{method:'POST',body:form});
     state.pendingUpgrade=result;
@@ -2274,12 +2325,23 @@ async function importOfflineUpgrade() {
       : text('确认后将暂时停止 A100 Web 并替换其程序。OpenClaw Gateway 持续运行；页面会在新服务恢复后显示最终结果。', 'Confirmation briefly stops A100 Web to replace its program. The OpenClaw Gateway remains running; this page will show the result after the new service returns.');
     const body=document.getElementById('modalBody');
     const footer=document.getElementById('modalFooter');
-    if(!body||!footer)return;
-    body.innerHTML=`<div class="upgrade-checks"><div>${icon('check-circle-2')}<span>${text('包版本', 'Package version')}</span><strong>${escapeHTML(manifest.appVersion||'')}</strong></div><div>${icon('cpu')}<span>${text('目标架构', 'Target architecture')}</span><strong>${escapeHTML(manifest.architecture||'')}</strong></div><div>${icon('shield-check')}<span>${text('签名与完整性', 'Signature and integrity')}</span><strong>${text('校验通过', 'Verified')}</strong></div><div>${icon('package-check')}<span>${text('升级范围', 'Upgrade scope')}</span><strong>${escapeHTML(scope)}</strong></div></div><div class="model-warning" style="margin-top:14px"><span>${icon('info')} ${escapeHTML(impact)}</span></div>${factoryReset?factoryResetConfirmationHTML():''}`;
+    if(!body||!footer){state.upgradeImportPending=false;state.modalDismissOnBackdrop=true;return;}
+    body.innerHTML=`<div class="upgrade-checks"><div>${icon('check-circle-2')}<span>${text('包版本', 'Package version')}</span><strong>${escapeHTML(manifest.appVersion||'')}</strong></div><div>${icon('cpu')}<span>${text('目标架构', 'Target architecture')}</span><strong>${escapeHTML(manifest.architecture||'')}</strong></div><div>${icon('shield-check')}<span>${text('签名与完整性', 'Signature and integrity')}</span><strong>${text('校验通过', 'Verified')}</strong></div><div>${icon('package-check')}<span>${text('升级范围', 'Upgrade scope')}</span><strong>${escapeHTML(scope)}</strong></div></div>${upgradeImportStatusHTML(result.statusCode||'UPGRADE_VERIFIED',text('升级包已完成后端校验，等待确认安装。','Backend validation completed. The package is waiting for installation confirmation.'))}<div class="model-warning" style="margin-top:14px"><span>${icon('info')} ${escapeHTML(impact)}</span></div>${factoryReset?factoryResetConfirmationHTML():''}`;
     footer.innerHTML=`<button class="button" data-action="cancel-imported-upgrade">${text('取消导入', 'Cancel import')}</button><button id="confirmOfflineUpgradeButton" class="button primary" data-action="confirm-offline-upgrade"${factoryReset?' disabled':''}>${icon('shield-check')}${text(factoryReset?'确认恢复出厂':'确认安装', factoryReset?'Confirm factory reset':'Confirm install')}</button>`;
     if(factoryReset)bindFactoryResetConfirmation();
     applyIcons();
-  } catch(error){toast(text('升级包无法导入', 'Upgrade package cannot be imported'), localizeEnglishValue(error.message), 'warning');}
+  } catch(error){
+    state.upgradeImportPending=false;
+    state.modalDismissOnBackdrop=true;
+    verifyUpgradePackage(selectedFile);
+    const retryBody=document.getElementById('modalBody');
+    if(retryBody)retryBody.insertAdjacentHTML('beforeend',upgradeImportStatusHTML(error.code||'UPGRADE_IMPORT_FAILED',localizeEnglishValue(error.message),false,true));
+    applyIcons();
+    toast(text('升级包无法导入', 'Upgrade package cannot be imported'), localizeEnglishValue(error.message), 'warning');
+    return;
+  }
+  state.upgradeImportPending=false;
+  state.modalDismissOnBackdrop=true;
 }
 
 function factoryResetConfirmationHTML() {
@@ -2291,6 +2353,100 @@ function bindFactoryResetConfirmation() {
   const button=document.getElementById('confirmOfflineUpgradeButton');
   if(!input||!button)return;
   input.addEventListener('input',()=>{button.disabled=input.value.trim().toUpperCase()!=='RESET';});
+}
+
+const offlineUpgradeResumeStorageKey='a100-offline-upgrade-resume-v1';
+
+function readOfflineUpgradeResume() {
+  try {
+    const value=JSON.parse(localStorage.getItem(offlineUpgradeResumeStorageKey)||'null');
+    const uploadId=String(value?.uploadId||'').trim();
+    if(!/^[a-f0-9]{16,64}$/i.test(uploadId))return null;
+    return {uploadId,factoryReset:Boolean(value.factoryReset),reloadPending:Boolean(value.reloadPending),startedAt:String(value.startedAt||'')};
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeOfflineUpgradeResume(value) {
+  try {
+    localStorage.setItem(offlineUpgradeResumeStorageKey,JSON.stringify({
+      uploadId:String(value?.uploadId||''),
+      factoryReset:Boolean(value?.factoryReset),
+      reloadPending:Boolean(value?.reloadPending),
+      startedAt:String(value?.startedAt||new Date().toISOString()),
+    }));
+  } catch (_) { /* Backend status polling still completes when storage is unavailable. */ }
+}
+
+function clearOfflineUpgradeResume(uploadId='') {
+  try {
+    const current=readOfflineUpgradeResume();
+    if(!uploadId||!current||current.uploadId===uploadId)localStorage.removeItem(offlineUpgradeResumeStorageKey);
+  } catch (_) { /* Nothing else depends on browser persistence. */ }
+}
+
+function openOfflineUpgradeProgress(message='') {
+  state.upgradeInstallPending=true;
+  openModal({
+    title:text('正在升级','Upgrading'),
+    eyebrow:text('版本升级 / 请勿关闭','Upgrade / Keep this window open'),
+    dismissOnBackdrop:false,
+    context:{kind:'offline-upgrade-progress'},
+    body:`<div class="empty-state"><div>${icon('loader-circle')}</div><div><h3>${text('正在升级','Upgrading')}</h3><p id="upgradeProgressMessage">${escapeHTML(message||text('正在读取升级状态。','Loading upgrade status.'))}</p></div></div>`,
+    footer:'',
+  });
+}
+
+function startOfflineUpgradeStatusPolling(reloadOnTerminal=true) {
+  const token=++state.upgradeStatusPollToken;
+  void pollOfflineUpgradeStatus(token,reloadOnTerminal);
+}
+
+async function restoreOfflineUpgradeModal() {
+  if(state.upgradeResumeChecked)return;
+  state.upgradeResumeChecked=true;
+  const saved=readOfflineUpgradeResume();
+  try {
+    const status=await apiFetch('/api/v1/system/upgrade/status');
+    const phase=String(status?.phase||'idle');
+    const active=!['idle','committed','rolled_back','failed'].includes(phase);
+    const statusID=String(status?.id||'').trim();
+    if(active&&statusID) {
+      const transaction=saved?.uploadId===statusID?saved:{uploadId:statusID,factoryReset:false,reloadPending:false,startedAt:new Date().toISOString()};
+      state.pendingUpgrade={uploadId:statusID,factoryReset:transaction.factoryReset};
+      writeOfflineUpgradeResume(transaction);
+      state.upgradeStatusUpdatedAt='';
+      state.upgradeStatusObservedAt=Date.now();
+      state.upgradeStatusStaleNotified=false;
+      openOfflineUpgradeProgress(offlineUpgradeStatusText(status.message,status.errorCode)||text('升级仍在进行，请勿重复提交。','Upgrade is still running. Do not submit it again.'));
+      startOfflineUpgradeStatusPolling(!transaction.reloadPending);
+      return;
+    }
+    if(saved&&statusID===saved.uploadId&&['committed','rolled_back','failed'].includes(phase)) {
+      clearOfflineUpgradeResume(saved.uploadId);
+      state.upgradeInstallPending=false;
+      state.pendingUpgrade=null;
+      const successful=phase==='committed';
+      const title=successful?text('升级完成','Upgrade complete'):text('升级未完成','Upgrade did not complete');
+      const detail=offlineUpgradeStatusText(status.message,status.errorCode)||title;
+      openModal({
+        title,
+        eyebrow:text('版本升级 / 最终结果','Upgrade / Final result'),
+        body:`<div class="empty-state"><div>${icon(successful?'check-circle-2':'triangle-alert')}</div><div><h3>${escapeHTML(title)}</h3><p>${escapeHTML(detail)}</p></div></div>`,
+        footer:`<button class="button" data-action="close-modal">${text('关闭','Close')}</button>`,
+      });
+      toast(title,detail,successful?'success':'warning');
+      return;
+    }
+    if(saved)clearOfflineUpgradeResume(saved.uploadId);
+  } catch (_) {
+    // A newly restarted Web process may need a moment before its API is ready.
+    if(saved) {
+      state.upgradeResumeChecked=false;
+      window.setTimeout(()=>void restoreOfflineUpgradeModal(),1000);
+    }
+  }
 }
 
 async function cancelImportedOfflineUpgrade() {
@@ -2311,61 +2467,84 @@ async function confirmOfflineUpgrade() {
   const uploadId=state.pendingUpgrade?.uploadId;
   if(!uploadId)return;
   if(state.pendingUpgrade?.factoryReset && document.getElementById('factoryResetConfirmation')?.value.trim().toUpperCase()!=='RESET')return;
-  const body=document.getElementById('modalBody');
-  const footer=document.getElementById('modalFooter');
-  if(body)body.innerHTML=`<div class="empty-state"><div>${icon('loader-circle')}</div><div><h3>${text('正在升级', 'Upgrading')}</h3><p id="upgradeProgressMessage">${text('正在提交升级任务。', 'Submitting upgrade task.')}</p></div></div>`;
-  if(footer)footer.innerHTML='';
-  applyIcons();
+	writeOfflineUpgradeResume({uploadId,factoryReset:Boolean(state.pendingUpgrade?.factoryReset),reloadPending:false,startedAt:new Date().toISOString()});
+	openOfflineUpgradeProgress(text('正在提交升级任务。','Submitting upgrade task.'));
 	state.upgradeStatusUpdatedAt='';
 	state.upgradeStatusObservedAt=Date.now();
 	state.upgradeStatusStaleNotified=false;
   try {
     await apiFetch('/api/v1/system/upgrade/install',{method:'POST',body:JSON.stringify({uploadId})});
-    pollOfflineUpgradeStatus();
+    startOfflineUpgradeStatusPolling(true);
   } catch(error) {
     // The detached worker may stop Web before its acceptance response arrives.
     // A lost connection cannot prove that the upgrade did not start.
     if(!error.status) {
-      pollOfflineUpgradeStatus();
+      startOfflineUpgradeStatusPolling(true);
       return;
     }
+    clearOfflineUpgradeResume(uploadId);
+    state.upgradeInstallPending=false;
+    state.modalDismissOnBackdrop=true;
     showOfflineUpgradeResult(text('升级未启动', 'Upgrade did not start'),error.message,false);
     toast(text('升级未启动', 'Upgrade did not start'),localizeEnglishValue(error.message),'warning');
   }
 }
 
-function offlineUpgradeStatusText(value) {
+function offlineUpgradeStatusText(value, errorCode='') {
   const message=String(value||'');
   if(state.lang!=='en')return message;
+  // Failure codes are the stable contract between the root-owned Helper and
+  // the browser. Prefer them to the Chinese diagnostic message so wording
+  // changes in the Helper cannot leak Chinese into the English interface.
+  const failures={
+    UPGRADE_GATEWAY_RESTORE_FAILED:'Upgrade failed. A100 Web recovered, but OpenClaw Gateway did not recover. Check the upgrade log.',
+    UPGRADE_OLD_WEB_RESTART_FAILED:'Upgrade failed. The original program was preserved, but A100 Web did not recover. Check the upgrade log.',
+    UPGRADE_ROLLBACK_FAILED:'Upgrade failed. Rollback or service recovery did not complete. Check the upgrade log and run the recovery command.',
+    UPGRADE_VALIDATION_FAILED:'Upgrade validation failed. The current version was not replaced.',
+    UPGRADE_PREPARE_FAILED:'Upgrade preparation failed. The current version was not replaced.',
+    UPGRADE_REPLACE_FAILED:'Upgrade replacement failed. Recovery is in progress or the original version was restored.',
+    UPGRADE_RESTART_FAILED:'Upgrade restart failed. Recovery is in progress or the original version was restored.',
+    UPGRADE_INSTALL_FAILED:'Upgrade failed. The current version was not replaced.',
+    UPGRADE_ROLLED_BACK:'Upgrade failed. The original version was restored.',
+    UPGRADE_CLEANUP_FAILED:'Upgrade completed, but temporary upgrade files could not be removed. Check the upgrade log.',
+  };
   const translations={
     '管理员授权已确认，正在启动升级任务':'Administrator authorization confirmed. Starting the upgrade task.',
     '管理员授权已确认，正在校验升级包':'Administrator authorization confirmed. Validating the upgrade package.',
 	'管理员授权已确认，正在校验恢复出厂升级包':'Administrator authorization confirmed. Validating the factory-reset package.',
     '升级包校验通过，正在准备暂存':'Package verified. Preparing the staged program.',
     '新版本已完成只读验收，正在等待服务排空':'New version validated. Waiting for active requests to finish.',
+    '正在检查 OpenClaw Gateway 服务所有权':'Checking OpenClaw Gateway service ownership.',
     '正在停止 A100 Web 服务；OpenClaw Gateway 保持运行':'Stopping A100 Web. OpenClaw Gateway remains running.',
+	'正在停止 A100 Web 和 OpenClaw Gateway，准备更新受管智能体插件':'Stopping A100 Web and OpenClaw Gateway. Preparing the managed Agent plugin update.',
 	'正在停止 A100 Web 和 OpenClaw Gateway，准备恢复出厂':'Stopping A100 Web and OpenClaw Gateway. Preparing the factory reset.',
     '正在原子替换 A100 Web 程序':'Replacing the A100 Web program.',
+	'正在原子替换 A100 Web 和受管智能体插件':'Replacing the A100 Web program and managed Agent plugins.',
+	'正在启动 OpenClaw Gateway 并验证受管智能体插件':'Starting OpenClaw Gateway and validating managed Agent plugins.',
     '正在启动新版本 A100 Web 服务':'Starting the new A100 Web service.',
 	'恢复出厂包校验通过，正在完成新运行时只读验收':'Factory-reset package verified. Completing read-only runtime validation.',
 	'新运行时已完成只读验收，正在等待服务排空':'New runtime validated. Waiting for active requests to finish.',
 	'正在替换 A100、OpenClaw 和受管插件，并清空应用数据':'Replacing A100, OpenClaw, and managed plugins, then clearing application data.',
+	'正在创建并校验恢复出厂后的数据目录':'Creating and validating the factory-reset data directories.',
 	'正在初始化恢复出厂后的 OpenClaw Gateway':'Initializing the factory-reset OpenClaw Gateway.',
 	'正在启动恢复出厂后的 A100 Web 服务':'Starting the factory-reset A100 Web service.',
 	'恢复出厂升级未通过验收，正在恢复原版本和原数据':'Factory-reset validation failed. Restoring the original runtime and data.',
 	'恢复出厂升级完成，新版本服务运行正常':'Factory-reset upgrade complete. The new service is healthy.',
 	'恢复出厂升级失败，已恢复原版本和原数据':'Factory-reset upgrade failed. The original runtime and data have been restored.',
+	'恢复出厂升级失败，A100 Web 已恢复；OpenClaw Gateway 未恢复，请检查升级日志':'Factory-reset upgrade failed. A100 Web recovered, but OpenClaw Gateway did not recover. Check the upgrade log.',
+	'恢复出厂升级失败，OpenClaw Gateway 已恢复；A100 Web 未恢复，请检查升级日志':'Factory-reset upgrade failed. OpenClaw Gateway recovered, but A100 Web did not recover. Check the upgrade log.',
 	'恢复出厂升级在替换前中断，已保留原版本和原数据':'Factory-reset upgrade was interrupted before replacement. The original runtime and data were preserved.',
     '升级未通过验收，正在恢复原版本和 Web 服务':'Upgrade validation failed. Restoring the original version and Web service.',
     '升级完成，新版本服务运行正常':'Upgrade complete. The new service is healthy.',
     '升级失败，已恢复原版本':'Upgrade failed. The original version has been restored.',
+	'升级失败，A100 Web 已恢复；OpenClaw Gateway 未恢复，请检查升级日志':'Upgrade failed. A100 Web recovered, but OpenClaw Gateway did not recover. Check the upgrade log.',
     '升级在替换前中断，已保留原版本':'Upgrade interrupted before replacement. The original version has been preserved.',
     '升级失败，未替换当前版本':'Upgrade failed. The current version was not replaced.',
     '升级失败，原程序已保留但服务恢复失败，请检查升级日志':'Upgrade failed. The original program was preserved, but service recovery failed. Check the upgrade log.',
     '升级失败，原程序已保留但服务未就绪，请检查升级日志':'Upgrade failed. The original program was preserved, but the service is not ready. Check the upgrade log.',
     '升级失败，回滚或旧服务恢复未完成，请检查升级日志并执行恢复命令':'Upgrade failed. Rollback or service recovery is incomplete. Check the upgrade log and run the recovery command.',
   };
-  return translations[message]||localizeEnglishValue(message);
+  return translations[message]||failures[errorCode]||localizeEnglishValue(message);
 }
 
 function showOfflineUpgradeResult(title,message,successful) {
@@ -2376,7 +2555,8 @@ function showOfflineUpgradeResult(title,message,successful) {
   applyIcons();
 }
 
-async function pollOfflineUpgradeStatus() {
+async function pollOfflineUpgradeStatus(token=state.upgradeStatusPollToken,reloadOnTerminal=true) {
+  if(token!==state.upgradeStatusPollToken)return;
   const message=document.getElementById('upgradeProgressMessage');
   try {
     const status=await apiFetch('/api/v1/system/upgrade/status');
@@ -2386,10 +2566,13 @@ async function pollOfflineUpgradeStatus() {
 		if(state.upgradeStatusObservedAt && Date.now()-state.upgradeStatusObservedAt>120000 && message) {
 			message.textContent=text('超过 2 分钟未读取到本次升级事务，请检查升级日志确认是否已受理。','This upgrade transaction has not been found for over 2 minutes. Check the upgrade log to confirm whether it was accepted.');
 		}
-		window.setTimeout(pollOfflineUpgradeStatus,1000);
+		window.setTimeout(()=>void pollOfflineUpgradeStatus(token,reloadOnTerminal),1000);
 		return;
 	}
 	if(status.phase==='idle') {
+		clearOfflineUpgradeResume(state.pendingUpgrade?.uploadId);
+		state.upgradeInstallPending=false;
+		state.modalDismissOnBackdrop=true;
 		state.pendingUpgrade=null;
 		const detail=text('未读取到已受理的升级事务；升级未开始，请查看升级日志后重新确认。','No accepted upgrade transaction was found. The upgrade did not start; check the upgrade log before confirming again.');
 		showOfflineUpgradeResult(text('升级未启动','Upgrade did not start'),detail,false);
@@ -2401,17 +2584,27 @@ async function pollOfflineUpgradeStatus() {
 		state.upgradeStatusObservedAt=Date.now();
 		state.upgradeStatusStaleNotified=false;
 	}
-	    let detail=offlineUpgradeStatusText(status.message)||text('正在升级，请勿关闭应用。','Upgrade in progress. Do not close the application.');
+	    let detail=offlineUpgradeStatusText(status.message,status.errorCode)||text('正在升级，请勿关闭应用。','Upgrade in progress. Do not close the application.');
 	    if(status.recoverySuggested)detail=text('升级状态长时间未更新。关闭并重新启动 A100 后系统会自动恢复或回滚；请勿重复导入。','Upgrade status has not changed for a long time. Restart A100 to automatically recover or roll back; do not import another package.');
 	    if(status.cleanupWarning)detail+=` ${text('升级已完成，但临时升级文件尚待清理。','The upgrade completed, but temporary upgrade files still need cleanup.')}`;
     if(message)message.textContent=`${Number(status.progress)||0}% · ${detail}`;
     if(['committed','rolled_back','failed'].includes(status.phase)) {
-      state.pendingUpgrade=null;
       const successful=status.phase==='committed';
       const title=successful?text('升级完成','Upgrade complete'):text('升级未完成','Upgrade did not complete');
+      const completedID=String(status.id||state.pendingUpgrade?.uploadId||'');
+      if(reloadOnTerminal) {
+        const saved=readOfflineUpgradeResume();
+        writeOfflineUpgradeResume({...(saved||{}),uploadId:completedID,factoryReset:Boolean(saved?.factoryReset),reloadPending:true});
+        if(message)message.textContent=successful?text('升级完成，正在重新载入新版本界面。','Upgrade complete. Reloading the new interface.'):text('升级已结束，正在重新载入界面以显示最终结果。','Upgrade finished. Reloading the interface to show the final result.');
+        window.setTimeout(()=>window.location.reload(),500);
+        return;
+      }
+      clearOfflineUpgradeResume(completedID);
+      state.upgradeInstallPending=false;
+      state.modalDismissOnBackdrop=true;
+      state.pendingUpgrade=null;
       showOfflineUpgradeResult(title,detail,successful);
       toast(title,detail,successful?'success':'warning');
-      if(successful)window.setTimeout(()=>window.location.reload(),1500);
       return;
     }
 	if(state.upgradeStatusObservedAt && Date.now()-state.upgradeStatusObservedAt>120000) {
@@ -2426,7 +2619,7 @@ async function pollOfflineUpgradeStatus() {
       message.textContent=text('A100 Web 正在切换版本，等待服务恢复。','A100 Web is switching versions. Waiting for service recovery.');
     }
   }
-  window.setTimeout(pollOfflineUpgradeStatus,1000);
+  window.setTimeout(()=>void pollOfflineUpgradeStatus(token,reloadOnTerminal),1000);
 }
 
 async function showUpgradeHistory() {
@@ -2968,6 +3161,7 @@ function maybeOpenMailboxDeepLink() {
 async function loadMailApp() {
   if (state.mailAppLoading) return;
   state.mailAppLoading = true; state.mailAppError = '';
+  if (state.page === 'apps') renderPage();
   try {
     const [app, accountData, providerData] = await Promise.all([
       apiFetch('/api/v1/apps/mail'),
@@ -2984,7 +3178,8 @@ async function loadMailApp() {
 function renderAppsPage() {
   const a = state.mailApp || {};
   const status = state.mailAppLoading ? text('正在读取状态','Loading status') : state.mailAppError || (state.modelConfigured ? text('可用','Ready') : text('请先配置模型','Model required'));
-  return `<section class="panel application-list-panel"><header class="panel-head"><div><h2>${text('应用','Application')}</h2><p>${text('使用 A100 内置智能体处理本地邮箱。','Use the built-in A100 agent to work with local mail accounts.')}</p></div><button class="button small" data-action="refresh-mail-app">${icon('refresh-cw')}${text('刷新','Refresh')}</button></header>
+  const refreshing=Boolean(state.mailAppLoading);
+  return `<section class="panel application-list-panel"><header class="panel-head"><div><h2>${text('应用','Application')}</h2><p>${text('使用 A100 内置智能体处理本地邮箱。','Use the built-in A100 agent to work with local mail accounts.')}</p></div><button class="button small" data-action="refresh-mail-app" ${refreshing?'disabled aria-busy="true"':'aria-busy="false"'}>${icon(refreshing?'loader-circle':'refresh-cw')}${refreshing?text('刷新中','Refreshing'):text('刷新','Refresh')}</button></header>
   <article class="app-card setting-row"><span class="setting-icon application-icon">${icon('mail')}</span><div class="setting-copy"><div class="application-title-line"><strong>${text('邮箱智能体','Email Agent')}</strong><span class="badge ${state.modelConfigured ? 'green' : 'amber'}">${escapeHTML(status)}</span></div><span>${text('通过邮箱智能体查看、搜索、总结和发送多账号邮件。','Use Email Agent to read, search, summarize, and send mail across accounts.')}</span><small>${text(`已配置 ${state.mailAccounts.length} 个邮箱账号`,`${state.mailAccounts.length} mail account(s) configured`)}</small><small id="mailAgentModelHint" class="model-inline-hint" ${state.modelConfigured?'hidden':''}>${text('请先配置并测试可用模型，然后即可使用邮箱智能体。','Configure and test an available model before using Email Agent.')}</small></div><div class="inline-actions application-list-actions"><button class="button" data-action="manage-mail-accounts">${icon('settings-2')}${text('邮箱账号','Mail accounts')}</button><button class="button primary" data-action="open-mail-agent">${icon('message-circle')}${text('打开邮箱智能体','Open Email Agent')}</button></div></article></section>`;
 }
 
@@ -3033,7 +3228,7 @@ async function prepareMailAccountChange(id, action){
     if(!window.confirm(prompt))return;
     if(action==='edit')openMailAccountForm(account);
     else {await apiFetch(`/api/v1/mail-agent/accounts/${encodeURIComponent(id)}`,{method:'DELETE'});await loadMailApp();openMailAccountsModal();toast(text('账号已删除','Account deleted'),text('邮箱账号及其安全凭据已从本机移除。','The mail account and its secure credential were removed from this device.'),'success')}
-  }catch(e){toast(action==='delete'?text('删除失败','Delete failed'):text('无法编辑账号','Unable to edit account'),e.message,'warning')}
+  }catch(e){toast(action==='delete'?text('删除失败','Delete failed'):text('无法编辑账号','Unable to edit account'),localizedMailAccountError(e),'warning')}
 }
 
 function openMailAccountForm(account = {}, options = {}) {
@@ -3052,13 +3247,16 @@ function openMailAccountForm(account = {}, options = {}) {
     ? text('已有凭据已安全保存，不显示原文；凭据留空表示保持不变。','A saved credential is never shown; leave the credential blank to keep it.')
     : text('请填写所选认证方式对应的凭据；凭据不会写入聊天记录、模型上下文或日志。','Enter the credential for the selected authentication method. It never enters chat history, model context, or logs.');
   const authMethod=account.authMethod==='authorization-code'||account.authMethod==='app-password'?'authorization-code':'password';
-  const body=`<div class="mail-account-form"><div id="mailAccountTestError" class="mail-account-test-error" role="status" hidden></div><input id="mailAccountId" value="${escapeAttr(account.id || '')}" hidden><section class="mail-account-section"><h3>${text('基础信息','Basic information')}</h3><div class="mail-account-grid mail-account-basic-grid">${inputField(text('账号名称','Account label'),account.label||'',true,false,'text','mailLabel')}${inputField(text('邮箱地址','Email address'),account.address||'',true,false,'email','mailAddress')}${inputField(text('用户名','Username'),account.username||account.address||'',true,false,'text','mailUsername')}${selectField(text('服务商','Provider'),providers.map(v=>({value:v.id,label:providerLabel(v)})),false,'mailProvider',account.provider||'custom')}</div></section><section class="mail-account-section"><h3>${text('接收邮件（IMAP）','Incoming mail (IMAP)')}</h3><div class="mail-account-grid mail-account-endpoint-grid">${inputField(text('IMAP 主机','IMAP host'),account.imapHost||'',true,false,'text','mailIMAPHost')}${inputField(text('端口','Port'),String(account.imapPort||993),true,false,'number','mailIMAPPort')}${selectField(text('安全方式','Security'),[{value:'tls',label:'TLS'},{value:'starttls',label:'STARTTLS'},{value:'none',label:text('无加密','None')}],false,'mailIMAPSecurity',account.imapSecurity||'tls')}</div></section><section class="mail-account-section"><h3>${text('发送邮件（SMTP）','Outgoing mail (SMTP)')}</h3><div class="mail-account-grid mail-account-endpoint-grid">${inputField(text('SMTP 主机','SMTP host'),account.smtpHost||'',true,false,'text','mailSMTPHost')}${inputField(text('端口','Port'),String(account.smtpPort||465),true,false,'number','mailSMTPPort')}${selectField(text('安全方式','Security'),[{value:'tls',label:'TLS'},{value:'starttls',label:'STARTTLS'},{value:'none',label:text('无加密','None')}],false,'mailSMTPSecurity',account.smtpSecurity||'tls')}</div></section><section class="mail-account-section"><div class="mail-account-section-head"><h3>${text('认证','Authentication')}</h3><p class="mail-account-credential-note">${icon('info')}<span>${credentialNote}</span></p></div><div class="mail-account-grid mail-account-auth-grid">${selectField(text('认证方式','Authentication method'),[{value:'password',label:text('密码','Password')},{value:'authorization-code',label:text('授权码','Authorization code')}],false,'mailAuthMethod',authMethod)}${renderMailCredentialField(authMethod,draft)}</div></section></div>`;
+  const body=`<div class="mail-account-form"><div id="mailAccountTestError" class="mail-account-test-error" role="status" hidden></div><input id="mailAccountId" value="${escapeAttr(account.id || '')}" hidden><section class="mail-account-section"><h3>${text('基础信息','Basic information')}</h3><div class="mail-account-grid mail-account-basic-grid">${inputField(text('账号名称','Account label'),account.label||'',true,false,'text','mailLabel')}${emailInputField(text('邮箱地址','Email address'),account.address||'',true,'mailAddress')}${inputField(text('用户名','Username'),account.username||account.address||'',true,false,'text','mailUsername')}${selectField(text('服务商','Provider'),providers.map(v=>({value:v.id,label:providerLabel(v)})),false,'mailProvider',account.provider||'custom')}</div></section><section class="mail-account-section"><h3>${text('接收邮件（IMAP）','Incoming mail (IMAP)')}</h3><div class="mail-account-grid mail-account-endpoint-grid">${inputField(text('IMAP 主机','IMAP host'),account.imapHost||'',true,false,'text','mailIMAPHost')}${portInputField(text('端口','Port'),String(account.imapPort||993),true,'mailIMAPPort')}${selectField(text('安全方式','Security'),[{value:'tls',label:'TLS'},{value:'starttls',label:'STARTTLS'},{value:'none',label:text('无加密','None')}],false,'mailIMAPSecurity',account.imapSecurity||'tls')}</div></section><section class="mail-account-section"><h3>${text('发送邮件（SMTP）','Outgoing mail (SMTP)')}</h3><div class="mail-account-grid mail-account-endpoint-grid">${inputField(text('SMTP 主机','SMTP host'),account.smtpHost||'',true,false,'text','mailSMTPHost')}${portInputField(text('端口','Port'),String(account.smtpPort||465),true,'mailSMTPPort')}${selectField(text('安全方式','Security'),[{value:'tls',label:'TLS'},{value:'starttls',label:'STARTTLS'},{value:'none',label:text('无加密','None')}],false,'mailSMTPSecurity',account.smtpSecurity||'tls')}</div></section><section class="mail-account-section"><div class="mail-account-section-head"><h3>${text('认证','Authentication')}</h3><p class="mail-account-credential-note">${icon('info')}<span>${credentialNote}</span></p></div><div class="mail-account-grid mail-account-auth-grid">${selectField(text('认证方式','Authentication method'),[{value:'password',label:text('密码','Password')},{value:'authorization-code',label:text('授权码','Authorization code')}],false,'mailAuthMethod',authMethod)}${renderMailCredentialField(authMethod,draft)}</div></section></div>`;
   openModal({title:editing?text('编辑邮箱账号','Edit mail account'):text('新增邮箱账号','New mail account'),eyebrow:'MAIL AGENT / ACCOUNT',wide:true,dismissOnBackdrop:false,body,footer:`<button class="button" data-action="close-modal">${text('取消','Cancel')}</button><button class="button" data-action="save-mail-account-anyway">${icon('save')} ${text('保存账号','Save account')}</button><button class="button primary" data-action="test-save-mail-account">${icon('plug-zap')} ${text('测试并保存','Test and save')}</button>`});
+  for (const [id, limit] of Object.entries({mailLabel:99,mailAddress:254,mailUsername:254,mailIMAPHost:253,mailSMTPHost:253})) document.getElementById(id)?.setAttribute('maxlength',String(limit));
+  bindPortInput('mailIMAPPort');
+  bindPortInput('mailSMTPPort');
   document.getElementById('mailAuthMethod')?.addEventListener('change',refreshMailCredentialField);
   document.getElementById('mailProvider')?.addEventListener('change',event=>{const p=providers.find(x=>x.id===event.target.value);if(!p)return;const set=(id,v)=>{const e=document.getElementById(id);if(e&&v!==undefined&&v!=='')e.value=v};set('mailIMAPHost',p.imapHost);set('mailIMAPPort',p.imapPort);set('mailIMAPSecurity',p.imapSecurity);set('mailSMTPHost',p.smtpHost);set('mailSMTPPort',p.smtpPort);set('mailSMTPSecurity',p.smtpSecurity);if(['password','authorization-code'].includes(p.auth)){set('mailAuthMethod',p.auth);refreshMailCredentialField()}});
 }
 
-function mailAccountFormPayload(){const value=id=>document.getElementById(id)?.value?.trim()||'';const authMethod=value('mailAuthMethod')||'password';const passwordInput=document.getElementById('mailCredentialPassword');const codeInput=document.getElementById('mailCredentialCode');if(passwordInput)state.mailCredentialDraft.password=passwordInput.value||'';if(codeInput)state.mailCredentialDraft.authorizationCode=codeInput.value||'';const credentials=state.mailCredentialDraft||{},useCode=mailAuthUsesAuthorizationCode(authMethod);return {id:value('mailAccountId')||`mail-${Date.now()}`,label:value('mailLabel'),address:value('mailAddress'),username:value('mailUsername'),provider:value('mailProvider'),protocol:'imap',imapHost:value('mailIMAPHost'),imapPort:Number(value('mailIMAPPort')),imapSecurity:value('mailIMAPSecurity'),smtpHost:value('mailSMTPHost'),smtpPort:Number(value('mailSMTPPort')),smtpSecurity:value('mailSMTPSecurity'),authMethod,mailbox:'INBOX',enabled:true,password:useCode?'':credentials.password||'',authorizationCode:useCode?credentials.authorizationCode||'':''}}
+function mailAccountFormPayload(){const value=id=>document.getElementById(id)?.value?.trim()||'';const authMethod=value('mailAuthMethod')||'password';const passwordInput=document.getElementById('mailCredentialPassword');const codeInput=document.getElementById('mailCredentialCode');if(passwordInput)state.mailCredentialDraft.password=passwordInput.value||'';if(codeInput)state.mailCredentialDraft.authorizationCode=codeInput.value||'';const credentials=state.mailCredentialDraft||{},useCode=mailAuthUsesAuthorizationCode(authMethod),imapPortText=value('mailIMAPPort'),smtpPortText=value('mailSMTPPort'),payload={id:value('mailAccountId')||`mail-${Date.now()}`,label:value('mailLabel'),address:value('mailAddress'),username:value('mailUsername'),provider:value('mailProvider'),protocol:'imap',imapHost:value('mailIMAPHost'),imapPort:Number(imapPortText),imapSecurity:value('mailIMAPSecurity'),smtpHost:value('mailSMTPHost'),smtpPort:Number(smtpPortText),smtpSecurity:value('mailSMTPSecurity'),authMethod,mailbox:'INBOX',enabled:true,password:useCode?'':credentials.password||'',authorizationCode:useCode?credentials.authorizationCode||'':''};Object.defineProperties(payload,{__imapPortText:{value:imapPortText,enumerable:false},__smtpPortText:{value:smtpPortText,enumerable:false}});return payload}
 function clearMailAccountFormError() {
   document.querySelectorAll('.mail-account-form .input-invalid').forEach(element => {
     element.classList.remove('input-invalid');
@@ -3070,6 +3268,7 @@ function clearMailAccountFormError() {
 
 function showMailAccountFormError(message, field='') {
   clearMailAccountFormError();
+  const displayMessage=localizedMailAccountFormMessage(message);
   const input=field ? document.getElementById(field) : null;
   if (input) {
     input.classList.add('input-invalid');
@@ -3078,30 +3277,50 @@ function showMailAccountFormError(message, field='') {
   const box=document.getElementById('mailAccountTestError');
   if (box) {
     box.hidden=false;
-    box.textContent=message;
+    box.textContent=displayMessage;
     box.scrollIntoView({block:'nearest',behavior:'smooth'});
   }
   if (input) input.focus();
+}
+
+// Form errors can be generated after the modal has opened, so they bypass
+// applyEnglishUI. Keep the final display boundary language-safe even when a
+// new backend diagnostic has not yet been added to the compatibility catalog.
+function localizedMailAccountFormMessage(message) {
+  const raw=String(message || '').trim();
+  if (state.lang !== 'en' || !raw) return raw;
+  const translated=localizeEnglishValue(raw);
+  return /[\u3400-\u9fff]/.test(translated)
+    ? 'The mail account operation failed. Check the entered details and try again.'
+    : translated;
 }
 
 function validateMailAccountForm(payload) {
   const validEmail=/^[^@\s]+@[^@\s]+\.[^@\s]+$/;
   const validHost=value=>value.length>0&&!/[\s/@]/.test(value);
   const validPort=value=>Number.isInteger(value)&&value>=1&&value<=65535;
+  const validPortText=value=>/^[0-9]{1,5}$/.test(String(value||''));
   const security=value=>['tls','starttls','none'].includes(value);
+  const characters=value=>Array.from(value||'').length;
+  if (!payload.label) return {field:'mailLabel',message:text('邮箱账号名称不能为空。请填写便于识别的名称。','An account label is required. Enter a name that helps identify this mailbox.')};
+  if (characters(payload.label)>99) return {field:'mailLabel',message:text('邮箱账号名称不能超过 99 个字符。','The account label must not exceed 99 characters.')};
+  if (characters(payload.address)>254) return {field:'mailAddress',message:text('邮箱地址不能超过 254 个字符。','The email address must not exceed 254 characters.')};
   if (!validEmail.test(payload.address)) return {field:'mailAddress',message:text('邮箱地址格式无效，请填写完整地址，例如 name@example.com。','The email address is invalid. Enter a complete address, for example name@example.com.')};
   if (!payload.username) return {field:'mailUsername',message:text('用户名不能为空。通常与邮箱地址相同；请按邮箱服务商要求填写。','Username is required. It is usually the email address; follow your provider requirements.')};
+  if (characters(payload.username)>254) return {field:'mailUsername',message:text('邮箱用户名不能超过 254 个字符。','The mailbox username must not exceed 254 characters.')};
+  if (characters(payload.imapHost)>253) return {field:'mailIMAPHost',message:text('IMAP 主机名不能超过 253 个字符。','The IMAP hostname must not exceed 253 characters.')};
   if (!validHost(payload.imapHost)) return {field:'mailIMAPHost',message:text('IMAP 主机无效。请填写服务器域名或 IP 地址，不要包含协议、端口或路径。','IMAP host is invalid. Enter a server hostname or IP address without protocol, port, or path.')};
-  if (!validPort(payload.imapPort)) return {field:'mailIMAPPort',message:text('IMAP 端口无效。请输入 1 到 65535 的整数。','IMAP port is invalid. Enter an integer from 1 to 65535.')};
+  if (!validPortText(payload.__imapPortText) || !validPort(payload.imapPort)) return {field:'mailIMAPPort',message:text('IMAP 端口无效。请输入 1 到 65535 的整数。','IMAP port is invalid. Enter an integer from 1 to 65535.')};
   if (!security(payload.imapSecurity)) return {field:'mailIMAPSecurity',message:text('IMAP 安全方式无效。请选择 TLS、STARTTLS 或无加密。','IMAP security is invalid. Choose TLS, STARTTLS, or None.')};
+  if (characters(payload.smtpHost)>253) return {field:'mailSMTPHost',message:text('SMTP 主机名不能超过 253 个字符。','The SMTP hostname must not exceed 253 characters.')};
   if (!validHost(payload.smtpHost)) return {field:'mailSMTPHost',message:text('SMTP 主机无效。请填写服务器域名或 IP 地址，不要包含协议、端口或路径。','SMTP host is invalid. Enter a server hostname or IP address without protocol, port, or path.')};
-  if (!validPort(payload.smtpPort)) return {field:'mailSMTPPort',message:text('SMTP 端口无效。请输入 1 到 65535 的整数。','SMTP port is invalid. Enter an integer from 1 to 65535.')};
+  if (!validPortText(payload.__smtpPortText) || !validPort(payload.smtpPort)) return {field:'mailSMTPPort',message:text('SMTP 端口无效。请输入 1 到 65535 的整数。','SMTP port is invalid. Enter an integer from 1 to 65535.')};
   if (!security(payload.smtpSecurity)) return {field:'mailSMTPSecurity',message:text('SMTP 安全方式无效。请选择 TLS、STARTTLS 或无加密。','SMTP security is invalid. Choose TLS, STARTTLS, or None.')};
   return null;
 }
 
 function mailAccountErrorField(error) {
-  const fields={address:'mailAddress',username:'mailUsername',imapHost:'mailIMAPHost',imapPort:'mailIMAPPort',imapSecurity:'mailIMAPSecurity',smtpHost:'mailSMTPHost',smtpPort:'mailSMTPPort',smtpSecurity:'mailSMTPSecurity',protocol:'mailAuthMethod',backend:'mailProvider'};
+  const fields={label:'mailLabel',address:'mailAddress',username:'mailUsername',imapHost:'mailIMAPHost',imapPort:'mailIMAPPort',imapSecurity:'mailIMAPSecurity',smtpHost:'mailSMTPHost',smtpPort:'mailSMTPPort',smtpSecurity:'mailSMTPSecurity',protocol:'mailAuthMethod',backend:'mailProvider'};
   return fields[error?.details?.field] || '';
 }
 
@@ -3117,8 +3336,46 @@ function localizedMailConnectionError(value) {
   return text(`${component} 连接测试失败。请检查主机、端口、安全方式和凭据。`, `${component} connection test failed. Check the host, port, security setting, and credential.`);
 }
 
-async function persistMailAccountPayload(payload){await apiFetch(`/api/v1/mail-agent/accounts/${encodeURIComponent(payload.id)}`,{method:'PUT',body:JSON.stringify(payload)});state.mailAccountDraft=null;state.mailAgentSetupDraft=null;state.mailCredentialDraft={password:'',authorizationCode:''};closeModal();await loadMailApp();toast(text('账号已保存','Account saved'),text(payload.password||payload.authorizationCode?'账号和凭据已安全保存。':'账号已保存；使用前需补充密码或授权码。',payload.password||payload.authorizationCode?'The account and credential were saved securely.':'Account saved; add a password or authorization code before using it.'),'success')}
-async function saveMailAccount(){const payload=mailAccountFormPayload(),validation=validateMailAccountForm(payload);if(validation){showMailAccountFormError(validation.message,validation.field);return}try{await persistMailAccountPayload(payload)}catch(e){showMailAccountFormError(e.message,mailAccountErrorField(e));toast(text('账号保存失败','Account save failed'),e.message,'warning')}}
+function localizedMailAccountError(error) {
+  const code=String(error?.code || error?.details?.code || '');
+  const raw=String(error?.message || error || '');
+  if (!raw) return text('邮箱账号操作失败，请检查填写内容后重试。','The mail account operation failed. Check the entered details and try again.');
+  if (code === 'MAIL_CONNECTION_FAILED') return localizedMailConnectionError(raw);
+  if (code === 'MAIL_ACCOUNT_INVALID') {
+    const field=String(error?.details?.field || error?.details?.details?.field || '');
+    const fieldMessages={
+      label: text('邮箱账号名称无效，请检查名称长度。','The account label is invalid. Check its length.'),
+      address: text('邮箱地址无效，请填写完整的邮箱地址。','The email address is invalid. Enter a complete email address.'),
+      username: text('邮箱用户名无效，请检查用户名内容。','The mailbox username is invalid. Check the username.'),
+      imapHost: text('IMAP 主机无效，请填写服务器域名或 IP 地址。','The IMAP host is invalid. Enter a server hostname or IP address.'),
+      smtpHost: text('SMTP 主机无效，请填写服务器域名或 IP 地址。','The SMTP host is invalid. Enter a server hostname or IP address.'),
+      imapPort: text('IMAP 端口无效，请填写 1 到 65535 的整数。','The IMAP port is invalid. Enter an integer from 1 to 65535.'),
+      smtpPort: text('SMTP 端口无效，请填写 1 到 65535 的整数。','The SMTP port is invalid. Enter an integer from 1 to 65535.'),
+      imapSecurity: text('IMAP 安全方式无效，请选择 TLS、STARTTLS 或无加密。','The IMAP security setting is invalid. Choose TLS, STARTTLS, or None.'),
+      smtpSecurity: text('SMTP 安全方式无效，请选择 TLS、STARTTLS 或无加密。','The SMTP security setting is invalid. Choose TLS, STARTTLS, or None.'),
+      protocol: text('邮箱智能体目前只支持 IMAP 收件。','Email Agent currently supports IMAP receiving only.'),
+      backend: text('邮箱后端配置无效，请使用支持的邮箱后端。','The mailbox backend is invalid. Choose a supported backend.'),
+    };
+    if (fieldMessages[field]) return fieldMessages[field];
+  }
+  const messages={
+    MAIL_AGENT_UNAVAILABLE: text('邮箱智能体不可用，请检查服务状态。','Email Agent is unavailable. Check the service status.'),
+    MAIL_AGENT_ENDPOINT_NOT_FOUND: text('邮箱智能体接口不存在。','The Email Agent endpoint was not found.'),
+    MAIL_ACCOUNT_ID_REQUIRED: text('邮箱账号标识不能为空。','The mailbox identifier is required.'),
+    MAIL_SECRET_REQUIRED: text('请输入密码或授权码。','Enter a password or authorization code.'),
+    MAIL_SECRET_TOO_LARGE: text('邮箱安全凭据长度无效。','The mailbox credential length is invalid.'),
+    MAIL_ACCOUNT_NOT_FOUND: text('邮箱账号不存在。','The mailbox account was not found.'),
+    MAIL_ACCOUNT_BUSY: text('该邮箱账号仍有邮件任务正在运行，请等待任务完成后重试。','A mail task is still running for this account. Wait for it to finish and try again.'),
+    MAIL_SECRET_STORE_FAILED: text('邮箱安全凭据保存失败，请重试。','The mailbox credential could not be saved. Try again.'),
+    MAIL_ACCOUNT_ENDPOINT_NOT_FOUND: text('邮箱账号接口不存在。','The mailbox account endpoint was not found.'),
+  };
+  if (messages[code]) return messages[code];
+  return localizedMailAccountFormMessage(raw);
+}
+
+function mailAccountAPIpayload(payload){const apiPayload={...payload};delete apiPayload.__imapPortText;delete apiPayload.__smtpPortText;return apiPayload}
+async function persistMailAccountPayload(payload){await apiFetch(`/api/v1/mail-agent/accounts/${encodeURIComponent(payload.id)}`,{method:'PUT',body:JSON.stringify(mailAccountAPIpayload(payload))});state.mailAccountDraft=null;state.mailAgentSetupDraft=null;state.mailCredentialDraft={password:'',authorizationCode:''};closeModal();await loadMailApp();toast(text('账号已保存','Account saved'),text(payload.password||payload.authorizationCode?'账号和凭据已安全保存。':'账号已保存；使用前需补充密码或授权码。',payload.password||payload.authorizationCode?'The account and credential were saved securely.':'Account saved; add a password or authorization code before using it.'),'success')}
+async function saveMailAccount(){const payload=mailAccountFormPayload(),validation=validateMailAccountForm(payload);if(validation){showMailAccountFormError(validation.message,validation.field);return}try{await persistMailAccountPayload(payload)}catch(e){const message=localizedMailAccountError(e);showMailAccountFormError(message,mailAccountErrorField(e));toast(text('账号保存失败','Account save failed'),message,'warning')}}
 async function testAndSaveMailAccount(){
   if(state.mailAccountActionPending)return;
   const payload=mailAccountFormPayload();
@@ -3126,7 +3383,7 @@ async function testAndSaveMailAccount(){
   if(validation){showMailAccountFormError(validation.message,validation.field);return;}
   setMailAccountActionPending(true, 'test');
   try {
-    const result=await apiFetch(`/api/v1/mail-agent/accounts/${encodeURIComponent(payload.id)}/test-save`,{method:'POST',body:JSON.stringify(payload)});
+    const result=await apiFetch(`/api/v1/mail-agent/accounts/${encodeURIComponent(payload.id)}/test-save`,{method:'POST',body:JSON.stringify(mailAccountAPIpayload(payload))});
     await loadMailApp();
     if(result?.tested && result.testPassed===false){
       showMailAccountFormError(text(`账号和凭据已保存，但连接测试未通过：${localizedMailConnectionError(result.testError)} 可修正信息后再次测试。`,`The account and credential were saved, but the connection test did not pass: ${localizedMailConnectionError(result.testError)} Correct the settings and test again.`));
@@ -3139,7 +3396,7 @@ async function testAndSaveMailAccount(){
     closeModal();
     toast(text('连接测试成功','Connection test passed'),text('IMAP 和 SMTP 已验证，邮箱账号已保存。','IMAP and SMTP were verified and the account was saved.'),'success');
   } catch(e) {
-    showMailAccountFormError(e.message,mailAccountErrorField(e));
+    showMailAccountFormError(localizedMailAccountError(e),mailAccountErrorField(e));
     toast(text('连接测试失败','Connection test failed'),text('账号尚未保存；可修正信息后重试，或选择“不测试，仍保存”。','The account was not saved. Correct the details and retry, or choose “Save without test”.'),'warning');
   } finally {
     setMailAccountActionPending(false);
@@ -3157,7 +3414,7 @@ async function saveMailAccountAnyway(){
   if(state.mailAccountActionPending)return;
   if(!window.confirm(text('连接测试尚未通过或未执行。仍要保存邮箱账号吗？没有填写新凭据时，已有凭据会保留；新账号需要在使用前补充凭据。','The connection has not passed a test. Save this account anyway? Existing credentials are retained if left blank; a new account needs credentials before use.')))return;
   const payload=mailAccountFormPayload(),validation=validateMailAccountForm(payload);if(validation){showMailAccountFormError(validation.message,validation.field);return;}setMailAccountActionPending(true,'save');
-  try{await persistMailAccountPayload(payload)}catch(e){toast(text('账号保存失败','Account save failed'),e.message,'warning')}finally{setMailAccountActionPending(false)}
+  try{await persistMailAccountPayload(payload)}catch(e){toast(text('账号保存失败','Account save failed'),localizedMailAccountError(e),'warning')}finally{setMailAccountActionPending(false)}
 }
 async function testMailAccount(id, button) {
   if (state.mailAccountTestingID) return;
@@ -3168,7 +3425,7 @@ async function testMailAccount(id, button) {
     await apiFetch(`/api/v1/mail-agent/accounts/${encodeURIComponent(id)}/test`,{method:'POST',body:'{}'});
     toast(text('邮箱连接正常','Mail connection is ready'),text('IMAP 和 SMTP 均已通过验证。','IMAP and SMTP both passed.'),'success');
   } catch(e) {
-    toast(text('邮箱连接失败','Mail connection failed'),e.message,'warning');
+    toast(text('邮箱连接失败','Mail connection failed'),localizedMailAccountError(e),'warning');
   } finally {
     state.mailAccountTestingID = '';
     if (button && document.body.contains(button)) {
@@ -3187,7 +3444,7 @@ function openSMTPSettings() {
     wide: true,
     body: `<div class="form-grid">
       ${inputField(text('SMTP 主机','SMTP host'), settings.host || '', true, false, 'text', 'smtpHost')}
-      ${inputField(text('端口','Port'), String(settings.port || 587), true, false, 'number', 'smtpPort')}
+      ${portInputField(text('端口','Port'), String(settings.port || 587), true, 'smtpPort')}
       ${selectField(text('加密方式','Security'), [{value:'starttls',label:'STARTTLS (587)'},{value:'tls',label:'TLS / SSL (465)'},{value:'none',label:text('无加密（不推荐）','None (not recommended)')}], true, 'smtpSecurity', settings.security || 'starttls')}
       ${inputField(text('SMTP 账号','SMTP username'), settings.username || '', false, false, 'text', 'smtpUsername')}
       ${inputField(text('授权码 / 密码','Authorization code / password'), settings.configured ? text('留空保持原密码','Leave blank to keep current password') : '', true, false, 'password', 'smtpPassword')}
@@ -3198,12 +3455,14 @@ function openSMTPSettings() {
     </div>`,
     footer: `<button class="button ghost" data-action="close-modal">${text('取消','Cancel')}</button><button class="button primary" data-action="save-smtp-settings">${icon('save')}${text('保存 SMTP','Save SMTP')}</button>`,
   });
+  bindPortInput('smtpPort');
 }
 
 async function saveSMTPSettings(button) {
+  const portText = formText('smtpPort') || '587';
   const payload = {
     host: formText('smtpHost'),
-    port: Number(formNumber('smtpPort') || 587),
+    port: Number(portText),
     security: formText('smtpSecurity') || 'starttls',
     username: formText('smtpUsername'),
     password: document.getElementById('smtpPassword')?.value || '',
@@ -3213,6 +3472,10 @@ async function saveSMTPSettings(button) {
   };
   if (!payload.host || !payload.fromEmail) {
     toast(text('请填写主机和发件邮箱', 'Host and From email are required'), '', 'warning');
+    return;
+  }
+  if (!/^[0-9]{1,5}$/.test(portText) || payload.port < 1 || payload.port > 65535) {
+    toast(text('端口无效', 'Invalid port'), text('端口必须是 1 到 65535 的整数。', 'Port must be an integer from 1 to 65535.'), 'warning');
     return;
   }
   const settings = state.emailSettings || {};
@@ -4145,7 +4408,7 @@ function renderModelConfigurationForm() {
     <div class="form-field"><label for="modelProviderSelect">Provider <span class="required">*</span></label><select class="select" id="modelProviderSelect">${providerOptions || '<option value="">No provider</option>'}</select><small>${text('OpenClaw 原生 provider。', 'Native OpenClaw provider.')}</small></div>
     <div class="form-field"><label for="modelVersionSelect">${text('模型', 'Model')} <span class="required">*</span></label><select class="select" id="modelVersionSelect" ${selectedProvider?'':'disabled'}><option value="">${text('请选择模型', 'Select a model')}</option>${modelOptions}</select><small>${text('模型 ID 会同步到 OpenClaw 模型列表和可用模型白名单。', 'The model ID is synchronized with the OpenClaw model catalog and allowlist.')}</small></div>
     <div class="form-field full"><label for="modelEndpointMode">${text('接入区域', 'Access region')}</label><select class="select" id="modelEndpointMode"><option value="auto" ${endpointMode==='auto'?'selected':''}>${text('自动识别', 'Auto')}</option><option value="domestic" ${endpointMode==='domestic'?'selected':''}>${text('国内', 'China')} · api.minimaxi.com</option><option value="international" ${endpointMode==='international'?'selected':''}>${text('国际', 'International')} · api.minimax.io</option></select><small>${text('MiniMax 会按区域同步 baseUrl；非 MiniMax provider 保持 OpenClaw 默认入口。', 'MiniMax syncs baseUrl by region; other providers keep OpenClaw defaults.')}</small></div>
-    <div class="form-field full"><label for="modelAPIKey">API Key / Token</label><div class="credential-field"><input class="input" id="modelAPIKey" type="password" autocomplete="new-password" placeholder="${editing?text('留空则使用已保存 Token', 'Leave blank to reuse the saved token'):text('请输入 API Key 或 Token', 'Enter API key or token')}"><button class="icon-button" type="button" data-action="toggle-api-key-input" title="${text('显示/隐藏 Token', 'Show/hide token')}" aria-label="${text('显示或隐藏 Token', 'Show or hide token')}">${icon('eye')}</button></div><small>${credentialHint}</small></div>
+    <div class="form-field full"><label for="modelAPIKey">API Key / Token</label><div class="credential-field"><input class="input" id="modelAPIKey" type="password" autocomplete="new-password" placeholder="${editing?text('留空则使用已保存 Token', 'Leave blank to reuse the saved token'):text('请输入 API Key 或 Token', 'Enter API key or token')}"><button class="icon-button" type="button" data-action="toggle-api-key-input" title="${text('当前已隐藏，点击显示原文', 'Hidden. Show plaintext')}" aria-label="${text('当前已隐藏，点击显示原文', 'Hidden. Show plaintext')}">${icon('eye-off')}</button></div><small>${credentialHint}</small></div>
     <div class="model-test-summary full ${test?.ok?'success':test?'warning':''}">${icon(test?.ok?'badge-check':test?'triangle-alert':'info')}<span>${testText}</span><small class="model-modal-hint">${text('测试：真实调用，不保存。保存：仅保存。验证并保存：测试通过后保存并关闭。', 'Test: real call, no save. Save: save only. Validate & Save: save and close after a passing test.')}</small></div>
   </div>`;
 }
@@ -4307,8 +4570,8 @@ function openChannelBinding(channel) {
     : channel === 'reef'
       ? `<div class="form-field"><label for="channelRelayUrl">Relay URL</label><input class="input" id="channelRelayUrl" value="https://reefwire.ai" type="url"></div><div class="form-field"><label for="channelHandle">Handle</label><input class="input" id="channelHandle" placeholder="myclaw"></div><div class="form-field"><label for="channelEmail">Email</label><input class="input" id="channelEmail" type="email"></div><div class="form-field"><label for="channelRequestPolicy">Friend request policy</label><select class="select" id="channelRequestPolicy"><option value="code-only">code-only</option><option value="friends-of-friends">friends-of-friends</option><option value="open">open</option></select></div><div class="form-field"><label for="channelGuardProvider">Guard provider</label><select class="select" id="channelGuardProvider"><option value="openai">openai</option><option value="anthropic">anthropic</option></select></div><div class="form-field"><label for="channelGuardModel">Guard model</label><input class="input" id="channelGuardModel" value="gpt-5.6-terra"></div><div class="form-field"><label for="channelGuardEnv">Guard API key env</label><input class="input" id="channelGuardEnv" value="REEF_GUARD_OPENAI_KEY" placeholder="REEF_GUARD_OPENAI_KEY"></div><div class="form-field"><label for="channelGuardPolicy">Policy version</label><input class="input" id="channelGuardPolicy" value="reef-v1"></div><div class="form-field"><label for="channelGuardTimeout">Guard timeout (ms)</label><input class="input" id="channelGuardTimeout" type="number" value="30000" min="100" max="120000"></div>`
       : channel === 'telegram'
-        ? `<div class="form-field full"><label for="channelToken">Telegram Bot Token</label><div class="mailbox-password-input"><input class="input" id="channelToken" type="password" autocomplete="off" placeholder="${configuredAccounts.length?text('更新 Token 时填写','Enter only to update the token'):'123456:ABC...'}"><button type="button" class="mailbox-password-toggle" data-action="toggle-channel-secret" data-target="channelToken" title="${text('显示原文','Show plaintext')}" aria-label="${text('显示原文','Show plaintext')}">${icon('eye')}</button></div><small id="telegramTokenHint">${configuredAccounts.length?text('当前账号已保存。只有更换 Bot Token 时才需要重新填写；私聊配对不需要重复输入 Token。','This account is already saved. Enter a Bot Token only when replacing it; direct-message pairing does not require the token again.'):text('从 BotFather 获取。保存后系统会连接 Bot，并继续等待首次私聊配对。','Get this from BotFather. After saving, the app connects the bot and continues waiting for the first direct-message pairing.')}</small></div>`
-        : `<div class="form-field${channel==='wecom'?' full':''}"><label for="channelToken">${channel==='wecom'?'Bot ID':'Token'}</label><div class="mailbox-password-input"><input class="input" id="channelToken" type="password" autocomplete="off"><button type="button" class="mailbox-password-toggle" data-action="toggle-channel-secret" data-target="channelToken" title="${text('显示原文','Show plaintext')}" aria-label="${text('显示原文','Show plaintext')}">${icon('eye')}</button></div></div><div class="form-field${channel==='wecom'?' full':''}"><label for="channelSecret">Secret</label><div class="mailbox-password-input"><input class="input" id="channelSecret" type="password" autocomplete="off"><button type="button" class="mailbox-password-toggle" data-action="toggle-channel-secret" data-target="channelSecret" title="${text('显示原文','Show plaintext')}" aria-label="${text('显示原文','Show plaintext')}">${icon('eye')}</button></div></div>`;
+        ? `<div class="form-field full"><label for="channelToken">Telegram Bot Token</label><div class="mailbox-password-input"><input class="input" id="channelToken" type="password" autocomplete="off" placeholder="${configuredAccounts.length?text('更新 Token 时填写','Enter only to update the token'):'123456:ABC...'}"><button type="button" class="mailbox-password-toggle" data-action="toggle-channel-secret" data-target="channelToken" title="${text('当前已隐藏，点击显示原文','Hidden. Show plaintext')}" aria-label="${text('当前已隐藏，点击显示原文','Hidden. Show plaintext')}">${icon('eye-off')}</button></div><small id="telegramTokenHint">${configuredAccounts.length?text('当前账号已保存。只有更换 Bot Token 时才需要重新填写；私聊配对不需要重复输入 Token。','This account is already saved. Enter a Bot Token only when replacing it; direct-message pairing does not require the token again.'):text('从 BotFather 获取。保存后系统会连接 Bot，并继续等待首次私聊配对。','Get this from BotFather. After saving, the app connects the bot and continues waiting for the first direct-message pairing.')}</small></div>`
+        : `<div class="form-field${channel==='wecom'?' full':''}"><label for="channelToken">${channel==='wecom'?'Bot ID':'Token'}</label><div class="mailbox-password-input"><input class="input" id="channelToken" type="password" autocomplete="off"><button type="button" class="mailbox-password-toggle" data-action="toggle-channel-secret" data-target="channelToken" title="${text('当前已隐藏，点击显示原文','Hidden. Show plaintext')}" aria-label="${text('当前已隐藏，点击显示原文','Hidden. Show plaintext')}">${icon('eye-off')}</button></div></div><div class="form-field${channel==='wecom'?' full':''}"><label for="channelSecret">Secret</label><div class="mailbox-password-input"><input class="input" id="channelSecret" type="password" autocomplete="off"><button type="button" class="mailbox-password-toggle" data-action="toggle-channel-secret" data-target="channelSecret" title="${text('当前已隐藏，点击显示原文','Hidden. Show plaintext')}" aria-label="${text('当前已隐藏，点击显示原文','Hidden. Show plaintext')}">${icon('eye-off')}</button></div></div>`;
   stopChannelQRPoll();
   state.channelQR = null;
   state.channelQRStartedAt = 0;
@@ -5353,6 +5616,8 @@ function channelQRCloseWarning() {
 }
 
 function requestCloseModal() {
+  if (state.upgradeImportPending) return false;
+  if(state.upgradeInstallPending)return false;
   const warning = channelQRCloseWarning();
   if (warning && !window.confirm(warning)) return false;
   closeModal();
@@ -5416,7 +5681,39 @@ function closeDrawer() { document.getElementById('drawerBackdrop').hidden = true
 
 function formFooter(primary='保存', action='save-form') { return `<button class="button ghost" data-action="close-modal">取消</button><button class="button primary" data-action="${action}">${icon('check')}${primary}</button>`; }
 function inputField(label, value='', required=false, full=false, type='text', id='') { return `<div class="form-field ${full?'full':''}"><label>${label}${required?' <span class="required">*</span>':''}</label><input class="input" ${id?`id="${id}"`:''} type="${type}" value="${escapeAttr(value)}"></div>`; }
-function secretInputField(label, id, value='') { return `<div class="form-field"><label>${label}</label><div class="mailbox-password-input"><input class="input" id="${escapeAttr(id)}" type="password" autocomplete="new-password" value="${escapeAttr(value)}"><button type="button" class="mailbox-password-toggle" data-action="toggle-mail-secret" data-target="${escapeAttr(id)}" title="${text('显示原文','Show plaintext')}" aria-label="${text('显示原文','Show plaintext')}">${icon('eye')}</button></div></div>`; }
+function emailInputField(label, value='', required=false, id='') { return `<div class="form-field"><label for="${escapeAttr(id)}">${label}${required?' <span class="required">*</span>':''}</label><input class="input" id="${escapeAttr(id)}" type="text" inputmode="email" autocomplete="email" spellcheck="false" value="${escapeAttr(value)}"></div>`; }
+function portInputField(label, value='', required=false, id='') { return `<div class="form-field"><label for="${escapeAttr(id)}">${label}${required?' <span class="required">*</span>':''}</label><input class="input" id="${escapeAttr(id)}" type="text" inputmode="numeric" pattern="[0-9]{1,5}" maxlength="5" autocomplete="off" spellcheck="false" value="${escapeAttr(value)}"></div>`; }
+function bindPortInput(id) {
+  const input=document.getElementById(id);
+  if (!input) return;
+  input.addEventListener('beforeinput', event => {
+    if (event.inputType?.startsWith('delete') || event.inputType?.startsWith('history')) return;
+    if (event.data && !/^[0-9]+$/.test(event.data)) event.preventDefault();
+  });
+  input.addEventListener('keydown', event => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key.length === 1 && !/[0-9]/.test(event.key)) event.preventDefault();
+  });
+  input.addEventListener('paste', event => {
+    const value=event.clipboardData?.getData('text') || '';
+    if (!/^[0-9]+$/.test(value)) event.preventDefault();
+  });
+  input.addEventListener('input', () => {
+    const normalized=input.value.replace(/[^0-9]/g,'').slice(0,5);
+    if (input.value !== normalized) input.value=normalized;
+  });
+}
+function secretInputField(label, id, value='') { return `<div class="form-field"><label>${label}</label><div class="mailbox-password-input"><input class="input" id="${escapeAttr(id)}" type="password" autocomplete="new-password" value="${escapeAttr(value)}"><button type="button" class="mailbox-password-toggle" data-action="toggle-mail-secret" data-target="${escapeAttr(id)}" title="${text('当前已隐藏，点击显示原文','Hidden. Show plaintext')}" aria-label="${text('当前已隐藏，点击显示原文','Hidden. Show plaintext')}">${icon('eye-off')}</button></div></div>`; }
+function toggleSecretVisibility(button, target) {
+  const input=document.getElementById(target);
+  if (!input) return;
+  input.type=input.type==='password'?'text':'password';
+  const hidden=input.type==='password';
+  button.innerHTML=icon(hidden?'eye-off':'eye');
+  button.title=hidden?text('当前已隐藏，点击显示原文','Hidden. Show plaintext'):text('当前已显示，点击隐藏原文','Visible. Hide plaintext');
+  button.setAttribute('aria-label',button.title);
+  applyIcons();
+}
 function selectField(label, options, full=false, id='', selected='') {
   return `<div class="form-field ${full?'full':''}"><label>${label}</label><select class="select" ${id?`id="${id}"`:''}>${options.map(option => {
     const value = typeof option === 'object' ? option.value : option;
@@ -5700,17 +5997,42 @@ function renderAgentChatBody(index) {
 
 function renderMailMessage(message) { const user=message.role==='user'; return `<div class="message-row ${user?'user':''}"><div class="message ${user?'user':message.error?'error':''}">${escapeHTML(message.text||'').replace(/\n/g,'<br>')}${renderMessageAttachments(message)}<time>${escapeHTML(message.time||'')}</time></div></div>`; }
 function renderMailAgentChatBody() {
-  const id='mail_reader', messages=state.agentChats[id]||[], busy=Boolean(state.agentChatPending[id]), selected=agentSelectedModel(id), defaultModel=currentDefaultModelKey();
+  const id='mail_reader', messages=state.agentChats[id]||[], busy=Boolean(state.agentChatPending[id]), historyLoading=Boolean(state.agentChatHistoryLoading[id]), internetSearch=Boolean(state.mailAgentInternetSearch), selected=agentSelectedModel(id), defaultModel=currentDefaultModelKey();
+  const interactionsDisabled=historyLoading ? ' disabled' : '';
   const attachments=(state.chatAttachmentsByAgent?.[id]||[]).map((attachment,index)=>`<span class="composer-attachment-item">${isImageAttachment(attachment)&&attachment.previewUrl?`<img src="${escapeAttr(attachment.previewUrl)}" alt="${escapeAttr(attachment.name||'image')}">`:icon('paperclip')}<strong>${escapeHTML(attachment.name||'attachment')}</strong><small>${escapeHTML(attachment.status||text('待发送','Ready to send'))}</small><button class="table-icon" data-action="remove-mail-chat-attachment" data-index="${index}" title="${text('移除附件','Remove attachment')}">${icon('x')}</button></span>`).join('');
   const options=chatModelOptions(defaultModel).map(m=>`<option value="${escapeAttr(m.key)}" ${selected===m.key?'selected':''}>${escapeHTML(m.name)} · ${escapeHTML(m.key)}</option>`).join('');
   const hint=state.openClawModelsLoading?`<div class="chat-model-loading"><span class="secondary-text">${text('正在读取 OpenClaw 已配置模型...','Loading configured OpenClaw models...')}</span></div>`:(!isCurrentDefaultModelUsable()&&!options?`<div class="chat-model-loading"><span class="secondary-text">${text('暂无可用模型，请先到模型设置配置并测试。','No model is available. Configure and test one in Model settings first.')}</span></div>`:'');
-  const quick=[text('查看未读邮件','View unread mail'),text('搜索并总结邮件','Search and summarize mail'),text('写邮件并发送','Write and send email')].map(v=>`<button ${busy?'disabled':''} data-action="mail-chat-quick" data-prompt="${escapeAttr(v)}">${escapeHTML(v)}</button>`).join('');
-  return `<section class="chat-main mail-agent-chat"><header class="chat-head"><span class="mail-agent-session-label">${text('当前会话','Current session')}</span><span>${badge(state.modelConfigured?'Active':'Review')}</span></header><div class="chat-messages" id="mailChatMessages"><div class="message-row"><div class="message">${text('已连接邮箱智能体，可以开始处理邮件。','Email Agent is connected and ready to process mail.')}<time>${text('当前会话','Current session')}</time></div></div>${messages.map(renderMailMessage).join('')}</div><div class="chat-status" aria-live="polite">${busy?text('正在处理邮件请求…','Processing mail request…'):''}</div><div class="chat-composer"><div id="mailChatAttachmentList" class="chat-attachments composer-attachments">${attachments}</div><div class="chat-compose-tools"><div class="chat-attachment-tools"><button class="icon-button" data-action="choose-mail-chat-image" title="${text('上传图片','Upload image')}" aria-label="${text('上传图片','Upload image')}">${icon('image-up')}</button><button class="icon-button" data-action="choose-mail-chat-file" title="${text('上传文件','Upload file')}" aria-label="${text('上传文件','Upload file')}">${icon('file-up')}</button></div><span class="chat-compose-spacer"></span><label class="chat-model-picker"><span>${text('模型','Model')}</span><select class="select" id="mailChatModelSelect"><option value="">${text('使用默认模型','Use default model')}${defaultModel?`（${escapeHTML(defaultModel)}）`:''}</option>${options}</select></label><input id="mailChatImageInput" type="file" accept="image/*" hidden><input id="mailChatFileInput" type="file" hidden></div>${hint}<div class="chat-input-row"><textarea class="textarea" id="mailChatInput" maxlength="32768" rows="2" placeholder="${text('向邮箱智能体发送消息，开始使用相关功能','Message Email Agent to get started')}"></textarea><button class="icon-button chat-send ${busy?'chat-stop':''}" data-action="${busy?'stop-mail-chat':'send-mail-chat'}" title="${busy?text('停止当前请求','Stop request'):text('发送消息','Send message')}" aria-label="${busy?text('停止当前请求','Stop request'):text('发送消息','Send message')}">${icon(busy?'square':'send')}</button></div><div class="chat-quick-prompts inline">${quick}</div></div></section>`;
+  const quick=[text('查看未读邮件','View unread mail'),text('搜索并总结邮件','Search and summarize mail'),text('写邮件并发送','Write and send email')].map(v=>`<button ${(busy||historyLoading)?'disabled':''} data-action="mail-chat-quick" data-prompt="${escapeAttr(v)}">${escapeHTML(v)}</button>`).join('');
+  const status=historyLoading
+    ? text('正在读取历史消息…','Loading message history…')
+    : busy ? text('正在处理邮件请求…','Processing mail request…') : '';
+  return `<section class="chat-main mail-agent-chat"><header class="chat-head"><span class="mail-agent-session-label">${text('当前会话','Current session')}</span><label class="mail-agent-internet-toggle" title="${text('允许当前消息使用 OpenClaw 配置的联网查询工具。','Allow this message to use the configured OpenClaw web search tools.')}" ><input class="checkbox" id="mailAgentInternetSearch" type="checkbox" ${internetSearch?'checked':''}${interactionsDisabled}><span>${text('联网查询','Search the web')}</span></label></header><div class="chat-messages" id="mailChatMessages"><div class="message-row"><div class="message">${text('已连接邮箱智能体，可以开始处理邮件。','Email Agent is connected and ready to process mail.')}<time>${text('当前会话','Current session')}</time></div></div>${historyLoading?`<div class="chat-history-loading">${icon('loader-circle')}${text('正在读取历史消息…','Loading message history…')}</div>`:''}${messages.map(renderMailMessage).join('')}</div><div class="chat-status" aria-live="polite">${status}</div><div class="chat-composer"><div id="mailChatAttachmentList" class="chat-attachments composer-attachments">${attachments}</div><div class="chat-compose-tools"><div class="chat-attachment-tools"><button class="icon-button" data-action="choose-mail-chat-image" title="${text('上传图片','Upload image')}" aria-label="${text('上传图片','Upload image')}"${interactionsDisabled}>${icon('image-up')}</button><button class="icon-button" data-action="choose-mail-chat-file" title="${text('上传文件','Upload file')}" aria-label="${text('上传文件','Upload file')}"${interactionsDisabled}>${icon('file-up')}</button></div><span class="chat-compose-spacer"></span><label class="chat-model-picker"><span>${text('模型','Model')}</span><select class="select" id="mailChatModelSelect"${interactionsDisabled}><option value="">${text('使用默认模型','Use default model')}${defaultModel?`（${escapeHTML(defaultModel)}）`:''}</option>${options}</select></label><input id="mailChatImageInput" type="file" accept="image/*" hidden><input id="mailChatFileInput" type="file" hidden></div>${hint}<div class="chat-input-row"><textarea class="textarea" id="mailChatInput" maxlength="32768" rows="2"${interactionsDisabled} placeholder="${text('向邮箱智能体发送消息，开始使用相关功能','Message Email Agent to get started')}">${escapeHTML(state.mailAgentChatDraft||'')}</textarea><button class="icon-button chat-send ${busy?'chat-stop':''}" data-action="${busy?'stop-mail-chat':'send-mail-chat'}" title="${busy?text('停止当前请求','Stop request'):text('发送消息','Send message')}" aria-label="${busy?text('停止当前请求','Stop request'):text('发送消息','Send message')}"${historyLoading&&!busy?' disabled':''}>${icon(busy?'square':'send')}</button></div><div class="chat-quick-prompts inline">${quick}</div></div></section>`;
 }
-function wireMailAgentChat(){const input=document.getElementById('mailChatInput');input?.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();void sendMailAgentMessage()}});input?.addEventListener('paste',e=>{const items=[...(e.clipboardData?.items||[])];const imageItem=items.find(item=>item.kind==='file'&&item.type.startsWith('image/'));const image=imageItem?.getAsFile()||[...(e.clipboardData?.files||[])].find(file=>file.type.startsWith('image/'));if(image){e.preventDefault();void uploadMailChatAttachment(image)}});document.getElementById('mailChatModelSelect')?.addEventListener('change',e=>{const v=normalizeAgentMessageModel(e.target.value);if(v)state.agentModelSelections.mail_reader=v;else delete state.agentModelSelections.mail_reader;void savePreferences()});document.getElementById('mailChatImageInput')?.addEventListener('change',e=>void uploadMailChatAttachment(e.target.files?.[0]));document.getElementById('mailChatFileInput')?.addEventListener('change',e=>void uploadMailChatAttachment(e.target.files?.[0]));input?.focus();const box=document.getElementById('mailChatMessages');if(box)box.scrollTop=box.scrollHeight}
+function latestMailAgentUserMessage(){const history=state.agentChats.mail_reader||[];for(let index=history.length-1;index>=0;index--){const message=history[index];if(message?.role==='user'&&String(message.text||'').trim())return message.text}return ''}
+function wireMailAgentChat(){const input=document.getElementById('mailChatInput');input?.addEventListener('input',()=>{state.mailAgentChatDraft=input.value});input?.addEventListener('keydown',e=>{if(e.key==='ArrowUp'&&!e.shiftKey&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!input.value&&input.selectionStart===0&&input.selectionEnd===0){const previous=latestMailAgentUserMessage();if(previous){e.preventDefault();state.mailAgentChatDraft=previous;input.value=previous;input.setSelectionRange(previous.length,previous.length)}return}if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();void sendMailAgentMessage()}});input?.addEventListener('paste',e=>{const items=[...(e.clipboardData?.items||[])];const imageItem=items.find(item=>item.kind==='file'&&item.type.startsWith('image/'));const image=imageItem?.getAsFile()||[...(e.clipboardData?.files||[])].find(file=>file.type.startsWith('image/'));if(image){e.preventDefault();void uploadMailChatAttachment(image)}});document.getElementById('mailChatModelSelect')?.addEventListener('change',e=>{const v=normalizeAgentMessageModel(e.target.value);if(v)state.agentModelSelections.mail_reader=v;else delete state.agentModelSelections.mail_reader;void savePreferences()});document.getElementById('mailAgentInternetSearch')?.addEventListener('change',e=>{state.mailAgentInternetSearch=Boolean(e.target.checked);localStorage.setItem('a100-mail-agent-internet-search',String(state.mailAgentInternetSearch))});document.getElementById('mailChatImageInput')?.addEventListener('change',e=>void uploadMailChatAttachment(e.target.files?.[0]));document.getElementById('mailChatFileInput')?.addEventListener('change',e=>void uploadMailChatAttachment(e.target.files?.[0]));input?.focus();const box=document.getElementById('mailChatMessages');if(box)box.scrollTop=box.scrollHeight}
 async function uploadMailChatAttachment(file){if(!file)return;if(file.size>25*1024*1024){toast(text('附件过大','Attachment too large'),text('单个附件不能超过 25 MB。','Each attachment must be 25 MB or smaller.'),'warning');return}const form=new FormData();form.append('file',file);try{const data=await apiFetch('/api/v1/assistant/attachments',{method:'POST',body:form}),attachment=data.attachment||{};attachment.localId=`att-${Date.now()}-${Math.random().toString(16).slice(2)}`;attachment.previewUrl=file.type.startsWith('image/')?URL.createObjectURL(file):'';attachment.status=text('已上传到 A100，待随消息发送','Uploaded to A100, ready to send');if(!state.chatAttachmentsByAgent.mail_reader)state.chatAttachmentsByAgent.mail_reader=[];state.chatAttachmentsByAgent.mail_reader.push(attachment);refreshMailAgentChat()}catch(error){toast(text('附件上传失败','Attachment upload failed'),error.message,'warning')}}
-function refreshMailAgentChat(){if(!document.getElementById('modalBody'))return;document.getElementById('modalBody').innerHTML=renderMailAgentChatBody();applyIcons();wireMailAgentChat()}
-async function loadMailAgentHistory(){try{const d=await apiFetch('/api/v1/mail-agent/history');state.agentChats.mail_reader=(d.messages||[]).map(m=>({role:m.role==='user'?'user':'agent',text:m.text||'',time:formatLocalizedTime(m.createdAt||new Date().toISOString())}));refreshMailAgentChat()}catch{}}
+function refreshMailAgentChat(){const input=document.getElementById('mailChatInput');if(input)state.mailAgentChatDraft=input.value;if(!document.getElementById('modalBody'))return;document.getElementById('modalBody').innerHTML=renderMailAgentChatBody();applyIcons();wireMailAgentChat()}
+async function loadMailAgentHistory(){
+  const id='mail_reader';
+  if(state.agentChatHistoryLoaded[id]||state.agentChatHistoryLoading[id])return;
+  state.agentChatHistoryLoading[id]=true;
+  refreshMailAgentChat();
+  try{
+    const d=await apiFetch('/api/v1/mail-agent/history');
+    const persisted=(d.messages||[]).map(m=>({role:m.role==='user'?'user':'agent',text:m.text||'',time:formatLocalizedTime(m.createdAt||new Date().toISOString())}));
+    // Sending is disabled while history is read. Retain any locally queued
+    // message as a final safeguard if a request was already in flight.
+    const current=state.agentChats[id]||[];
+    const localPending=current.filter(message=>message?.mailRequestID);
+    state.agentChats[id]=persisted.concat(localPending);
+  }catch(error){
+    toast(text('历史消息读取失败','Unable to load message history'),error.message,'warning');
+  }finally{
+    state.agentChatHistoryLoading[id]=false;
+    state.agentChatHistoryLoaded[id]=true;
+    refreshMailAgentChat();
+  }
+}
 async function sendMailAgentMessage(provided=''){const input=document.getElementById('mailChatInput'),id='mail_reader';if(state.agentChatPending[id])return;const message=String(provided||input?.value||'').trim();if(!message){toast(text('请输入消息','Enter a message'),text('消息不能为空。','Message cannot be empty.'),'warning');return}if(!state.modelConfigured){toast(text('请先配置模型','Configure a model first'),text('邮箱智能体需要先在模型设置中配置并测试可用模型。','Configure and test an available model in Model settings first.'),'warning');return}const attachments=state.chatAttachmentsByAgent[id]||[],payloadAttachments=payloadChatAttachments(attachments),displayAttachments=cloneChatAttachments(attachments),h=state.agentChats[id]||(state.agentChats[id]=[]);state.chatAttachmentsByAgent[id]=[];h.push({role:'user',text:message,attachments:displayAttachments,attachmentStatus:displayAttachments.length?text('正在提交给 OpenClaw','Submitting to OpenClaw'):'',time:formatLocalizedTime(new Date().toISOString())});if(input&&!provided)input.value='';const c=new AbortController();state.agentChatControllers[id]=c;state.agentChatPending[id]=true;refreshMailAgentChat();try{const model=normalizeAgentMessageModel(agentSelectedModel(id)),body={message,attachments:payloadAttachments,sessionKey:'a100-mail-reader',lang:state.lang};if(model)body.model=model;const result=await apiFetch('/api/v1/mail-agent/chat',{method:'POST',signal:c.signal,body:JSON.stringify(body)});h[h.length-1].attachmentStatus=displayAttachments.length?text('已随消息提交给 OpenClaw','Attachments submitted to OpenClaw'):'';h.push({role:'agent',text:result.text||text('OpenClaw 未返回文本内容。','OpenClaw returned no text.'),time:formatLocalizedTime(new Date().toISOString())});if(result.accountSetup?.account){setTimeout(()=>openMailAccountForm(result.accountSetup.account),0)}}catch(e){if(displayAttachments.length)h[h.length-1].attachmentStatus=text('发送失败','Failed');h.push({role:'agent',text:`${text('调用失败','Request failed')}: ${e.message}`,error:true,time:formatLocalizedTime(new Date().toISOString())})}finally{state.agentChatPending[id]=false;delete state.agentChatControllers[id];refreshMailAgentChat()}}
 // Keep the current non-secret account draft attached to follow-up setup
 // messages. The backend merges it with newly recognized fields and returns
@@ -5719,30 +6041,48 @@ function redactMailAgentCredentialMessage(value){return String(value||'').replac
 async function sendMailAgentMessage(provided=''){
   const input=document.getElementById('mailChatInput'),id='mail_reader';
   if(state.agentChatPending[id])return;
+  if(state.agentChatHistoryLoading[id]){
+    toast(text('正在读取历史消息','Loading message history'),text('历史消息读取完成后即可发送。','You can send a message once history loading is complete.'),'warning');
+    return;
+  }
   const message=String(provided||input?.value||'').trim();
   if(!message){toast(text('请输入消息','Enter a message'),text('消息不能为空。','Message cannot be empty.'),'warning');return}
   if(!state.modelConfigured){toast(text('请先配置模型','Configure a model first'),text('邮箱智能体需要先在模型设置中配置并测试可用模型。','Configure and test an available model in Model settings first.'),'warning');return}
   if(blockOpenClawCapability('mail-chat')){input?.focus();return}
   const safeMessage=redactMailAgentCredentialMessage(message),credentialRedacted=safeMessage!==message;
-  const attachments=state.chatAttachmentsByAgent[id]||[],payloadAttachments=payloadChatAttachments(attachments),displayAttachments=cloneChatAttachments(attachments),h=state.agentChats[id]||(state.agentChats[id]=[]);
+  const attachments=state.chatAttachmentsByAgent[id]||[],payloadAttachments=payloadChatAttachments(attachments),displayAttachments=cloneChatAttachments(attachments),history=state.agentChats[id]||(state.agentChats[id]=[]);
   state.chatAttachmentsByAgent[id]=[];
-  h.push({role:'user',text:safeMessage,attachments:displayAttachments,attachmentStatus:displayAttachments.length?text('正在提交给 OpenClaw','Submitting to OpenClaw'):'',time:formatLocalizedTime(new Date().toISOString())});
-  if(input&&!provided)input.value='';
+  const requestID=`mail-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const userMessage={role:'user',text:safeMessage,attachments:displayAttachments,attachmentStatus:displayAttachments.length?text('正在提交给 OpenClaw','Submitting to OpenClaw'):'',time:formatLocalizedTime(new Date().toISOString()),mailRequestID:requestID};
+  history.push(userMessage);
+  if(input&&!provided){input.value='';state.mailAgentChatDraft=''}
   const c=new AbortController();state.agentChatControllers[id]=c;state.agentChatPending[id]=true;refreshMailAgentChat();
   try{
     const model=normalizeAgentMessageModel(agentSelectedModel(id));
-    const body={message:safeMessage,attachments:payloadAttachments,sessionKey:'a100-mail-reader',lang:state.lang};
+    const body={message:safeMessage,attachments:payloadAttachments,sessionKey:'a100-mail-reader',lang:state.lang,internetSearch:Boolean(state.mailAgentInternetSearch)};
     if(state.mailAgentSetupDraft?.id)body.accountDraft={...state.mailAgentSetupDraft};
     if(model)body.model=model;
     const result=await apiFetch('/api/v1/mail-agent/chat',{method:'POST',signal:c.signal,body:JSON.stringify(body)});
-    h[h.length-1].attachmentStatus=displayAttachments.length?text('已随消息提交给 OpenClaw','Attachments submitted to OpenClaw'):'';
-    h.push({role:'agent',text:result.text||text('OpenClaw 未返回文本内容。','OpenClaw returned no text.'),time:formatLocalizedTime(new Date().toISOString())});
+    const current=state.agentChats[id]||(state.agentChats[id]=[]);
+    const visibleUser=current.find(item=>item?.mailRequestID===requestID);
+    if(visibleUser)visibleUser.attachmentStatus=displayAttachments.length?text('已随消息提交给 OpenClaw','Attachments submitted to OpenClaw'):'';
+    else current.push(userMessage);
+    current.push({role:'agent',text:result.text||text('OpenClaw 未返回文本内容。','OpenClaw returned no text.'),time:formatLocalizedTime(new Date().toISOString())});
     if(result.accountSetup?.account){state.mailAgentSetupDraft={...result.accountSetup.account};setTimeout(()=>openMailAccountForm(result.accountSetup.account),0)}
     if(credentialRedacted){h.push({role:'agent',text:text('检测到聊天中包含密码或授权码，内容已隐藏。请在邮箱账号配置框的安全凭据区域填写，不要在聊天中发送。','A password or authorization code was detected and hidden. Enter it in the secure credential area of the mail account form instead of sending it in chat.'),time:formatLocalizedTime(new Date().toISOString())})}
   }catch(e){
-    if(displayAttachments.length)h[h.length-1].attachmentStatus=text('发送失败','Failed');
-    h.push({role:'agent',text:`${text('调用失败','Request failed')}: ${e.message}`,error:true,time:formatLocalizedTime(new Date().toISOString())});
-  }finally{state.agentChatPending[id]=false;delete state.agentChatControllers[id];refreshMailAgentChat()}
+    const current=state.agentChats[id]||(state.agentChats[id]=[]);
+    const visibleUser=current.find(item=>item?.mailRequestID===requestID);
+    if(visibleUser&&displayAttachments.length)visibleUser.attachmentStatus=text('发送失败','Failed');
+    else if(!visibleUser)current.push(userMessage);
+    current.push({role:'agent',text:`${text('调用失败','Request failed')}: ${e.message}`,error:true,time:formatLocalizedTime(new Date().toISOString())});
+  }finally{
+    const visibleUser=(state.agentChats[id]||[]).find(item=>item?.mailRequestID===requestID);
+    if(visibleUser)delete visibleUser.mailRequestID;
+    state.agentChatPending[id]=false;
+    if(state.agentChatControllers[id]===c)delete state.agentChatControllers[id];
+    refreshMailAgentChat();
+  }
 }
 function removeMailChatAttachment(index){const list=state.chatAttachmentsByAgent.mail_reader||[],[attachment]=list.splice(Number(index),1);if(attachment?.previewUrl)URL.revokeObjectURL(attachment.previewUrl);refreshMailAgentChat()}
 function stopMailAgentMessage(){state.agentChatControllers.mail_reader?.abort()}
@@ -8325,7 +8665,7 @@ document.addEventListener('click', e => {
     'quote-metric-filter':()=>{state.quoteStatus=el.dataset.status||'all';renderPage();},
     'new-order':()=>newOrderForm(),'edit-order':()=>newOrderForm(orders.find(o=>o.id===el.dataset.id)),'delete-order':()=>deleteOrder(el.dataset.id),'order-detail':()=>orderDetail(el.dataset.id),'download-order':()=>void downloadOrder(el.dataset.id),'send-order-email':()=>openBusinessEmail('order',el.dataset.id),
     'open-smtp-settings':()=>openSMTPSettings(),'save-smtp-settings':()=>void saveSMTPSettings(el),'refresh-email-settings':()=>void loadEmailSettings(true),'test-email-settings':()=>void testEmailSettings(el),'send-email-message':()=>void sendEmailMessage(el),'confirm-business-email':()=>void submitBusinessEmail(el.dataset.kind,el.dataset.id,el),
-    'refresh-mail-app':()=>void Promise.all([loadMailApp(),loadEmailDiagnostics(true)]),'open-mail-agent':()=>openMailAgent(),'manage-mail-accounts':()=>openMailAccountsModal(),'new-mail-account':()=>openMailAccountForm(),'edit-mail-account':()=>void prepareMailAccountChange(el.dataset.id,'edit'),'toggle-mail-secret':()=>{const input=document.getElementById(el.dataset.target);if(input){input.type=input.type==='password'?'text':'password';el.innerHTML=icon(input.type==='password'?'eye':'eye-off');el.title=input.type==='password'?text('显示原文','Show plaintext'):text('隐藏原文','Hide plaintext');el.setAttribute('aria-label',el.title);applyIcons();}},'toggle-channel-secret':()=>{const input=document.getElementById(el.dataset.target);if(input){input.type=input.type==='password'?'text':'password';el.innerHTML=icon(input.type==='password'?'eye':'eye-off');el.title=input.type==='password'?text('显示原文','Show plaintext'):text('隐藏原文','Hide plaintext');el.setAttribute('aria-label',el.title);applyIcons();}},'save-mail-account':()=>void saveMailAccount(),'test-save-mail-account':()=>void testAndSaveMailAccount(),'save-mail-account-anyway':()=>void saveMailAccountAnyway(),'test-mail-account':()=>void testMailAccount(el.dataset.id,el),'delete-mail-account':()=>void prepareMailAccountChange(el.dataset.id,'delete'),'open-app-detail':()=>{state.applicationDetail=el.dataset.app||'';renderPage();},'back-app-list':()=>{state.applicationDetail='';renderPage();},
+    'refresh-mail-app':()=>void Promise.all([loadMailApp(),loadEmailDiagnostics(true)]),'open-mail-agent':()=>openMailAgent(),'manage-mail-accounts':()=>openMailAccountsModal(),'new-mail-account':()=>openMailAccountForm(),'edit-mail-account':()=>void prepareMailAccountChange(el.dataset.id,'edit'),'toggle-mail-secret':()=>toggleSecretVisibility(el,el.dataset.target),'toggle-channel-secret':()=>toggleSecretVisibility(el,el.dataset.target),'save-mail-account':()=>void saveMailAccount(),'test-save-mail-account':()=>void testAndSaveMailAccount(),'save-mail-account-anyway':()=>void saveMailAccountAnyway(),'test-mail-account':()=>void testMailAccount(el.dataset.id,el),'delete-mail-account':()=>void prepareMailAccountChange(el.dataset.id,'delete'),'open-app-detail':()=>{state.applicationDetail=el.dataset.app||'';renderPage();},'back-app-list':()=>{state.applicationDetail='';renderPage();},
     'refresh-mailboxes':()=>void loadEmailDiagnostics(true),
     'generate-docs':()=>generateDocs(el.dataset.id),'new-document':()=>generateDocs(''),'edit-document':()=>generateDocs('',documents.find(d=>d.id===el.dataset.id)),'delete-document':()=>deleteDocument(el.dataset.id),'download-document':()=>void downloadDocument(el.dataset.id),'download-document-format':()=>void downloadDocument(el.dataset.id,el.dataset.format),'template-center':()=>void templateCenter(el.dataset.kind),'document-detail':()=>documentDetail(el.dataset.id),
     'clear-document-filters':()=>{state.documentSearch='';state.documentType='all';state.documentStatus='all';renderPage();},
@@ -8354,7 +8694,7 @@ document.addEventListener('click', e => {
     'test-model-config':()=>void testCurrentModelConfiguration(el),
     'select-default-model':()=>void selectDefaultModel(el.dataset.model),
     'save-account-settings':()=>void saveAccountSettings(),
-    'toggle-api-key-input':()=>{const input=document.getElementById('modelAPIKey');if(input){input.type=input.type==='password'?'text':'password';el.innerHTML=icon(input.type==='password'?'eye':'eye-off');applyIcons();}},
+    'toggle-api-key-input':()=>toggleSecretVisibility(el,'modelAPIKey'),
     'refresh-openclaw-models':async()=>{await Promise.all([loadOpenClawModels(true), loadOpenClawStatus(true).catch(()=>null)]);toast(text('模型信息已刷新', 'Model information refreshed'),state.openClawModels?.error||text(`当前默认模型：${state.openClawModels?.resolvedDefault||'未配置'}`, `Current default model: ${state.openClawModels?.resolvedDefault||'not configured'}`),state.openClawModels?.error?'warning':'success');},
     'refresh-openclaw-channels':async()=>{await loadOpenClawChannels(true);toast(text('通道清单已刷新', 'Channel catalog refreshed'),text(`当前支持 ${state.openClawChannels?.length||0} 个 OpenClaw 通道。`, `Currently ${state.openClawChannels?.length||0} OpenClaw channels.`));},
     'refresh-channel-skill':async()=>{await loadChannelSkillData(true);toast(text('通道 Skill 已刷新', 'Channel skill data refreshed'),text('已读取最新路由和会话状态。', 'Latest routes and sessions have been loaded.'),'success');},

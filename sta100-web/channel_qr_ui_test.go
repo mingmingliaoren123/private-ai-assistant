@@ -173,6 +173,34 @@ func TestChannelBindingHeaderAndTelegramTokenVisibility(t *testing.T) {
 	}
 }
 
+func TestCredentialVisibilityButtonsMatchTheCurrentState(t *testing.T) {
+	raw, err := os.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatalf("read frontend source: %v", err)
+	}
+	source := string(raw)
+	checks := []string{
+		`id="modelAPIKey" type="password"`,
+		`id="channelToken" type="password"`,
+		`type="password" autocomplete="new-password"`,
+		`${icon('eye-off')}</button>`,
+		`button.innerHTML=icon(hidden?'eye-off':'eye')`,
+		`当前已隐藏，点击显示原文`,
+		`当前已显示，点击隐藏原文`,
+		`'toggle-mail-secret':()=>toggleSecretVisibility(el,el.dataset.target)`,
+		`'toggle-channel-secret':()=>toggleSecretVisibility(el,el.dataset.target)`,
+		`'toggle-api-key-input':()=>toggleSecretVisibility(el,'modelAPIKey')`,
+	}
+	for _, check := range checks {
+		if !strings.Contains(source, check) {
+			t.Errorf("credential visibility behavior is missing %q", check)
+		}
+	}
+	if strings.Contains(source, `icon(input.type==='password'?'eye':'eye-off')`) {
+		t.Fatal("credential visibility icon still uses the reversed state mapping")
+	}
+}
+
 func TestChannelBindingFeedbackStylesKeepIconAndCopyAligned(t *testing.T) {
 	raw, err := os.ReadFile("assets/styles.css")
 	if err != nil {

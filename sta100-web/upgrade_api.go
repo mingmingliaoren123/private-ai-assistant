@@ -270,7 +270,7 @@ func (a *businessAPI) importUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	keepImportedPackage = true
-	writeJSON(w, http.StatusOK, map[string]any{"uploadId": id, "verification": json.RawMessage(verification), "message": "升级包校验通过，请确认安装"})
+	writeJSON(w, http.StatusOK, map[string]any{"uploadId": id, "phase": "verified", "statusCode": "UPGRADE_VERIFIED", "verification": json.RawMessage(verification), "message": "升级包校验通过，请确认安装"})
 }
 
 func (a *businessAPI) cancelImportedUpgrade(w http.ResponseWriter, _ *http.Request, id string) {
@@ -352,7 +352,7 @@ func (a *businessAPI) installUpgrade(w http.ResponseWriter, r *http.Request) {
 		writeUpgradeError(w, err)
 		return
 	}
-	launcher := filepath.Join(root, "scripts", "sta100.sh")
+	launcher := upgradeRuntimeLauncher(root)
 	arguments := []string{"install", "--background", "--transaction-id", entry.ID, "--package", entry.PackagePath, "--root", root, "--state-dir", stateDir, "--web-pid", fmt.Sprint(os.Getpid()), "--launcher", launcher}
 	ctx, cancel := context.WithTimeout(r.Context(), upgradeHelperStartTimeout)
 	defer cancel()
@@ -386,6 +386,18 @@ func (a *businessAPI) installUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"phase": "accepted", "uploadId": entry.ID, "message": "正在升级，当前页面将在新版本服务恢复后自动刷新"})
+}
+
+func upgradeRuntimeLauncher(root string) string {
+	launcher := filepath.Join(root, "scripts", "sta100.sh")
+	if root != systemUpgradeRoot {
+		return launcher
+	}
+	stable := "/usr/libexec/a100-private-ai-assistant/a100-runtime-launcher"
+	if info, err := os.Stat(stable); err == nil && info.Mode().IsRegular() && info.Mode()&0111 != 0 {
+		return stable
+	}
+	return launcher
 }
 
 type upgradeStartFailure struct {

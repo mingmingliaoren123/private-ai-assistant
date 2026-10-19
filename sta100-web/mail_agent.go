@@ -28,6 +28,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/japanese"
@@ -89,6 +91,7 @@ type mailAgentService struct {
 	rag             mailRAGStatus
 	stop            chan struct{}
 	drafts          map[string]mailDraft
+	chatAttachments map[string]map[string]mailChatAttachment
 }
 
 type mailSetupCandidate struct {
@@ -97,10 +100,18 @@ type mailSetupCandidate struct {
 }
 
 type mailDraft struct {
-	AccountID           string
-	To                  []string
-	Subject, Body, Hash string
-	Expires             time.Time
+	AccountID   string
+	To, Cc      []string
+	Attachments []emailAttachment
+	Subject     string
+	Body        string
+	Hash        string
+	Expires     time.Time
+}
+
+type mailChatAttachment struct {
+	Attachment emailAttachment
+	Expires    time.Time
 }
 
 type mailProviderPreset struct {
@@ -402,7 +413,170 @@ func readSMTPCode(reader *bufio.Reader, expected int) error {
 }
 
 func newMailAgentService(store *businessStore, openClaw *openClawService) *mailAgentService {
-	return &mailAgentService{store: store, openClaw: openClaw, activeAccounts: make(map[string]int), setupCandidates: make(map[string]mailSetupCandidate), rag: mailRAGStatus{State: "idle", BatchSize: 20, Serial: true}, stop: make(chan struct{}), drafts: make(map[string]mailDraft)}
+	return &mailAgentService{store: store, openClaw: openClaw, activeAccounts: make(map[string]int), setupCandidates: make(map[string]mailSetupCandidate), rag: mailRAGStatus{State: "idle", BatchSize: 20, Serial: true}, stop: make(chan struct{}), drafts: make(map[string]mailDraft), chatAttachments: make(map[string]map[string]mailChatAttachment)}
+}
+
+const mailChatAttachmentLifetime = 30 * time.Minute
+
+// registerChatAttachments records only files that reached the Mail Agent via
+// the authenticated chat endpoint. The model later supplies a path, but it is
+// resolved against this registry rather than being allowed to open a path of
+// its choosing.
+func (m *mailAgentService) registerChatAttachments(sessionKey string, values []orchestrator.MessageAttachment) error {
+	if len(values) > maxMailAttachmentCount {
+		return fmt.Errorf("单条消息最多附加 %d 个文件", maxMailAttachmentCount)
+	}
+	registered := make([]emailAttachment, 0, len(values))
+	for _, value := range values {
+		attachment, err := m.inspectUploadedAttachment(value)
+		if err != nil {
+			return err
+		}
+		registered = append(registered, attachment)
+	}
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cleanExpiredChatAttachmentsLocked(now)
+	if len(registered) == 0 {
+		return nil
+	}
+	if m.chatAttachments[sessionKey] == nil {
+		m.chatAttachments[sessionKey] = make(map[string]mailChatAttachment)
+	}
+	for _, attachment := range registered {
+		m.chatAttachments[sessionKey][attachment.Path] = mailChatAttachment{Attachment: attachment, Expires: now.Add(mailChatAttachmentLifetime)}
+	}
+	return nil
+}
+
+func (m *mailAgentService) resolveChatAttachments(sessionKey string, values []mailToolAttachment) ([]emailAttachment, error) {
+	if len(values) > maxMailAttachmentCount {
+		return nil, fmt.Errorf("邮件附件数量不能超过 %d 个", maxMailAttachmentCount)
+	}
+	now := time.Now()
+	m.mu.Lock()
+	m.cleanExpiredChatAttachmentsLocked(now)
+	known := m.chatAttachments[sessionKey]
+	attachments := make([]emailAttachment, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, value := range values {
+		path := strings.TrimSpace(value.Path)
+		entry, ok := known[path]
+		if path == "" || !ok || entry.Expires.Before(now) {
+			m.mu.Unlock()
+			return nil, errors.New("邮件附件无效、已过期或不属于当前邮箱会话，请重新上传")
+		}
+		if seen[path] {
+			m.mu.Unlock()
+			return nil, errors.New("同一邮件附件不能重复添加")
+		}
+		seen[path] = true
+		attachments = append(attachments, entry.Attachment)
+	}
+	m.mu.Unlock()
+	if err := validateMailAttachmentSet(attachments); err != nil {
+		return nil, err
+	}
+	for _, attachment := range attachments {
+		if err := verifyMailAttachment(attachment); err != nil {
+			return nil, err
+		}
+	}
+	return attachments, nil
+}
+
+func (m *mailAgentService) cleanExpiredChatAttachmentsLocked(now time.Time) {
+	for sessionKey, attachments := range m.chatAttachments {
+		for path, attachment := range attachments {
+			if !attachment.Expires.After(now) {
+				delete(attachments, path)
+			}
+		}
+		if len(attachments) == 0 {
+			delete(m.chatAttachments, sessionKey)
+		}
+	}
+}
+
+func (m *mailAgentService) inspectUploadedAttachment(value orchestrator.MessageAttachment) (emailAttachment, error) {
+	if m.store == nil || strings.TrimSpace(m.store.path) == "" {
+		return emailAttachment{}, errors.New("邮件附件存储不可用")
+	}
+	root, err := filepath.Abs(filepath.Join(filepath.Dir(m.store.path), "attachments"))
+	if err != nil {
+		return emailAttachment{}, errors.New("邮件附件目录不可用")
+	}
+	path, err := filepath.Abs(strings.TrimSpace(value.Path))
+	if err != nil || !pathWithin(root, path) {
+		return emailAttachment{}, errors.New("邮件附件必须使用当前会话上传的文件")
+	}
+	name, err := safeMailAttachmentName(value.Name)
+	if err != nil {
+		return emailAttachment{}, err
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return emailAttachment{}, errors.New("邮件附件文件不存在或无效")
+	}
+	attachment := emailAttachment{Name: name, Path: path, Mime: safeMailAttachmentMIME(value.Mime), Size: info.Size()}
+	if err := validateMailAttachmentSet([]emailAttachment{attachment}); err != nil {
+		return emailAttachment{}, err
+	}
+	digest, err := mailAttachmentSHA256(path, info.Size())
+	if err != nil {
+		return emailAttachment{}, err
+	}
+	attachment.SHA256 = digest
+	return attachment, nil
+}
+
+func pathWithin(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+func validateMailAttachmentSet(attachments []emailAttachment) error {
+	if len(attachments) > maxMailAttachmentCount {
+		return fmt.Errorf("邮件附件数量不能超过 %d 个", maxMailAttachmentCount)
+	}
+	var total int64
+	for _, attachment := range attachments {
+		if attachment.Size < 0 || attachment.Size > maxMailAttachmentSize || total > maxMailAttachmentsSize-attachment.Size {
+			return fmt.Errorf("邮件附件总大小不能超过 %d MB", maxMailAttachmentsSize>>20)
+		}
+		total += attachment.Size
+	}
+	return nil
+}
+
+func verifyMailAttachment(attachment emailAttachment) error {
+	info, err := os.Lstat(attachment.Path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() != attachment.Size {
+		return fmt.Errorf("邮件附件 %q 已变化或不存在，请重新创建草稿", attachment.Name)
+	}
+	digest, err := mailAttachmentSHA256(attachment.Path, attachment.Size)
+	if err != nil || digest != attachment.SHA256 {
+		return fmt.Errorf("邮件附件 %q 已变化或不存在，请重新创建草稿", attachment.Name)
+	}
+	return nil
+}
+
+func mailAttachmentSHA256(path string, size int64) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() != size {
+		return "", errors.New("邮件附件文件已变化")
+	}
+	hash := sha256.New()
+	if _, err := io.Copy(hash, io.LimitReader(file, maxMailAttachmentSize+1)); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func (m *mailAgentService) accountBusy(id string) bool {
@@ -842,6 +1016,21 @@ func invalidMailAccount(field, message string) error {
 }
 
 func validateMailAccount(a MailAccount) error {
+	if !utf8.ValidString(a.Label) || utf8.RuneCountInString(a.Label) > 99 {
+		return invalidMailAccount("label", "邮箱账号名称不能超过 99 个字符")
+	}
+	if !utf8.ValidString(a.Address) || len(a.Address) > 254 {
+		return invalidMailAccount("address", "邮箱地址长度不能超过 254 个字符")
+	}
+	if !utf8.ValidString(a.Username) || utf8.RuneCountInString(a.Username) > 254 {
+		return invalidMailAccount("username", "邮箱用户名不能超过 254 个字符")
+	}
+	if !utf8.ValidString(a.IMAPHost) || len(a.IMAPHost) > 253 {
+		return invalidMailAccount("imapHost", "IMAP 主机名不能超过 253 个字符")
+	}
+	if !utf8.ValidString(a.SMTPHost) || len(a.SMTPHost) > 253 {
+		return invalidMailAccount("smtpHost", "SMTP 主机名不能超过 253 个字符")
+	}
 	a.Protocol = strings.ToLower(strings.TrimSpace(a.Protocol))
 	if a.Address == "" || a.Username == "" || a.IMAPHost == "" || a.SMTPHost == "" {
 		if a.Address == "" {
@@ -884,6 +1073,19 @@ func validateMailAccount(a MailAccount) error {
 }
 
 func normalizeMailAccount(a *MailAccount) {
+	a.ID = strings.TrimSpace(a.ID)
+	a.Label = strings.TrimSpace(a.Label)
+	a.Provider = strings.TrimSpace(a.Provider)
+	a.Address = strings.TrimSpace(a.Address)
+	a.Username = strings.TrimSpace(a.Username)
+	a.Protocol = strings.ToLower(strings.TrimSpace(a.Protocol))
+	a.Mailbox = strings.TrimSpace(a.Mailbox)
+	a.IMAPHost = strings.TrimSpace(a.IMAPHost)
+	a.SMTPHost = strings.TrimSpace(a.SMTPHost)
+	a.IMAPSecurity = strings.ToLower(strings.TrimSpace(a.IMAPSecurity))
+	a.SMTPSecurity = strings.ToLower(strings.TrimSpace(a.SMTPSecurity))
+	a.AuthMethod = strings.TrimSpace(a.AuthMethod)
+	a.Backend = strings.TrimSpace(a.Backend)
 	if strings.TrimSpace(a.Protocol) == "" {
 		a.Protocol = "imap"
 	}
@@ -1587,6 +1789,11 @@ func (a *businessAPI) mailAgentSaveAccount(w http.ResponseWriter, r *http.Reques
 	defer a.mailAgent.releaseAccountMutation(id)
 	account.ID = id
 	normalizeMailAccount(&account)
+	// Existing API callers may omit the display name. Preserve that behavior,
+	// but validate the generated label by assigning it before validation.
+	if account.Label == "" {
+		account.Label = account.Address
+	}
 	if err := validateMailAccount(account); err != nil {
 		details := map[string]any{}
 		var validation *mailAccountValidationError
@@ -1595,9 +1802,6 @@ func (a *businessAPI) mailAgentSaveAccount(w http.ResponseWriter, r *http.Reques
 		}
 		writeAPIErrorDetails(w, http.StatusBadRequest, "MAIL_ACCOUNT_INVALID", err.Error(), details)
 		return
-	}
-	if account.Label == "" {
-		account.Label = account.Address
 	}
 	if account.Mailbox == "" {
 		account.Mailbox = "INBOX"
@@ -1722,12 +1926,14 @@ func (a *businessAPI) mailAgentChatRouter(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var req struct {
-		Message      string                           `json:"message"`
-		Model        string                           `json:"model"`
-		SessionKey   string                           `json:"sessionKey"`
-		Lang         string                           `json:"lang"`
-		AccountDraft *MailAccount                     `json:"accountDraft,omitempty"`
-		Attachments  []orchestrator.MessageAttachment `json:"attachments"`
+		Message        string                           `json:"message"`
+		Model          string                           `json:"model"`
+		SessionKey     string                           `json:"sessionKey"`
+		Lang           string                           `json:"lang"`
+		InternetSearch bool                             `json:"internetSearch"`
+		Allowlist      []string                         `json:"allowlist"`
+		AccountDraft   *MailAccount                     `json:"accountDraft,omitempty"`
+		Attachments    []orchestrator.MessageAttachment `json:"attachments"`
 	}
 	if decodeJSONBody(w, r, &req) != nil {
 		return
@@ -1774,7 +1980,17 @@ func (a *businessAPI) mailAgentChatRouter(w http.ResponseWriter, r *http.Request
 		writeAPIError(w, http.StatusBadRequest, "MAIL_ATTACHMENTS_INVALID", "单条消息最多附加 10 个文件")
 		return
 	}
-	result, err := a.openClaw.service.SendAgentMessage(r.Context(), orchestrator.AgentMessageInput{AgentID: "mail_reader", Model: req.Model, Message: safeMessage, SessionKey: "a100-mail-reader", Sources: []string{"邮箱"}, Attachments: req.Attachments})
+	if err := a.mailAgent.registerChatAttachments("a100-mail-reader", req.Attachments); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "MAIL_ATTACHMENTS_INVALID", err.Error())
+		return
+	}
+	sources := []string{"邮箱"}
+	var allowlist []string
+	if req.InternetSearch {
+		sources = append(sources, "联网检索")
+		allowlist = req.Allowlist
+	}
+	result, err := a.openClaw.service.SendAgentMessage(r.Context(), orchestrator.AgentMessageInput{AgentID: "mail_reader", Model: req.Model, Message: safeMessage, SessionKey: "a100-mail-reader", Sources: sources, Allowlist: allowlist, Attachments: req.Attachments})
 	if err != nil {
 		writeOpenClawError(w, err)
 		return
@@ -1783,15 +1999,24 @@ func (a *businessAPI) mailAgentChatRouter(w http.ResponseWriter, r *http.Request
 }
 
 type mailToolRequest struct {
-	Action            string   `json:"action"`
-	AccountID         string   `json:"accountId"`
-	Query             string   `json:"query"`
-	Mailbox           string   `json:"mailbox"`
-	MessageID         string   `json:"messageId"`
-	To                []string `json:"to"`
-	Subject           string   `json:"subject"`
-	Body              string   `json:"body"`
-	ConfirmationToken string   `json:"confirmationToken"`
+	Action            string               `json:"action"`
+	AccountID         string               `json:"accountId"`
+	Query             string               `json:"query"`
+	Mailbox           string               `json:"mailbox"`
+	MessageID         string               `json:"messageId"`
+	To                []string             `json:"to"`
+	Cc                []string             `json:"cc"`
+	Subject           string               `json:"subject"`
+	Body              string               `json:"body"`
+	Attachments       []mailToolAttachment `json:"attachments"`
+	ConfirmationToken string               `json:"confirmationToken"`
+}
+
+type mailToolAttachment struct {
+	Path string `json:"path"`
+	Name string `json:"name"`
+	Mime string `json:"mime"`
+	Size int64  `json:"size"`
 }
 
 func (a *businessAPI) mailToolRouter(w http.ResponseWriter, r *http.Request) {
@@ -1824,7 +2049,7 @@ func (a *businessAPI) mailToolRouter(w http.ResponseWriter, r *http.Request) {
 	}
 	switch strings.ToLower(strings.TrimSpace(req.Action)) {
 	case "capabilities":
-		writeJSON(w, 200, map[string]any{"actions": []string{"accounts", "unread", "search", "message", "draft", "send_confirmed", "capabilities"}, "mailboxes": []string{"inbox", "sent"}, "mailboxUsage": "search 和 message 支持 inbox 或 sent；unread 默认只查询收件箱。", "backends": []string{"a100-mail-adapter", "himalaya"}, "note": "邮箱快捷能力由 A100 提供；OpenClaw 仍可使用自身已配置的通用能力进行诊断和处理。"})
+		writeJSON(w, 200, map[string]any{"actions": []string{"accounts", "unread", "search", "message", "draft", "send_confirmed", "capabilities"}, "mailboxes": []string{"inbox", "sent", "drafts", "junk", "trash"}, "mailboxUsage": "search、message 和显式 mailbox 的 unread 支持 inbox、sent、drafts、junk 或 trash；unread 未指定 mailbox 时只查询收件箱。特殊目录按 IMAP special-use 标记自动定位。", "sendFeatures": map[string]any{"cc": true, "attachments": "仅支持当前邮箱智能体会话中用户上传的附件；单个及总大小均不超过 25 MB，最多 10 个"}, "backends": []string{"a100-mail-adapter", "himalaya"}, "note": "邮箱快捷能力由 A100 提供；OpenClaw 仍可使用自身已配置的通用能力进行诊断和处理。"})
 		return
 	case "accounts":
 		accounts, err := a.mailAgent.accounts(r.Context())
@@ -1893,16 +2118,21 @@ func (a *businessAPI) mailToolRouter(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, map[string]any{"accountId": account.ID, "messages": items})
 	case "draft":
-		if err := validateMailDraft(req); err != nil {
+		if err := validateMailDraft(&req); err != nil {
 			writeAPIError(w, 400, "MAIL_DRAFT_INVALID", err.Error())
 			return
 		}
-		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(req.To, "\x00")+"\x00"+req.Subject+"\x00"+req.Body)))
+		attachments, err := a.mailAgent.resolveChatAttachments("a100-mail-reader", req.Attachments)
+		if err != nil {
+			writeAPIError(w, 400, "MAIL_ATTACHMENT_INVALID", err.Error())
+			return
+		}
+		hash := mailDraftHash(account.ID, req.To, req.Cc, req.Subject, req.Body, attachments)
 		id := randomMailID()
 		a.mailAgent.mu.Lock()
-		a.mailAgent.drafts[id] = mailDraft{AccountID: account.ID, To: req.To, Subject: req.Subject, Body: req.Body, Hash: hash, Expires: time.Now().Add(10 * time.Minute)}
+		a.mailAgent.drafts[id] = mailDraft{AccountID: account.ID, To: req.To, Cc: req.Cc, Subject: req.Subject, Body: req.Body, Attachments: attachments, Hash: hash, Expires: time.Now().Add(10 * time.Minute)}
 		a.mailAgent.mu.Unlock()
-		writeJSON(w, 200, map[string]any{"confirmationToken": id, "expiresAt": time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339), "accountId": account.ID, "to": req.To, "subject": req.Subject, "bodyPreview": truncateMailText(req.Body, 500)})
+		writeJSON(w, 200, map[string]any{"confirmationToken": id, "expiresAt": time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339), "accountId": account.ID, "to": req.To, "cc": req.Cc, "subject": req.Subject, "bodyPreview": truncateMailText(req.Body, 500), "attachments": mailDraftAttachmentSummary(attachments)})
 	case "send_confirmed":
 		a.mailAgent.mu.Lock()
 		draft, found := a.mailAgent.drafts[req.ConfirmationToken]
@@ -1919,15 +2149,26 @@ func (a *businessAPI) mailToolRouter(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, 400, "MAIL_CONFIRMATION_MISMATCH", "确认与账号不匹配")
 			return
 		}
+		if draft.Hash != mailDraftHash(draft.AccountID, draft.To, draft.Cc, draft.Subject, draft.Body, draft.Attachments) {
+			writeAPIError(w, 400, "MAIL_CONFIRMATION_INVALID", "邮件草稿内容校验失败，请重新创建草稿")
+			return
+		}
+		for _, attachment := range draft.Attachments {
+			if err := verifyMailAttachment(attachment); err != nil {
+				writeAPIError(w, 400, "MAIL_ATTACHMENT_CHANGED", err.Error())
+				return
+			}
+		}
 		settings := EmailSettings{Host: account.SMTPHost, Port: account.SMTPPort, Security: account.SMTPSecurity, Username: account.Username, Password: mailCredential(account, secret), FromEmail: account.Address, FromName: account.Label}
-		if err := sendSMTPMessage(settings, draft.To, nil, draft.Subject, draft.Body); err != nil {
+		delivery, err := sendSMTPMessageWithAttachments(settings, draft.To, draft.Cc, draft.Subject, draft.Body, draft.Attachments)
+		if err != nil {
 			writeMailCapabilityError(w, err, account)
 			return
 		}
 		a.mailAgent.mu.Lock()
 		delete(a.mailAgent.drafts, req.ConfirmationToken)
 		a.mailAgent.mu.Unlock()
-		writeJSON(w, 200, map[string]any{"sent": true, "accountId": account.ID})
+		writeJSON(w, 200, map[string]any{"sent": true, "accountId": account.ID, "deliveryStatus": "accepted_by_smtp", "messageId": delivery.MessageID, "message": "邮件已被 SMTP 服务接收，等待服务商投递"})
 	default:
 		writeAPIError(w, 400, "MAIL_ACTION_UNSUPPORTED", "邮箱工具动作不受支持")
 	}
@@ -1941,19 +2182,36 @@ func normalizeMailToolMailbox(mailbox string) (string, error) {
 		return "inbox", nil
 	case "sent":
 		return "sent", nil
+	case "drafts":
+		return "drafts", nil
+	case "junk":
+		return "junk", nil
+	case "trash":
+		return "trash", nil
 	default:
-		return "", errors.New("邮箱目录仅支持 inbox 或 sent")
+		return "", errors.New("邮箱目录仅支持 inbox、sent、drafts、junk 或 trash")
 	}
 }
 
-func validateMailDraft(req mailToolRequest) error {
-	if len(req.To) == 0 || len(req.To) > 20 {
-		return errors.New("收件人数量无效")
+func validateMailDraft(req *mailToolRequest) error {
+	to, err := normalizeMailRecipients(req.To, "收件人", true)
+	if err != nil {
+		return err
 	}
-	for _, v := range req.To {
-		if !emailAddressPattern.MatchString(strings.TrimSpace(v)) {
-			return errors.New("收件人地址无效")
+	cc, err := normalizeMailRecipients(req.Cc, "抄送人", false)
+	if err != nil {
+		return err
+	}
+	if len(to)+len(cc) > 20 {
+		return errors.New("收件人和抄送人总数不能超过 20 个")
+	}
+	seen := make(map[string]bool, len(to)+len(cc))
+	for _, address := range append(append([]string{}, to...), cc...) {
+		key := strings.ToLower(address)
+		if seen[key] {
+			return errors.New("收件人和抄送人不能重复")
 		}
+		seen[key] = true
 	}
 	if strings.TrimSpace(req.Subject) == "" || len(req.Subject) > 512 {
 		return errors.New("邮件主题无效")
@@ -1961,7 +2219,50 @@ func validateMailDraft(req mailToolRequest) error {
 	if len(req.Body) > 1<<20 {
 		return errors.New("邮件正文过大")
 	}
+	req.To = to
+	req.Cc = cc
 	return nil
+}
+
+func normalizeMailRecipients(values []string, label string, required bool) ([]string, error) {
+	if len(values) == 0 {
+		if required {
+			return nil, fmt.Errorf("%s数量无效", label)
+		}
+		return nil, nil
+	}
+	if len(values) > 20 {
+		return nil, fmt.Errorf("%s数量无效", label)
+	}
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		address := strings.TrimSpace(value)
+		if !emailAddressPattern.MatchString(address) {
+			return nil, fmt.Errorf("%s地址无效", label)
+		}
+		result = append(result, address)
+	}
+	return result, nil
+}
+
+func mailDraftHash(accountID string, to, cc []string, subject, body string, attachments []emailAttachment) string {
+	payload, _ := json.Marshal(struct {
+		AccountID   string            `json:"accountId"`
+		To          []string          `json:"to"`
+		Cc          []string          `json:"cc"`
+		Subject     string            `json:"subject"`
+		Body        string            `json:"body"`
+		Attachments []emailAttachment `json:"attachments"`
+	}{AccountID: accountID, To: to, Cc: cc, Subject: subject, Body: body, Attachments: attachments})
+	return fmt.Sprintf("%x", sha256.Sum256(payload))
+}
+
+func mailDraftAttachmentSummary(attachments []emailAttachment) []map[string]any {
+	result := make([]map[string]any, 0, len(attachments))
+	for _, attachment := range attachments {
+		result = append(result, map[string]any{"name": attachment.Name, "mime": attachment.Mime, "size": attachment.Size})
+	}
+	return result
 }
 func truncateMailText(v string, n int) string {
 	r := []rune(v)
@@ -2024,28 +2325,100 @@ func isSentMailQuery(query string) bool {
 	return false
 }
 
-func selectSentMailbox(mailboxes []string) string {
-	for _, candidate := range []string{"已发送", "已发送邮件", "Sent", "Sent Items", "Sent Messages", "Sent Mail", "INBOX.Sent", "INBOX/已发送"} {
+type imapMailbox struct {
+	Name       string
+	Attributes map[string]bool
+}
+
+func (m imapMailbox) hasAnyAttribute(attributes ...string) bool {
+	for _, attribute := range attributes {
+		if m.Attributes[strings.ToLower(attribute)] {
+			return true
+		}
+	}
+	return false
+}
+
+func selectLogicalMailbox(mailboxes []imapMailbox, role string) string {
+	attributes := map[string][]string{
+		"sent":   {`\sent`},
+		"drafts": {`\drafts`},
+		"junk":   {`\junk`, `\spam`},
+		"trash":  {`\trash`, `\deleted`},
+	}[role]
+	if len(attributes) > 0 {
 		for _, mailbox := range mailboxes {
-			if strings.EqualFold(mailbox, candidate) {
-				return mailbox
+			if mailbox.Name != "" && !mailbox.hasAnyAttribute(`\noselect`) && mailbox.hasAnyAttribute(attributes...) {
+				return mailbox.Name
 			}
 		}
 	}
+
+	// Older IMAP servers do not always expose RFC 6154 special-use flags. The
+	// fallback decodes modified UTF-7 for comparison only; SELECT still uses
+	// the exact server-provided name so non-ASCII folders remain valid.
 	for _, mailbox := range mailboxes {
-		lower := strings.ToLower(mailbox)
-		if strings.Contains(lower, "sent") || strings.Contains(mailbox, "已发送") {
-			return mailbox
+		if mailbox.Name == "" || mailbox.hasAnyAttribute(`\noselect`) {
+			continue
+		}
+		name := mailbox.Name
+		if decoded, err := decodeModifiedUTF7Mailbox(name); err == nil {
+			name = decoded
+		}
+		if logicalMailboxNameMatches(role, name) {
+			return mailbox.Name
 		}
 	}
 	return ""
 }
 
-func listMailIMAPMailboxes(conn net.Conn, reader *bufio.Reader) ([]string, error) {
+func logicalMailboxNameMatches(role, name string) bool {
+	name = strings.ToLower(strings.TrimSpace(name))
+	exact := map[string][]string{
+		"sent":   {"已发送", "已发送邮件", "发件箱", "sent", "sent items", "sent messages", "sent mail", "inbox.sent", "inbox/已发送"},
+		"drafts": {"草稿", "草稿箱", "draft", "drafts", "inbox.drafts", "inbox/草稿"},
+		"junk":   {"垃圾邮件", "junk", "junk e-mail", "spam", "bulk mail", "inbox.junk"},
+		"trash":  {"废纸篓", "已删除", "已删除邮件", "已删除项目", "trash", "deleted items", "deleted messages", "recycle bin", "bin", "inbox.trash"},
+	}
+	for _, candidate := range exact[role] {
+		if name == strings.ToLower(candidate) {
+			return true
+		}
+	}
+	contains := map[string][]string{
+		"sent":   {"sent", "已发送", "发件"},
+		"drafts": {"draft", "草稿"},
+		"junk":   {"junk", "spam", "垃圾邮件"},
+		"trash":  {"trash", "deleted", "recycle", "废纸篓", "已删除"},
+	}
+	for _, marker := range contains[role] {
+		if strings.Contains(name, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func logicalMailboxLabel(role string) string {
+	switch role {
+	case "sent":
+		return "已发送"
+	case "drafts":
+		return "草稿"
+	case "junk":
+		return "垃圾邮件"
+	case "trash":
+		return "废纸篓"
+	default:
+		return "指定"
+	}
+}
+
+func listMailIMAPMailboxes(conn net.Conn, reader *bufio.Reader) ([]imapMailbox, error) {
 	if _, err := io.WriteString(conn, `a003 LIST "" "*"`+"\r\n"); err != nil {
 		return nil, err
 	}
-	var mailboxes []string
+	var mailboxes []imapMailbox
 	for {
 		line, err := reader.ReadString('\n')
 		if err != nil {
@@ -2053,7 +2426,24 @@ func listMailIMAPMailboxes(conn net.Conn, reader *bufio.Reader) ([]string, error
 		}
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "* LIST ") {
-			if mailbox := lastIMAPQuotedValue(trimmed); mailbox != "" {
+			mailbox, literalBytes, parseErr := parseIMAPListMailbox(trimmed)
+			if parseErr != nil {
+				return nil, fmt.Errorf("解析 IMAP LIST 响应失败：%w", parseErr)
+			}
+			if literalBytes >= 0 {
+				if literalBytes > 4096 {
+					return nil, errors.New("IMAP 文件夹名称过长")
+				}
+				literal := make([]byte, literalBytes)
+				if _, err := io.ReadFull(reader, literal); err != nil {
+					return nil, fmt.Errorf("读取 IMAP 文件夹名称失败：%w", err)
+				}
+				if _, err := reader.ReadString('\n'); err != nil {
+					return nil, fmt.Errorf("读取 IMAP 文件夹名称结束符失败：%w", err)
+				}
+				mailbox.Name = string(literal)
+			}
+			if mailbox.Name != "" {
 				mailboxes = append(mailboxes, mailbox)
 			}
 		}
@@ -2066,35 +2456,131 @@ func listMailIMAPMailboxes(conn net.Conn, reader *bufio.Reader) ([]string, error
 	}
 }
 
-func lastIMAPQuotedValue(line string) string {
-	values := []string{}
-	for i := 0; i < len(line); {
-		if line[i] != '"' {
-			i++
+func parseIMAPListMailbox(line string) (imapMailbox, int, error) {
+	const prefix = "* LIST "
+	if !strings.HasPrefix(line, prefix) {
+		return imapMailbox{}, -1, errors.New("不是 LIST 响应")
+	}
+	rest := strings.TrimSpace(strings.TrimPrefix(line, prefix))
+	if !strings.HasPrefix(rest, "(") {
+		return imapMailbox{}, -1, errors.New("缺少 LIST 属性")
+	}
+	end := strings.IndexByte(rest, ')')
+	if end < 0 {
+		return imapMailbox{}, -1, errors.New("LIST 属性未结束")
+	}
+	attributes := make(map[string]bool)
+	for _, value := range strings.Fields(rest[1:end]) {
+		attributes[strings.ToLower(value)] = true
+	}
+	_, rest, literalBytes, err := readIMAPAString(rest[end+1:]) // hierarchy delimiter
+	if err != nil || literalBytes >= 0 {
+		if err == nil {
+			err = errors.New("不支持 literal hierarchy delimiter")
+		}
+		return imapMailbox{}, -1, err
+	}
+	name, _, literalBytes, err := readIMAPAString(rest)
+	if err != nil {
+		return imapMailbox{}, -1, err
+	}
+	return imapMailbox{Name: name, Attributes: attributes}, literalBytes, nil
+}
+
+// readIMAPAString handles the bounded atom and quoted forms used in LIST
+// responses. A literal result is returned to the caller so it can read the
+// exact byte count from the connection instead of treating it as text.
+func readIMAPAString(value string) (string, string, int, error) {
+	value = strings.TrimLeft(value, " \t")
+	if value == "" {
+		return "", "", -1, errors.New("缺少 IMAP 字符串")
+	}
+	if value[0] == '"' {
+		var out strings.Builder
+		index := 1
+		for index < len(value) {
+			switch value[index] {
+			case '\\':
+				if index+1 >= len(value) {
+					return "", "", -1, errors.New("IMAP 转义字符串无效")
+				}
+				index++
+				out.WriteByte(value[index])
+				index++
+			case '"':
+				return out.String(), value[index+1:], -1, nil
+			default:
+				out.WriteByte(value[index])
+				index++
+			}
+		}
+		return "", "", -1, errors.New("IMAP 引号字符串未结束")
+	}
+	if value[0] == '{' {
+		end := strings.IndexByte(value, '}')
+		if end < 2 {
+			return "", "", -1, errors.New("IMAP literal 无效")
+		}
+		count, err := strconv.Atoi(strings.TrimSuffix(value[1:end], "+"))
+		if err != nil || count < 0 || strings.TrimSpace(value[end+1:]) != "" {
+			return "", "", -1, errors.New("IMAP literal 无效")
+		}
+		return "", "", count, nil
+	}
+	end := strings.IndexAny(value, " \t")
+	if end < 0 {
+		end = len(value)
+	}
+	atom := value[:end]
+	if strings.EqualFold(atom, "NIL") {
+		atom = ""
+	}
+	return atom, value[end:], -1, nil
+}
+
+func decodeModifiedUTF7Mailbox(value string) (string, error) {
+	if !strings.Contains(value, "&") {
+		return value, nil
+	}
+	var out strings.Builder
+	for index := 0; index < len(value); {
+		if value[index] != '&' {
+			out.WriteByte(value[index])
+			index++
 			continue
 		}
-		i++
-		var value strings.Builder
-		for i < len(line) {
-			if line[i] == '\\' && i+1 < len(line) {
-				i++
-				value.WriteByte(line[i])
-				i++
-				continue
-			}
-			if line[i] == '"' {
-				i++
-				break
-			}
-			value.WriteByte(line[i])
-			i++
+		end := strings.IndexByte(value[index:], '-')
+		if end <= 0 {
+			return "", errors.New("modified UTF-7 序列未结束")
 		}
-		values = append(values, value.String())
+		end += index
+		encoded := value[index+1 : end]
+		if encoded == "" {
+			out.WriteByte('&')
+			index = end + 1
+			continue
+		}
+		encoded = strings.ReplaceAll(encoded, ",", "/")
+		switch len(encoded) % 4 {
+		case 2:
+			encoded += "=="
+		case 3:
+			encoded += "="
+		case 1:
+			return "", errors.New("modified UTF-7 Base64 无效")
+		}
+		bytes, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil || len(bytes) == 0 || len(bytes)%2 != 0 {
+			return "", errors.New("modified UTF-7 Base64 无效")
+		}
+		units := make([]uint16, 0, len(bytes)/2)
+		for offset := 0; offset < len(bytes); offset += 2 {
+			units = append(units, uint16(bytes[offset])<<8|uint16(bytes[offset+1]))
+		}
+		out.WriteString(string(utf16.Decode(units)))
+		index = end + 1
 	}
-	if len(values) == 0 {
-		return ""
-	}
-	return values[len(values)-1]
+	return out.String(), nil
 }
 
 func fetchMailIMAPMailbox(ctx context.Context, account MailAccount, secret mailSecret, query, requestedMailbox string) ([]mailMessage, error) {
@@ -2149,19 +2635,25 @@ func fetchMailIMAPMailboxWithBody(ctx context.Context, account MailAccount, secr
 		return nil, fmt.Errorf("IMAP 客户端身份声明失败：%w", err)
 	}
 	requestedMailbox = strings.TrimSpace(requestedMailbox)
-	useSentMailbox := strings.EqualFold(requestedMailbox, "sent") || (requestedMailbox == "" && isSentMailQuery(query))
+	logicalMailbox := strings.ToLower(requestedMailbox)
+	implicitSentMailbox := logicalMailbox == "" && isSentMailQuery(query)
+	if implicitSentMailbox {
+		// Preserve the existing natural-language compatibility for sent-mail
+		// searches while keeping all other special folders explicit.
+		logicalMailbox = "sent"
+	}
 	mailbox := requestedMailbox
-	if strings.EqualFold(mailbox, "inbox") {
+	if logicalMailbox == "inbox" {
 		mailbox = ""
 	}
-	if useSentMailbox {
+	if logicalMailbox != "" && logicalMailbox != "inbox" {
 		mailboxes, err := listMailIMAPMailboxes(conn, br)
 		if err != nil {
 			return nil, fmt.Errorf("读取邮箱文件夹失败：%w", err)
 		}
-		mailbox = selectSentMailbox(mailboxes)
+		mailbox = selectLogicalMailbox(mailboxes, logicalMailbox)
 		if mailbox == "" {
-			return nil, errors.New("未在该邮箱中发现已发送目录，无法查询已发送邮件")
+			return nil, fmt.Errorf("未在该邮箱中发现%s目录，无法查询该目录邮件", logicalMailboxLabel(logicalMailbox))
 		}
 	}
 	if mailbox == "" {
@@ -2177,7 +2669,7 @@ func fetchMailIMAPMailboxWithBody(ctx context.Context, account MailAccount, secr
 		return nil, fmt.Errorf("邮箱文件夹不可用：%w", err)
 	}
 	criterion := strings.TrimSpace(query)
-	if useSentMailbox {
+	if implicitSentMailbox {
 		criterion = "ALL"
 	}
 	if criterion == "" {

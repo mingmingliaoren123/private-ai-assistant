@@ -24,10 +24,12 @@ make_case() {
   cat > "$root/bin/systemctl" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
+  *"InvocationID"*) printf '%s\n' "${GATEWAY_UNIT_INVOCATION_ID:-}" ;;
   *"LoadState"*)
     [[ "${SYSTEMD_MODE:-missing}" == "missing" ]] && printf '%s\n' not-found || printf '%s\n' loaded
     ;;
   *"ActiveState"*)
+    [[ -e "${GATEWAY_STARTED:?}" ]] && { printf '%s\n' active; exit 0; }
     case "${SYSTEMD_MODE:-missing}" in
       activating) printf '%s\n' activating ;;
       active) printf '%s\n' active ;;
@@ -101,6 +103,8 @@ run_launcher() {
   BOOTSTRAP_CALLS="$root/bootstrap.calls" \
   BOOTSTRAP_ACTIVE="$root/bootstrap.active" \
   BOOTSTRAP_SLEEP_SECONDS="${TEST_BOOTSTRAP_SLEEP_SECONDS:-0}" \
+  INVOCATION_ID="${TEST_PROCESS_INVOCATION_ID:-}" \
+  GATEWAY_UNIT_INVOCATION_ID="${TEST_GATEWAY_UNIT_INVOCATION_ID:-}" \
   PATH="$root/bin:$PATH" \
   "$root/scripts/sta100.sh" "$command"
 }
@@ -124,7 +128,27 @@ fi
 developer_root="$(make_case developer-fallback)"
 run_launcher "$developer_root" missing start-gateway
 [[ -s "$developer_root/openclaw.calls" ]] || fail "development install without a systemd unit did not use the direct launcher"
+run_launcher "$developer_root" missing upgrade-preflight-gateway
 run_launcher "$developer_root" missing stop >/dev/null
+
+failed_preflight_root="$(make_case failed-preflight)"
+if run_launcher "$failed_preflight_root" failed upgrade-preflight-gateway; then
+  fail "failed managed Gateway passed offline-upgrade preflight"
+fi
+
+residual_gateway_root="$(make_case residual-gateway)"
+cat > "$residual_gateway_root/openclaw/owned-gateway" <<'EOF'
+#!/usr/bin/env bash
+sleep 60 &
+wait
+EOF
+chmod +x "$residual_gateway_root/openclaw/owned-gateway"
+"$residual_gateway_root/openclaw/owned-gateway" gateway --port 28991 &
+residual_gateway_pid=$!
+OPENCLAW_GATEWAY_PORT=28991 run_launcher "$residual_gateway_root" inactive upgrade-stop-gateway
+if kill -0 "$residual_gateway_pid" 2>/dev/null; then
+  fail "managed upgrade stop left an A100-owned residual Gateway process"
+fi
 
 managed_desktop_root="$(make_case managed-desktop)"
 managed_lock="$managed_desktop_root/data/openclaw-state/tmp/openclaw-1000/gateway.state.lock"
@@ -160,11 +184,56 @@ kill "$web_pid" 2>/dev/null || true
 wait "$web_pid" 2>/dev/null || true
 [[ ! -e "$lock_dir/gateway.state.lock" && ! -e "$lock_dir/gateway.state.lock.sqlite" ]] || fail "dead Gateway locks were not recovered"
 
+upgrade_init_root="$(make_case upgrade-initialize)"
+mkdir -p "$upgrade_init_root/.upgrade/state"
+cat > "$upgrade_init_root/.upgrade/state/public-status.json" <<'EOF'
+{"id":"0123456789abcdef01234567","phase":"restarting"}
+EOF
+printf '%s %s\n' 0123456789abcdef01234567 "$$" > "$upgrade_init_root/.upgrade/state/gateway-start-transaction"
+run_launcher "$upgrade_init_root" inactive initialize
+[[ "$(grep -c '^finish$' "$upgrade_init_root/bootstrap.calls" 2>/dev/null || true)" == "1" ]] || fail "systemd initialization did not accept the active Helper transaction marker"
+rm -f "$upgrade_init_root/.upgrade/state/gateway-start-transaction"
+if run_launcher "$upgrade_init_root" inactive initialize >/dev/null 2>&1; then
+  fail "systemd initialization bypassed an active upgrade without the Helper transaction marker"
+fi
+
+systemd_recovery_root="$(make_case systemd-recovery-fence)"
+mkdir -p "$systemd_recovery_root/.upgrade/state"
+cat > "$systemd_recovery_root/.upgrade/state/public-status.json" <<'EOF'
+{"id":"0123456789abcdef01234567","phase":"replacing"}
+EOF
+cat > "$systemd_recovery_root/bin/a100-upgrade-helper" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${HELPER_CALLS:?}"
+exit 0
+EOF
+chmod +x "$systemd_recovery_root/bin/a100-upgrade-helper"
+if TEST_PROCESS_INVOCATION_ID=systemd-fixture TEST_GATEWAY_UNIT_INVOCATION_ID=systemd-fixture HELPER_CALLS="$systemd_recovery_root/helper.calls" run_launcher "$systemd_recovery_root" inactive initialize >/dev/null 2>&1; then
+  fail "Gateway ExecStartPre attempted to continue through an interrupted upgrade"
+fi
+[[ ! -e "$systemd_recovery_root/helper.calls" ]] || fail "Gateway ExecStartPre recursively invoked full upgrade recovery"
+TEST_PROCESS_INVOCATION_ID=desktop-scope TEST_GATEWAY_UNIT_INVOCATION_ID=gateway-scope HELPER_CALLS="$systemd_recovery_root/helper.calls" run_launcher "$systemd_recovery_root" inactive initialize
+grep -q '^recover .*--launcher .*sta100.sh$' "$systemd_recovery_root/helper.calls" || fail "desktop launcher did not recover the interrupted upgrade outside systemd"
+
 grep -q '^RestartSec=10s$' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "Gateway restart delay changed"
 grep -q '^StartLimitIntervalSec=0$' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "systemd start limiting is still enabled"
 grep -q '^KillMode=control-group$' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "Gateway process-group cleanup is missing"
 grep -q '^TimeoutStartSec=300s$' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "Gateway initialization timeout is too short for ARM"
-grep -q 'ExecStartPre=\$ROOT/scripts/sta100.sh initialize' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "systemd does not own OpenClaw initialization"
+grep -q 'ExecStartPre=-\$RUNTIME_LAUNCHER recover' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "systemd does not use the stable runtime recovery entry"
+grep -q 'ExecStartPre=\$RUNTIME_LAUNCHER initialize' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "systemd does not use the stable OpenClaw initialization entry"
+grep -q 'RUNTIME_LAUNCHER=/usr/libexec/a100-private-ai-assistant/a100-runtime-launcher' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "Deb Gateway does not use the stable runtime launcher"
+if grep -q 'ExecStartPre=.*\$ROOT/scripts/sta100.sh' "$SOURCE_ROOT/scripts/deploy-local-release.sh"; then
+  fail "Gateway recovery still depends on the replaceable runtime launcher"
+fi
+grep -q "printf 'openclaw-gateway-%s.service' \"\$OPENCLAW_PROFILE\"" "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "native OpenClaw profile unit is not scoped"
+grep -q 'systemctl --user disable --now "\$unit"' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "native OpenClaw user Gateway is not disabled"
+grep -q 'disable_native_openclaw_user_gateway "\${A100_UPGRADE_WEB_USER:-}"' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "upgrade does not isolate the native user Gateway"
+grep -q 'verify_gateway_ownership_for_upgrade' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "Gateway ownership is not verified after upgrade restart"
+grep -q 'gateway_upgrade_diagnostics' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "Gateway upgrade failure diagnostics are missing"
+grep -q 'gateway-start-transaction' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "Gateway ExecStartPre transaction handoff is missing"
+grep -q 'runuser -u "$A100_UPGRADE_WEB_USER" -- mkdir -p "$@"' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "factory reset does not create mutable runtime directories as the installation user"
+grep -q 'A100_UPGRADE_FACTORY_RESET_START:-0' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "factory-reset Web startup mode is not isolated"
+grep -q 'web_args=(--upgrade-start --factory-reset-start -addr "$STA100_ADDR")' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "factory-reset Web startup does not initialize empty application state"
 if awk '
   found && $0 == "EOF" { exit }
   found { print }

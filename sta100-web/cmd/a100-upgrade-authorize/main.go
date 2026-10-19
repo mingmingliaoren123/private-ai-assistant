@@ -14,11 +14,12 @@ import (
 )
 
 const (
-	appRoot     = "/opt/a100-private-ai-assistant"
-	stateDir    = appRoot + "/.upgrade/state"
-	incomingDir = appRoot + "/.upgrade/incoming"
-	launcher    = appRoot + "/scripts/sta100.sh"
-	helper      = "/usr/libexec/a100-private-ai-assistant/a100-upgrade-helper"
+	appRoot        = "/opt/a100-private-ai-assistant"
+	stateDir       = appRoot + "/.upgrade/state"
+	incomingDir    = appRoot + "/.upgrade/incoming"
+	launcher       = appRoot + "/scripts/sta100.sh"
+	stableLauncher = "/usr/libexec/a100-private-ai-assistant/a100-runtime-launcher"
+	helper         = "/usr/libexec/a100-private-ai-assistant/a100-upgrade-helper"
 )
 
 func main() {
@@ -41,14 +42,14 @@ func validateArguments(args []string) error {
 	if len(args) == 7 && args[0] == "recover" &&
 		args[1] == "--root" && args[2] == appRoot &&
 		args[3] == "--state-dir" && args[4] == stateDir &&
-		args[5] == "--launcher" && args[6] == launcher {
+		args[5] == "--launcher" && (args[6] == launcher || args[6] == stableLauncher) {
 		return nil
 	}
 	if len(args) != 14 || args[0] != "install" || args[1] != "--background" ||
 		args[2] != "--transaction-id" || args[4] != "--package" ||
 		args[6] != "--root" || args[7] != appRoot ||
 		args[8] != "--state-dir" || args[9] != stateDir ||
-		args[10] != "--web-pid" || args[12] != "--launcher" || args[13] != launcher {
+		args[10] != "--web-pid" || args[12] != "--launcher" || (args[13] != launcher && args[13] != stableLauncher) {
 		return errors.New("unsupported upgrade authorization request")
 	}
 	id := args[3]
