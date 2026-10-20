@@ -2251,6 +2251,7 @@ function offlineUpgradeModal() {
   openModal({
     title: text('导入离线升级包', 'Import offline upgrade package'),
     eyebrow: text('版本升级 / 管理员操作', 'Upgrade / Administrator action'),
+    dismissOnBackdrop:false,
     body: `<input id="upgradeFileInput" type="file" accept=".zip" hidden><div class="upload-zone"><div><span class="upload-icon">${icon('package-open')}</span><h3>${text('选择 A100 Private AI Assistant 离线升级包', 'Choose an A100 Private AI Assistant offline upgrade package')}</h3><p>${text('仅支持 .zip；导入后校验版本、架构、签名、完整性和兼容性。校验通过后仍需确认才会安装。', 'Only .zip files are supported. Version, architecture, signature, integrity and compatibility are verified before a separate installation confirmation.')}</p><button class="button primary" data-action="choose-upgrade-package">${icon('file-up')}${text('选择 .zip 升级包', 'Choose .zip package')}</button></div></div><div class="model-warning" style="margin-top:14px"><span>${icon('shield-check')} ${text('普通升级仅替换包中声明的 A100 Web 或受管智能体插件，不覆盖用户配置和数据。恢复出厂包会明确显示清空范围，需再次确认。', 'A normal upgrade replaces only the declared A100 Web program or managed Agent plugins and preserves user data. A factory-reset package explicitly shows its data-clearing scope and requires another confirmation.')}</span></div>`,
     footer: `<button class="button" data-action="close-modal">${text('取消', 'Cancel')}</button>`
   });
@@ -2314,25 +2315,23 @@ async function importOfflineUpgrade() {
     const managedPluginNames=managedPlugins.map(plugin=>String(plugin?.id||'').trim()).filter(Boolean);
     const upgradesPlugins=managedPluginNames.length>0;
     const scope=factoryReset
-      ? text('恢复出厂：完整 A100 与 OpenClaw 运行时', 'Factory reset: complete A100 and OpenClaw runtime')
+      ? text('A100 与 OpenClaw', 'A100 and OpenClaw')
       : upgradesPlugins
-      ? text(`A100 Web 和受管智能体插件（${managedPluginNames.join(', ')}）`, `A100 Web and managed Agent plugin(s) (${managedPluginNames.join(', ')})`)
-      : text('仅 A100 Web', 'A100 Web only');
-    const impact=factoryReset
-      ? text('此操作会替换 A100、OpenClaw 和随包插件，并清空 A100 数据、模型/API Key、邮箱账户及凭据、通道绑定、OpenClaw 配置、会话和工作空间。升级失败会自动恢复原程序和原数据。', 'This operation replaces A100, OpenClaw, and bundled plugins, and clears A100 data, models/API keys, mailbox accounts and credentials, channel bindings, OpenClaw configuration, sessions, and workspaces. If the upgrade fails, the original runtime and data are restored automatically.')
-      : upgradesPlugins
-      ? text('确认后将暂时停止 A100 Web，并短暂重启 OpenClaw Gateway 以加载受管智能体插件；模型、通道、邮箱账户、凭据和其它插件不会被覆盖。页面会在服务恢复后显示最终结果。', 'Confirmation briefly stops A100 Web and restarts the OpenClaw Gateway to load managed Agent plugins. Models, channels, mailbox accounts, credentials, and other plugins are not replaced. This page will show the result after services recover.')
-      : text('确认后将暂时停止 A100 Web 并替换其程序。OpenClaw Gateway 持续运行；页面会在新服务恢复后显示最终结果。', 'Confirmation briefly stops A100 Web to replace its program. The OpenClaw Gateway remains running; this page will show the result after the new service returns.');
+      ? text(`A100 Web、智能体插件（${managedPluginNames.join(', ')}）`, `A100 Web and Agent plugin(s) (${managedPluginNames.join(', ')})`)
+      : text('A100 Web', 'A100 Web');
+    const impact=upgradesPlugins
+      ? text('用户配置、邮箱账户、通道和聊天记录会保留。', 'User configuration, mail accounts, channels, and chat history will be preserved.')
+      : text('用户配置和数据会保留。', 'User configuration and data will be preserved.');
     const body=document.getElementById('modalBody');
     const footer=document.getElementById('modalFooter');
-    if(!body||!footer){state.upgradeImportPending=false;state.modalDismissOnBackdrop=true;return;}
-    body.innerHTML=`<div class="upgrade-checks"><div>${icon('check-circle-2')}<span>${text('包版本', 'Package version')}</span><strong>${escapeHTML(manifest.appVersion||'')}</strong></div><div>${icon('cpu')}<span>${text('目标架构', 'Target architecture')}</span><strong>${escapeHTML(manifest.architecture||'')}</strong></div><div>${icon('shield-check')}<span>${text('签名与完整性', 'Signature and integrity')}</span><strong>${text('校验通过', 'Verified')}</strong></div><div>${icon('package-check')}<span>${text('升级范围', 'Upgrade scope')}</span><strong>${escapeHTML(scope)}</strong></div></div>${upgradeImportStatusHTML(result.statusCode||'UPGRADE_VERIFIED',text('升级包已完成后端校验，等待确认安装。','Backend validation completed. The package is waiting for installation confirmation.'))}<div class="model-warning" style="margin-top:14px"><span>${icon('info')} ${escapeHTML(impact)}</span></div>${factoryReset?factoryResetConfirmationHTML():''}`;
+    if(!body||!footer){state.upgradeImportPending=false;state.modalDismissOnBackdrop=false;return;}
+    body.innerHTML=`<div class="upgrade-checks"><div>${icon('package-check')}<span>${text('包版本', 'Package version')}</span><strong>${escapeHTML(manifest.appVersion||'')}</strong></div><div>${icon('shield-check')}<span>${text('签名校验', 'Signature')}</span><strong>${text('校验通过', 'Verified')}</strong></div><div>${icon('boxes')}<span>${text('升级内容', 'Upgrade contents')}</span><strong>${escapeHTML(scope)}</strong></div></div>${factoryReset?factoryResetConfirmationHTML():`<div class="model-warning" style="margin-top:14px"><span>${icon('info')} ${escapeHTML(impact)}</span></div>`}`;
     footer.innerHTML=`<button class="button" data-action="cancel-imported-upgrade">${text('取消导入', 'Cancel import')}</button><button id="confirmOfflineUpgradeButton" class="button primary" data-action="confirm-offline-upgrade"${factoryReset?' disabled':''}>${icon('shield-check')}${text(factoryReset?'确认恢复出厂':'确认安装', factoryReset?'Confirm factory reset':'Confirm install')}</button>`;
     if(factoryReset)bindFactoryResetConfirmation();
     applyIcons();
   } catch(error){
     state.upgradeImportPending=false;
-    state.modalDismissOnBackdrop=true;
+    state.modalDismissOnBackdrop=false;
     verifyUpgradePackage(selectedFile);
     const retryBody=document.getElementById('modalBody');
     if(retryBody)retryBody.insertAdjacentHTML('beforeend',upgradeImportStatusHTML(error.code||'UPGRADE_IMPORT_FAILED',localizeEnglishValue(error.message),false,true));
@@ -2341,11 +2340,11 @@ async function importOfflineUpgrade() {
     return;
   }
   state.upgradeImportPending=false;
-  state.modalDismissOnBackdrop=true;
+  state.modalDismissOnBackdrop=false;
 }
 
 function factoryResetConfirmationHTML() {
-  return `<div class="model-warning" style="margin-top:14px"><span>${icon('triangle-alert')} ${text('这是不可逆的数据清空操作。请输入 RESET 后才能继续；失败时系统会自动回滚到升级前的数据。', 'This clears data irreversibly after a successful upgrade. Type RESET to continue; a failed upgrade is automatically rolled back to the pre-upgrade data.')}</span></div><div style="margin-top:12px"><input id="factoryResetConfirmation" class="input" autocomplete="off" placeholder="RESET" aria-label="Factory reset confirmation"></div>`;
+  return `<div class="model-warning" style="margin-top:14px"><span>${icon('triangle-alert')} ${text('将恢复 A100 和 OpenClaw 初始状态，并清除模型、通道、邮箱账户、聊天记录和应用数据。请输入 RESET 确认。', 'A100 and OpenClaw will return to their initial state. Models, channels, mail accounts, chat history, and application data will be cleared. Type RESET to confirm.')}</span></div><div style="margin-top:12px"><input id="factoryResetConfirmation" class="input" autocomplete="off" placeholder="RESET" aria-label="Factory reset confirmation"></div>`;
 }
 
 function bindFactoryResetConfirmation() {
@@ -2433,6 +2432,7 @@ async function restoreOfflineUpgradeModal() {
       openModal({
         title,
         eyebrow:text('版本升级 / 最终结果','Upgrade / Final result'),
+        dismissOnBackdrop:false,
         body:`<div class="empty-state"><div>${icon(successful?'check-circle-2':'triangle-alert')}</div><div><h3>${escapeHTML(title)}</h3><p>${escapeHTML(detail)}</p></div></div>`,
         footer:`<button class="button" data-action="close-modal">${text('关闭','Close')}</button>`,
       });
@@ -2521,7 +2521,8 @@ function offlineUpgradeStatusText(value, errorCode='') {
     '正在原子替换 A100 Web 程序':'Replacing the A100 Web program.',
 	'正在原子替换 A100 Web 和受管智能体插件':'Replacing the A100 Web program and managed Agent plugins.',
 	'正在启动 OpenClaw Gateway 并验证受管智能体插件':'Starting OpenClaw Gateway and validating managed Agent plugins.',
-    '正在启动新版本 A100 Web 服务':'Starting the new A100 Web service.',
+	'正在启动新版本 A100 Web 服务':'Starting the new A100 Web service.',
+	'新版本服务已启动，正在确认运行稳定性':'The new service has started. Confirming stability.',
 	'恢复出厂包校验通过，正在完成新运行时只读验收':'Factory-reset package verified. Completing read-only runtime validation.',
 	'新运行时已完成只读验收，正在等待服务排空':'New runtime validated. Waiting for active requests to finish.',
 	'正在替换 A100、OpenClaw 和受管插件，并清空应用数据':'Replacing A100, OpenClaw, and managed plugins, then clearing application data.',
@@ -2548,6 +2549,7 @@ function offlineUpgradeStatusText(value, errorCode='') {
 }
 
 function showOfflineUpgradeResult(title,message,successful) {
+  state.modalDismissOnBackdrop=false;
   const body=document.getElementById('modalBody');
   const footer=document.getElementById('modalFooter');
   if(body)body.innerHTML=`<div class="empty-state"><div>${icon(successful?'check-circle-2':'triangle-alert')}</div><div><h3>${escapeHTML(title)}</h3><p>${escapeHTML(message)}</p></div></div>`;
@@ -2623,7 +2625,14 @@ async function pollOfflineUpgradeStatus(token=state.upgradeStatusPollToken,reloa
 }
 
 async function showUpgradeHistory() {
-  try {const result=await apiFetch('/api/v1/system/upgrade/history');openModal({title:text('升级记录','Upgrade history'),eyebrow:text('版本升级 / 审计日志','Upgrade / Audit log'),body:result.items?.length?`<pre>${escapeHTML(JSON.stringify(result.items,null,2))}</pre>`:`<div class="empty-state">${icon('history')}<div><h3>${text('暂无升级记录','No upgrade history')}</h3><p>${text('尚未执行过后端离线升级。','No offline backend upgrade has been performed yet.')}</p></div></div>`,footer:`<button class="button" data-action="close-modal">${text('关闭','Close')}</button>`});}
+  try {
+    const result=await apiFetch('/api/v1/system/upgrade/history');
+    const items=Array.isArray(result.items)?result.items.map(item=>{
+      if(!item||typeof item!=='object')return item;
+      return {...item,message:offlineUpgradeStatusText(item.message,item.errorCode)};
+    }):[];
+    openModal({title:text('升级记录','Upgrade history'),eyebrow:text('版本升级 / 审计日志','Upgrade / Audit log'),body:items.length?`<pre>${escapeHTML(JSON.stringify(items,null,2))}</pre>`:`<div class="empty-state">${icon('history')}<div><h3>${text('暂无升级记录','No upgrade history')}</h3><p>${text('尚未执行过后端离线升级。','No offline backend upgrade has been performed yet.')}</p></div></div>`,footer:`<button class="button" data-action="close-modal">${text('关闭','Close')}</button>`});
+  }
   catch(error){toast(text('升级记录读取失败','Failed to load upgrade history'),localizeEnglishValue(error.message),'warning');}
 }
 
@@ -4426,6 +4435,7 @@ function openModelConfigurationForm(mode='create', model='') {
     title,
     eyebrow:'OPENCLAW 6.8 / MODELS',
     wide:true,
+    dismissOnBackdrop:false,
     body:renderModelConfigurationForm(),
     footer:`<button class="button" data-action="close-modal">${text('取消','Cancel')}</button><button class="button primary" data-action="validate-model-config" ${state.modelTestLoading?'disabled':''}>${icon('shield-check')}${text('验证并保存','Validate')}</button><button class="button" data-action="test-model-config" ${state.modelTestLoading?'disabled':''}>${icon(state.modelTestLoading?'loader-circle':'play')}${state.modelTestLoading?text('测试中','Testing'):text('测试','Test')}</button><button class="button" data-action="save-model-config" ${state.modelTestLoading?'disabled':''}>${icon('save')}${text('保存','Save')}</button>`
   });
@@ -5365,17 +5375,10 @@ async function deleteChannelBinding(channel, account) {
 }
 
 function renderSystemSettings() {
-  const status = state.openClawStatus;
   const health = state.systemHealth;
-  const openClawValue = state.openClawStatusLoading ? text('正在读取服务状态', 'Loading service status')
-    : status?.available ? text('运行中', 'Running')
-    : status?.error || text('暂未读取', 'Not loaded yet');
   const rows = [
     [text('运行环境', 'Runtime'),health?.runtime?`${health.runtime.os} / ${health.runtime.archLabel || String(health.runtime.arch || '').replace(/64$/i, '').toUpperCase()}`:text('正在读取', 'Loading'),'cpu',Boolean(health?.runtime)],
-    ['OpenClaw',openClawValue,'bot',Boolean(status?.available)],
   ];
-  const detail = status?.error && !status?.available ? `<div class="model-warning"><span>${icon('info')} ${escapeHTML(status.error)}</span></div>` : '';
-  const restartDescription = text('请先等待 1–2 分钟；仍无法进入 OpenClaw 时再使用。重启后请等待约 30–90 秒。','Wait 1–2 minutes first. Use this only if OpenClaw remains inaccessible; after restarting, wait about 30–90 seconds.');
   const renderedRows = rows.map(([name,value,iconName,ok])=>{
     return `<div class="setting-row"><span class="setting-icon">${icon(iconName)}</span><div class="setting-copy"><strong>${name}</strong><span>${escapeHTML(value)}</span></div>${badge(ok?'Active':'Review')}</div>`;
   }).join('');
@@ -5386,7 +5389,7 @@ function renderSystemSettings() {
   const websiteRow = website ? `<div class="support-contact" title="${escapeAttr(hoverHint)}"><span>${text('网站','Website')}：</span><a href="${escapeAttr(website)}" target="_blank" rel="noopener">${escapeHTML(website)}</a><button class="table-icon support-copy" data-action="copy-support-contact" data-value="${escapeAttr(website)}" data-label="${text('网站','Website')}" title="${escapeAttr(copyTitle)}" aria-label="${escapeAttr(copyTitle)}">${icon('copy')}</button></div>` : '';
   const emailRow = email ? `<div class="support-contact" title="${escapeAttr(hoverHint)}"><span>${text('邮箱','Email')}：</span><span>${escapeHTML(email)}</span><button class="table-icon support-copy" data-action="copy-support-contact" data-value="${escapeAttr(email)}" data-label="${text('邮箱','Email')}" title="${escapeAttr(copyTitle)}" aria-label="${escapeAttr(copyTitle)}">${icon('copy')}</button></div>` : '';
   const contactRows = `${websiteRow}${emailRow}`;
-  return `<section class="panel"><header class="panel-head"><div><h3>⚙️ ${text('系统信息', 'System Info')}</h3><p>${text('查看运行环境与 OpenClaw 状态。', 'View runtime and OpenClaw status.')}</p></div><button class="button small" data-action="refresh-openclaw-system">${icon('refresh-cw')}${text('刷新', 'Refresh')}</button></header>${detail}${renderedRows}<div class="setting-row"><span class="setting-icon">${icon('phone')}</span><div class="setting-copy"><strong>${text('联系我们','Contact us')}</strong>${contactRows}</div></div><div class="ai-disclaimer">${icon('triangle-alert')}<span>${text('当前应用内容由 AI 生成，请仔细甄别。','Some content in this application is AI-generated. Please review it carefully.')}</span></div></section>`;
+  return `<section class="panel"><header class="panel-head"><div><h3>⚙️ ${text('系统信息', 'System Info')}</h3><p>${text('查看运行环境信息。', 'View runtime information.')}</p></div><button class="button small" data-action="refresh-openclaw-system">${icon('refresh-cw')}${text('刷新', 'Refresh')}</button></header>${renderedRows}<div class="setting-row"><span class="setting-icon">${icon('phone')}</span><div class="setting-copy"><strong>${text('联系我们','Contact us')}</strong>${contactRows}</div></div><div class="ai-disclaimer">${icon('triangle-alert')}<span>${text('当前应用内容由 AI 生成，请仔细甄别。','Some content in this application is AI-generated. Please review it carefully.')}</span></div></section>`;
 }
 
 function wirePageSpecific() {

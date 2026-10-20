@@ -224,18 +224,30 @@ func TestStreamDoesNotTruncateLongOutput(t *testing.T) {
 
 func TestStreamNormalizesTimestampAndLevel(t *testing.T) {
 	dir := t.TempDir()
-	input := "2026/10/10 16:38:58 server started\n2026-10-10T16:39:00+08:00 [wecom] WARN: disconnected\n"
+	input := "2026/10/10 16:38:58 server started\n2026-10-10T16:39:00+08:00 [wecom] WARN: disconnected\n[INFO] already classified\n[info] lower-case level\nnormal text contains ERROR as data\nERROR: hard failure\n"
 	if err := Stream(dir, "a100-web", strings.NewReader(input), &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(read(t, filepath.Join(dir, "a100-web.log"))), "\n")
-	if len(lines) != 2 {
+	if len(lines) != 6 {
 		t.Fatalf("line count = %d", len(lines))
 	}
 	if !regexp.MustCompile(`^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[INFO\] server started$`).MatchString(lines[0]) {
 		t.Fatalf("normalized info line = %q", lines[0])
 	}
-	if !regexp.MustCompile(`^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[WARN\] \[wecom\] WARN: disconnected$`).MatchString(lines[1]) {
+	if !regexp.MustCompile(`^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[WARN\] \[wecom\] disconnected$`).MatchString(lines[1]) {
 		t.Fatalf("normalized warn line = %q", lines[1])
+	}
+	if !strings.Contains(lines[2], "[INFO] already classified") || strings.Contains(lines[2], "[INFO] [INFO]") {
+		t.Fatalf("duplicate level was not removed = %q", lines[2])
+	}
+	if !strings.Contains(lines[3], "[INFO] lower-case level") || strings.Contains(lines[3], "[INFO] [info]") {
+		t.Fatalf("lower-case level was not normalized = %q", lines[3])
+	}
+	if !strings.Contains(lines[4], "[INFO] normal text contains ERROR as data") {
+		t.Fatalf("message text was mistaken for a level = %q", lines[4])
+	}
+	if !strings.Contains(lines[5], "[ERROR] hard failure") {
+		t.Fatalf("leading error level was not preserved = %q", lines[5])
 	}
 }

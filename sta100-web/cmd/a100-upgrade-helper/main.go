@@ -40,6 +40,13 @@ const (
 	webHealthCheckTimeout = 30 * time.Second
 )
 
+// Kept as a variable so lifecycle tests can reduce the observation interval
+// without weakening the production acceptance window.
+var (
+	webStabilityCheckTimeout = 15 * time.Second
+	webStabilityPollInterval = time.Second
+)
+
 type manifest struct {
 	PackageType          string `json:"packageType"`
 	FormatVersion        int    `json:"formatVersion"`
@@ -183,8 +190,8 @@ type installedRelease struct {
 
 // debRelease is the immutable version baseline recorded by a full Deb install.
 // Once a preserve upgrade succeeds, installedRelease becomes the newer source
-// of truth. A factory reset may re-install its current target version, but it
-// must never use the reset path to downgrade the program.
+// of truth. ReleaseSequence tracks preserve packages only: a factory reset may
+// replace the runtime, but it must not consume or advance that sequence.
 type debRelease struct {
 	DebVersion string `json:"debVersion"`
 }
@@ -506,14 +513,10 @@ func installFactoryReset(packagePath, root, stateDir, keyFile string, webPID int
 	}
 	t.Action, t.WebUser = "factory-reset", webUser
 	defer func() {
-		if err == nil {
+		if err == nil && t.Phase != "rolled_back" {
 			return
 		}
-		if cleanupErr := removeManagedImportedPackage(root, packagePath, t.ID); cleanupErr != nil {
-			t.CleanupWarning = true
-			_ = saveTransaction(stateDir, &t)
-			appendTransactionLog(stateDir, &transaction{ID: t.ID, Phase: "cleanup_warning", ErrorCode: "UPGRADE_CLEANUP_FAILED"})
-		}
+		cleanupTerminalFailureArtifacts(root, stateDir, packagePath, &t)
 	}()
 	if t.WebAddress, err = readWebAddress(webPID); err != nil {
 		return failAccepted(err)
@@ -649,7 +652,14 @@ func installFactoryReset(packagePath, root, stateDir, keyFile string, webPID int
 	if err := waitHealthy(healthURL, webHealthCheckTimeout); err != nil {
 		return err
 	}
-	if err := saveInstalledRelease(stateDir, &t, filepath.Join(root, "bin", "a100-web")); err != nil {
+	t.Progress, t.Message = 85, "新版本服务已启动，正在确认运行稳定性"
+	if err := saveTransaction(stateDir, &t); err != nil {
+		return err
+	}
+	if err := waitForServiceStability(root, stateDir, healthURL, launcher, &t, true); err != nil {
+		return err
+	}
+	if err := saveFactoryResetInstalledRelease(stateDir, &t, filepath.Join(root, "bin", "a100-web"), t.PreviousSequence); err != nil {
 		return err
 	}
 	t.Phase, t.Progress, t.Message, t.CompletedAt = "committed", 100, "恢复出厂升级完成，新版本服务运行正常", now()
@@ -944,16 +954,10 @@ func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, la
 	// This defer is registered before the recovery defer below so it runs after
 	// any rollback or old-Web restart has completed.
 	defer func() {
-		if err == nil {
+		if err == nil && t.Phase != "rolled_back" {
 			return
 		}
-		if cleanupErr := removeManagedImportedPackage(root, packagePath, t.ID); cleanupErr != nil {
-			t.CleanupWarning = true
-			_ = saveTransaction(stateDir, &t)
-			appendTransactionLog(stateDir, &transaction{
-				ID: t.ID, Phase: "cleanup_warning", ErrorCode: "UPGRADE_CLEANUP_FAILED",
-			})
-		}
+		cleanupTerminalFailureArtifacts(root, stateDir, packagePath, &t)
 	}()
 	if t.WebAddress, err = readWebAddress(webPID); err != nil {
 		return failAccepted(err)
@@ -1146,6 +1150,13 @@ func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, la
 		return rollback(root, stateDir, &t, launcher, err)
 	}
 	if err := waitHealthy(healthURL, webHealthCheckTimeout); err != nil {
+		return rollback(root, stateDir, &t, launcher, err)
+	}
+	t.Progress, t.Message = 85, "新版本服务已启动，正在确认运行稳定性"
+	if err := saveTransaction(stateDir, &t); err != nil {
+		return rollback(root, stateDir, &t, launcher, err)
+	}
+	if err := waitForServiceStability(root, stateDir, healthURL, launcher, &t, len(t.ManagedPlugins) > 0); err != nil {
 		return rollback(root, stateDir, &t, launcher, err)
 	}
 	if err := saveInstalledRelease(stateDir, &t, live); err != nil {
@@ -2276,6 +2287,29 @@ func waitHealthy(url string, timeout time.Duration) error {
 	return fmt.Errorf("new web service did not become healthy within %s", timeout)
 }
 
+// waitForServiceStability closes the gap between the first successful health
+// response and committing a transaction. A program which exits immediately
+// after its listener opens must still be rolled back while its backup exists.
+// Gateway ownership is rechecked only for paths that intentionally restarted
+// it (factory reset and managed-plugin replacement).
+func waitForServiceStability(root, stateDir, healthURL, launcher string, t *transaction, checkGateway bool) error {
+	deadline := time.Now().Add(webStabilityCheckTimeout)
+	for {
+		if err := waitHealthy(healthURL, 2*time.Second); err != nil {
+			return fmt.Errorf("new Web did not remain healthy: %w", err)
+		}
+		if checkGateway {
+			if err := controlGateway(root, stateDir, launcher, "upgrade-preflight-gateway", t.WebUser, t.ID); err != nil {
+				return fmt.Errorf("Gateway did not remain owned and healthy: %w", err)
+			}
+		}
+		if time.Now().After(deadline) {
+			return nil
+		}
+		time.Sleep(webStabilityPollInterval)
+	}
+}
+
 func rollback(root, stateDir string, t *transaction, launcher string, cause error) error {
 	live := filepath.Join(root, "bin", "a100-web")
 	var gatewayRestoreErr error
@@ -2388,14 +2422,18 @@ func recover(root, stateDir, launcher string) error {
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if t.Phase == "rolled_back" {
+			cleanupTerminalFailureArtifacts(root, stateDir, managedImportedPackagePath(root, t.ID), &t)
+		}
+	}()
 	if t.Action == "factory-reset" {
 		return recoverFactoryReset(root, stateDir, &t, launcher)
 	}
-	retryOldWeb := t.Phase == "failed" && t.ErrorCode == "UPGRADE_OLD_WEB_RESTART_FAILED"
-	retryRollback := t.Phase == "failed" && t.ErrorCode == "UPGRADE_ROLLBACK_FAILED"
-	if terminal(t.Phase) && !retryOldWeb && !retryRollback {
+	if terminal(t.Phase) && !preserveRecoveryRetryable(t) {
 		return nil
 	}
+	retryOldWeb := t.Phase == "failed" && t.ErrorCode == "UPGRADE_OLD_WEB_RESTART_FAILED"
 	_, backupErr := os.Stat(t.BackupPath)
 	if retryOldWeb || t.Phase == "accepted" || t.Phase == "validating" || t.Phase == "staged" || t.Phase == "quiescing" || (t.Phase == "replacing" && errors.Is(backupErr, os.ErrNotExist)) {
 		failRecovery := func(cause error) error {
@@ -2433,6 +2471,18 @@ func recover(root, stateDir, launcher string) error {
 		return nil
 	}
 	return rollback(root, stateDir, &t, launcher, errors.New("interrupted upgrade recovered"))
+}
+
+func preserveRecoveryRetryable(t transaction) bool {
+	if t.Phase != "failed" {
+		return false
+	}
+	switch t.ErrorCode {
+	case "UPGRADE_OLD_WEB_RESTART_FAILED", "UPGRADE_ROLLBACK_FAILED", "UPGRADE_GATEWAY_RESTORE_FAILED":
+		return true
+	default:
+		return false
+	}
 }
 
 func recoverFactoryReset(root, stateDir string, t *transaction, launcher string) error {
@@ -2566,6 +2616,48 @@ func cleanupCommittedArtifacts(root, packagePath string, t *transaction) error {
 		return fmt.Errorf("remove committed upgrade artifacts: %w", err)
 	}
 	return nil
+}
+
+// Failed transactions retain their files while recovery is still possible.
+// Once rollback is complete, or a failure occurred before replacement began,
+// stage and backup contents are dead data and may be removed safely.
+func cleanupDiscardedTransactionArtifacts(root, stateDir string, t *transaction) {
+	if t == nil || !validRequestedTransactionID(t.ID) {
+		return
+	}
+	if t.Phase != "rolled_back" && !(t.Phase == "failed" && t.ErrorCode == "UPGRADE_VALIDATION_FAILED") {
+		return
+	}
+	transactionDir := filepath.Join(root, ".upgrade", t.ID)
+	if !inside(root, transactionDir) {
+		return
+	}
+	if err := os.RemoveAll(transactionDir); err != nil {
+		t.CleanupWarning = true
+		_ = saveTransaction(stateDir, t)
+		appendTransactionLog(stateDir, &transaction{ID: t.ID, Phase: "cleanup_warning", ErrorCode: "UPGRADE_CLEANUP_FAILED"})
+	}
+}
+
+// cleanupTerminalFailureArtifacts always removes the controlled uploaded
+// archive after an installation has failed: recovery never executes a package
+// a second time. Stage and backup data are removed only after rollback is
+// confirmed (or a pre-replacement validation failure), preserving evidence and
+// recovery material for every other failed state.
+func cleanupTerminalFailureArtifacts(root, stateDir, packagePath string, t *transaction) {
+	if t == nil || !validRequestedTransactionID(t.ID) {
+		return
+	}
+	if err := removeManagedImportedPackage(root, packagePath, t.ID); err != nil {
+		t.CleanupWarning = true
+		_ = saveTransaction(stateDir, t)
+		appendTransactionLog(stateDir, &transaction{ID: t.ID, Phase: "cleanup_warning", ErrorCode: "UPGRADE_CLEANUP_FAILED"})
+	}
+	cleanupDiscardedTransactionArtifacts(root, stateDir, t)
+}
+
+func managedImportedPackagePath(root, transactionID string) string {
+	return filepath.Join(root, ".upgrade", "incoming", transactionID+".zip")
 }
 
 // removeManagedImportedPackage removes only the two files allocated for this
@@ -2791,7 +2883,9 @@ func appendTransactionLog(state string, t *transaction) {
 		return
 	}
 	level := "INFO"
-	if t.Phase == "failed" || t.Phase == "rolled_back" || t.Phase == "cleanup_warning" || strings.HasPrefix(t.Phase, "start_rejected_") {
+	if t.Phase == "failed" || t.Phase == "rolled_back" || strings.HasPrefix(t.Phase, "start_rejected_") {
+		level = "ERROR"
+	} else if t.Phase == "cleanup_warning" {
 		level = "WARN"
 	}
 	_, _ = fmt.Fprintf(file, "%s [%s] transaction=%s phase=%s progress=%d error_code=%s errno=%d\n", time.Now().Format("2006-01-02 15:04:05"), level, t.ID, t.Phase, t.Progress, t.ErrorCode, t.SystemErrno)
@@ -2904,27 +2998,48 @@ func compareApplicationVersions(left, right string) (int, error) {
 }
 
 func saveInstalledRelease(state string, t *transaction, binary string) error {
+	return saveInstalledReleaseAtSequence(state, t, binary, t.ReleaseSequence)
+}
+
+// saveFactoryResetInstalledRelease records the verified factory runtime while
+// retaining the prior preserve sequence. A factory reset is an intentional
+// state reset, not a preserve-release installation, so its manifest sequence
+// must not block the next preserve package with that same first sequence.
+func saveFactoryResetInstalledRelease(state string, t *transaction, binary string, preserveSequence int64) error {
+	return saveInstalledReleaseAtSequence(state, t, binary, preserveSequence)
+}
+
+func saveInstalledReleaseAtSequence(state string, t *transaction, binary string, releaseSequence int64) error {
 	digest, err := fileSHA256(binary)
 	if err != nil {
 		return fmt.Errorf("hash installed web binary: %w", err)
 	}
 	record := installedRelease{
-		AppVersion: t.AppVersion, ReleaseSequence: t.ReleaseSequence, PackageSHA256: t.PackageSHA256,
+		AppVersion: t.AppVersion, ReleaseSequence: releaseSequence, PackageSHA256: t.PackageSHA256,
 		PayloadSHA256: t.PayloadSHA256, BinarySHA256: digest, InstalledAt: now(),
 	}
 	return saveInstalledReleaseRecord(state, record)
 }
 
 func restoreInstalledRelease(state string, previous *installedRelease, sequence int64, binary string) error {
+	if previous == nil {
+		// A full Deb establishes the baseline in deb-release.json. Do not turn a
+		// failed first offline upgrade into a malformed offline-release record;
+		// factory-reset must continue to read the Deb version afterwards.
+		for _, name := range []string{"installed-release.json", "installed-release-public.json"} {
+			if err := os.Remove(filepath.Join(state, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("remove restored offline release record: %w", err)
+			}
+		}
+		return syncDir(state)
+	}
 	digest, err := fileSHA256(binary)
 	if err != nil {
 		return fmt.Errorf("hash restored web binary: %w", err)
 	}
-	record := installedRelease{ReleaseSequence: sequence, BinarySHA256: digest, InstalledAt: now()}
-	if previous != nil {
-		record = *previous
-		record.BinarySHA256 = digest
-	}
+	record := *previous
+	record.ReleaseSequence = sequence
+	record.BinarySHA256 = digest
 	return saveInstalledReleaseRecord(state, record)
 }
 

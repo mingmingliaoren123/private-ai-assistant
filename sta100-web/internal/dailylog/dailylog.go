@@ -23,8 +23,10 @@ var names = map[string]bool{
 }
 var datedLog = regexp.MustCompile(`^(a100-web|openclaw-gateway|openclaw-init|desktop-launch|openclaw-restore)(-legacy)?-(\d{4}-\d{2}-\d{2})(\.\d+)?\.log$`)
 var nativeLog = regexp.MustCompile(`^openclaw-(\d{4}-\d{2}-\d{2})(\.\d+)?\.log$`)
-var legacyTimestamp = regexp.MustCompile(`^(?:\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+`)
-var logLevel = regexp.MustCompile(`(?i)\b(DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL)\b`)
+var legacyTimestamp = regexp.MustCompile(`^(?:\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}(?:\s+|T)\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+`)
+var leadingBracketLevel = regexp.MustCompile(`(?i)^\s*\[(DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL)\]\s*`)
+var leadingWordLevel = regexp.MustCompile(`(?i)^\s*(DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL)(?:\s*[:\-]\s*|\s+)`)
+var componentLevel = regexp.MustCompile(`(?i)^(\s*(?:\[[^\]\r\n]+\]\s*)+)(DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL)\s*:\s*`)
 
 func ensureDir(dir string) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -341,17 +343,29 @@ func formatLogLine(now time.Time, line string) string {
 	line = strings.TrimSuffix(line, "\r")
 	line = legacyTimestamp.ReplaceAllString(line, "")
 	level := "INFO"
-	if match := logLevel.FindStringSubmatch(line); len(match) > 1 {
-		level = strings.ToUpper(match[1])
-		if level == "WARNING" {
-			level = "WARN"
-		}
+	if match := leadingBracketLevel.FindStringSubmatch(line); len(match) > 1 {
+		level = normalizeLevel(match[1])
+		line = line[len(match[0]):]
+	} else if match := leadingWordLevel.FindStringSubmatch(line); len(match) > 1 {
+		level = normalizeLevel(match[1])
+		line = line[len(match[0]):]
+	} else if match := componentLevel.FindStringSubmatch(line); len(match) > 2 {
+		level = normalizeLevel(match[2])
+		line = match[1] + line[len(match[0]):]
 	}
 	formatted := fmt.Sprintf("%s [%s] %s", now.Format("2006-01-02 15:04:05"), level, line)
 	if hasNewline {
 		return formatted + "\n"
 	}
 	return formatted
+}
+
+func normalizeLevel(level string) string {
+	level = strings.ToUpper(level)
+	if level == "WARNING" {
+		return "WARN"
+	}
+	return level
 }
 
 // Stream drains stdout/stderr without imposing line-length limits. A logging

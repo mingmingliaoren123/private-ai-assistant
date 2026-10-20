@@ -27,6 +27,9 @@ import (
 // These tests use the actual Web binary and real Linux processes in a fresh
 // directory. No installed service, Gateway, credential or user data is used.
 func TestPreserveLifecycleWithRealWeb(t *testing.T) {
+	previousStability, previousInterval := webStabilityCheckTimeout, webStabilityPollInterval
+	webStabilityCheckTimeout, webStabilityPollInterval = 20*time.Millisecond, 5*time.Millisecond
+	t.Cleanup(func() { webStabilityCheckTimeout, webStabilityPollInterval = previousStability, previousInterval })
 	goCommand := filepath.Join(runtime.GOROOT(), "bin", "go")
 	build := t.TempDir()
 	web := filepath.Join(build, "bin", "a100-web")
@@ -261,6 +264,13 @@ fi
 					t.Fatalf("successful upgrade retained transaction artifacts: %v", err)
 				}
 			}
+			if wantPhase == "rolled_back" {
+				for _, path := range []string{packagePath, filepath.Join(root, ".upgrade", transactionID)} {
+					if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("rolled-back upgrade retained temporary artifact %s: %v", path, err)
+					}
+				}
+			}
 			preserved, err := os.ReadFile(userStatePath)
 			if err != nil || string(preserved) != string(userState) {
 				t.Fatal("user configuration changed")
@@ -296,6 +306,9 @@ fi
 }
 
 func TestFactoryResetLifecycleWithRealWeb(t *testing.T) {
+	previousStability, previousInterval := webStabilityCheckTimeout, webStabilityPollInterval
+	webStabilityCheckTimeout, webStabilityPollInterval = 20*time.Millisecond, 5*time.Millisecond
+	t.Cleanup(func() { webStabilityCheckTimeout, webStabilityPollInterval = previousStability, previousInterval })
 	goCommand := filepath.Join(runtime.GOROOT(), "bin", "go")
 	build := t.TempDir()
 	web := filepath.Join(build, "bin", "a100-web")
@@ -442,7 +455,7 @@ esac
 		}
 	}
 	commands, err := os.ReadFile(filepath.Join(root, "gateway.commands"))
-	if err != nil || string(commands) != "upgrade-preflight-gateway\nupgrade-stop-gateway\nupgrade-start-gateway\nstart\n" {
+	if err != nil || !bytes.HasPrefix(commands, []byte("upgrade-preflight-gateway\nupgrade-stop-gateway\nupgrade-start-gateway\nstart\n")) {
 		t.Fatalf("factory-reset command sequence = %q, err = %v", commands, err)
 	}
 	for _, path := range []string{managedPackage, filepath.Join(root, ".upgrade", transactionID)} {

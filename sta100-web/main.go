@@ -78,7 +78,7 @@ func main() {
 	}
 	if *upgradeValidate {
 		if err := validateUpgradeCandidate(); err != nil {
-			log.Printf("offline upgrade validation failed: %v", err)
+			log.Printf("[ERROR] offline upgrade validation failed: %v", err)
 			os.Exit(1)
 		}
 		log.Printf("offline upgrade validation passed")
@@ -88,7 +88,7 @@ func main() {
 	openClaw := newOpenClawService()
 	if !*upgradeStart {
 		if err := openClaw.service.RepairConfiguredProviderModels(); err != nil {
-			log.Printf("OpenClaw model configuration repair warning: %v", err)
+			log.Printf("[WARN] OpenClaw model configuration repair warning: %v", err)
 		}
 	}
 	// Preserve upgrades must only validate the existing schema. A factory reset
@@ -103,7 +103,7 @@ func main() {
 	business := newBusinessAPI(store, openClaw)
 	if !*upgradeStart {
 		if err := business.writeOpenClawMailContext(); err != nil {
-			log.Printf("OpenClaw mail context bootstrap warning: %v", err)
+			log.Printf("[WARN] OpenClaw mail context bootstrap warning: %v", err)
 		}
 	}
 	files := http.FileServer(http.FS(ui))
@@ -146,16 +146,30 @@ func main() {
 	server := &http.Server{Addr: *addr, Handler: requestLog(securityHeaders(upgradeGate(mux)))}
 	shutdownSignals := make(chan os.Signal, 1)
 	signal.Notify(shutdownSignals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(shutdownSignals)
+	serverErrors := make(chan error, 1)
 	go func() {
-		<-shutdownSignals
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		if err := server.Shutdown(shutdownCtx); err != nil {
-			log.Printf("A100 web service graceful shutdown warning: %v", err)
-		}
+		serverErrors <- server.ListenAndServe()
 	}()
-	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatal(err)
+	select {
+	case err := <-serverErrors:
+		if !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	case <-shutdownSignals:
+		// The upgrade helper waits for this process to exit before replacing its
+		// executable. Wait for Shutdown as well, so accepted writes are drained
+		// or explicitly timed out before the process reports itself stopped.
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		err := server.Shutdown(shutdownCtx)
+		cancel()
+		if err != nil {
+			log.Printf("[WARN] A100 web service graceful shutdown warning: %v", err)
+			_ = server.Close()
+		}
+		if listenErr := <-serverErrors; listenErr != nil && !errors.Is(listenErr, http.ErrServerClosed) {
+			log.Printf("[WARN] A100 web service shutdown warning: %v", listenErr)
+		}
 	}
 }
 

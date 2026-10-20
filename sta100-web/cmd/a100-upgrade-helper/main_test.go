@@ -198,6 +198,34 @@ func TestHealthCheckRejectsUnrelatedListener(t *testing.T) {
 	}
 }
 
+func TestServiceStabilityChecksWebAndGatewayOwnership(t *testing.T) {
+	previousTimeout, previousInterval := webStabilityCheckTimeout, webStabilityPollInterval
+	webStabilityCheckTimeout, webStabilityPollInterval = 15*time.Millisecond, time.Millisecond
+	t.Cleanup(func() { webStabilityCheckTimeout, webStabilityPollInterval = previousTimeout, previousInterval })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintln(w, `{"status":"ok","service":"a100-web"}`)
+	}))
+	defer server.Close()
+	root := t.TempDir()
+	state := filepath.Join(root, ".upgrade", "state")
+	if err := os.MkdirAll(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	launcher := filepath.Join(root, "launcher.sh")
+	commands := filepath.Join(root, "commands")
+	if err := os.WriteFile(launcher, []byte("#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$A100_TEST_COMMANDS\"\ntest \"$1\" = upgrade-preflight-gateway\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("A100_TEST_COMMANDS", commands)
+	tx := transaction{ID: "0123456789abcdef01234567", WebUser: "test-user"}
+	if err := waitForServiceStability(root, state, server.URL, launcher, &tx, true); err != nil {
+		t.Fatalf("waitForServiceStability() = %v", err)
+	}
+	if raw, err := os.ReadFile(commands); err != nil || !strings.Contains(string(raw), "upgrade-preflight-gateway") {
+		t.Fatalf("Gateway ownership was not rechecked: %q, %v", raw, err)
+	}
+}
+
 func TestRecoveryDoesNotRaceAnActiveHelper(t *testing.T) {
 	root := t.TempDir()
 	state := filepath.Join(root, ".upgrade", "state")
@@ -339,6 +367,22 @@ func TestFactoryResetRecoveryKeepsGatewayFailureRetryable(t *testing.T) {
 	}
 }
 
+func TestPreserveRecoveryRetriesGatewayRestoreFailure(t *testing.T) {
+	for _, test := range []struct {
+		code string
+		want bool
+	}{
+		{"UPGRADE_GATEWAY_RESTORE_FAILED", true},
+		{"UPGRADE_ROLLBACK_FAILED", true},
+		{"UPGRADE_OLD_WEB_RESTART_FAILED", true},
+		{"UPGRADE_VALIDATION_FAILED", false},
+	} {
+		if got := preserveRecoveryRetryable(transaction{Phase: "failed", ErrorCode: test.code}); got != test.want {
+			t.Fatalf("preserveRecoveryRetryable(%q) = %t, want %t", test.code, got, test.want)
+		}
+	}
+}
+
 func TestRequestedTransactionIDValidation(t *testing.T) {
 	if !validRequestedTransactionID("0123456789abcdef01234567") {
 		t.Fatal("valid upload identifier was rejected")
@@ -385,7 +429,7 @@ func TestSaveTransactionWritesRedactedHelperLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := string(content)
-	for _, want := range []string{"[WARN]", "transaction=0123456789abcdef01234567", "phase=failed", "error_code=UPGRADE_VALIDATION_FAILED"} {
+	for _, want := range []string{"[ERROR]", "transaction=0123456789abcdef01234567", "phase=failed", "error_code=UPGRADE_VALIDATION_FAILED"} {
 		if !strings.Contains(log, want) {
 			t.Fatalf("helper log %q does not include %q", log, want)
 		}
@@ -455,6 +499,96 @@ func TestFailedImportCleanupRemovesOnlyManagedImportArtifacts(t *testing.T) {
 	}
 	if _, err := os.Stat(transactionDir); err != nil {
 		t.Fatalf("failure evidence directory was removed: %v", err)
+	}
+}
+
+func TestDiscardedTransactionCleanupOnlyRemovesSafeTerminalArtifacts(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(root, ".upgrade", "state")
+	const id = "0123456789abcdef01234567"
+	transactionDir := filepath.Join(root, ".upgrade", id)
+	if err := os.MkdirAll(transactionDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(transactionDir, "backup"), []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cleanupDiscardedTransactionArtifacts(root, state, &transaction{ID: id, Phase: "rolled_back"})
+	if _, err := os.Stat(transactionDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("rolled-back transaction artifacts remain: %v", err)
+	}
+	if err := os.MkdirAll(transactionDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cleanupDiscardedTransactionArtifacts(root, state, &transaction{ID: id, Phase: "failed", ErrorCode: "UPGRADE_GATEWAY_RESTORE_FAILED"})
+	if _, err := os.Stat(transactionDir); err != nil {
+		t.Fatalf("recoverable transaction artifacts were removed: %v", err)
+	}
+}
+
+func TestRestoreInstalledReleaseReturnsToDebBaseline(t *testing.T) {
+	state := t.TempDir()
+	binary := filepath.Join(t.TempDir(), "a100-web")
+	if err := os.WriteFile(binary, []byte("fixture"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"installed-release.json", "installed-release-public.json"} {
+		if err := os.WriteFile(filepath.Join(state, name), []byte(`{"appVersion":"1.0.1"}`), 0640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(state, "deb-release.json"), []byte(`{"debVersion":"1.0.0"}`), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreInstalledRelease(state, nil, 0, binary); err != nil {
+		t.Fatalf("restoreInstalledRelease() = %v", err)
+	}
+	for _, name := range []string{"installed-release.json", "installed-release-public.json"} {
+		if _, err := os.Stat(filepath.Join(state, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("offline release record %s was not removed: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(state, "deb-release.json")); err != nil {
+		t.Fatalf("Deb baseline was removed: %v", err)
+	}
+}
+
+func TestFactoryResetReleaseRecordKeepsPriorPreserveSequence(t *testing.T) {
+	state := t.TempDir()
+	binary := filepath.Join(t.TempDir(), "a100-web")
+	if err := os.WriteFile(binary, []byte("factory-runtime"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	factory := transaction{
+		Action: "factory-reset", AppVersion: "1.0.0", ReleaseSequence: 1,
+		PackageSHA256: "package", PayloadSHA256: "payload",
+	}
+	if err := saveFactoryResetInstalledRelease(state, &factory, binary, 0); err != nil {
+		t.Fatal(err)
+	}
+	record, err := loadInstalledRelease(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.ReleaseSequence != 0 {
+		t.Fatalf("factory reset consumed preserve sequence %d", record.ReleaseSequence)
+	}
+	if record.AppVersion != "1.0.0" || record.BinarySHA256 == "" {
+		t.Fatalf("factory runtime identity was not recorded: %+v", record)
+	}
+	if factory.ReleaseSequence <= record.ReleaseSequence {
+		t.Fatalf("first preserve sequence %d would be rejected after factory reset", factory.ReleaseSequence)
+	}
+
+	if err := saveFactoryResetInstalledRelease(state, &factory, binary, 7); err != nil {
+		t.Fatal(err)
+	}
+	record, err = loadInstalledRelease(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.ReleaseSequence != 7 {
+		t.Fatalf("factory reset did not retain prior preserve sequence: %d", record.ReleaseSequence)
 	}
 }
 
