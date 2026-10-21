@@ -22,7 +22,7 @@ MANAGED_AGENT_PLUGINS=()
 
 usage() {
   cat <<'EOF'
-Usage: package-offline-upgrade.sh --arch <arm64|amd64> --release-sequence <n> \
+Usage: package-offline-upgrade.sh --arch <arm64|amd64> [--release-sequence <n>] \
   --signing-key <ed25519-private-key.pem> --key-id <id> [options]
 
 Options:
@@ -56,7 +56,12 @@ done
 
 [[ "$ARCH" == arm64 || "$ARCH" == amd64 ]] || { echo "--arch must be arm64 or amd64" >&2; exit 2; }
 [[ "$ACTION" == preserve ]] || { echo "replace-runtime packages are intentionally blocked until their dedicated migration implementation is complete" >&2; exit 2; }
-[[ "$RELEASE_SEQUENCE" =~ ^[1-9][0-9]*$ ]] || { echo "--release-sequence must be a positive integer" >&2; exit 2; }
+DERIVED_RELEASE_SEQUENCE="$(a100_release_sequence "$VERSION")" || exit 2
+if [[ -n "$RELEASE_SEQUENCE" && "$RELEASE_SEQUENCE" != "$DERIVED_RELEASE_SEQUENCE" ]]; then
+  echo "--release-sequence $RELEASE_SEQUENCE does not match version $VERSION (expected $DERIVED_RELEASE_SEQUENCE)" >&2
+  exit 2
+fi
+RELEASE_SEQUENCE="$DERIVED_RELEASE_SEQUENCE"
 [[ "$PROFILE" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || { echo "invalid customer profile" >&2; exit 2; }
 [[ -r "$SIGNING_KEY" ]] || { echo "a readable Ed25519 --signing-key is required" >&2; exit 2; }
 [[ "$KEY_ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "a non-empty --key-id is required" >&2; exit 2; }

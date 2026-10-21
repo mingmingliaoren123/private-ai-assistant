@@ -39,7 +39,7 @@ A100_DEB_ARCH=amd64 ./scripts/package-profile.sh --profile huafu --format deb
 ./scripts/package-from-config.sh --config config/release-package.json
 ```
 
-配置集中定义 Deb 版本、目标架构、客户 profile，以及是否构建离线升级 ZIP、升级包版本、发布序号和签名密钥。Deb 与离线升级包允许使用不同版本：入口会在临时源码副本中分别写入对应 `version`，不会修改当前工作区的根目录 `version`，也不会改变原有 `package-deb.sh`、`package-offline-upgrade.sh` 或 `package-profile.sh` 的行为。
+配置集中定义 Deb 版本、目标架构、客户 profile，以及是否构建离线升级 ZIP、升级包版本和签名密钥。`releaseSequence` 不再配置，入口根据每个升级包版本自动计算，文件名、签名清单和校验结果使用同一个推导值。Deb 与离线升级包允许使用不同版本：入口会在临时源码副本中分别写入对应 `version`，不会修改当前工作区的根目录 `version`，也不会改变原有 `package-deb.sh`、`package-offline-upgrade.sh` 或 `package-profile.sh` 的行为。
 
 `offlineUpgrade.pluginUpdates` 是受管智能体插件的显式升级开关。例如当前配置中的 `"a100-mail": true` 表示离线 ZIP 同时更新 A100 Web、随包 `a100-mail` 源和运行副本；设置为 `false` 或移除该项时，ZIP 只更新 A100 Web，目标设备上的该插件完全保留。新增其它应用插件时，先在 `config/managed-agent-plugins.json` 登记其固定源目录和运行副本目录，再在 `pluginUpdates` 中单独设为 `true`。这样发布人只为本次确有改动的插件开关更新，未改动插件不会被覆盖或触发 Gateway 重启。
 

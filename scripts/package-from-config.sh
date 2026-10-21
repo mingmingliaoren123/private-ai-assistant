@@ -80,6 +80,17 @@ const compareVersion = (left, right) => {
   for (let i = 0; i < 3; i += 1) if (a[i] !== b[i]) return a[i] - b[i];
   return 0;
 };
+const releaseSequenceFor = version => {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
+  if (!match) fail(`release sequence requires a stable major.minor.patch version: ${version}`);
+  const parts = match.slice(1).map(Number);
+  if (parts.some(value => !Number.isSafeInteger(value) || value > 999)) {
+    fail(`release version components must be <= 999: ${version}`);
+  }
+  const sequence = parts[0] * 1000000 + parts[1] * 1000 + parts[2];
+  if (!Number.isSafeInteger(sequence) || sequence < 1) fail(`release version produces an invalid sequence: ${version}`);
+  return sequence;
+};
 const pluginId = value => typeof value === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(value);
 const selectedPluginUpdates = upgrade => {
   const legacy = upgrade.managedAgentPlugins;
@@ -147,7 +158,8 @@ let offlineUpgrade = null;
 if (config.offlineUpgrade.enabled) {
   const upgrade = config.offlineUpgrade;
   if (!semver(upgrade.version)) fail('offlineUpgrade.version must be a semantic version');
-  if (!Number.isSafeInteger(upgrade.releaseSequence) || upgrade.releaseSequence < 1) fail('offlineUpgrade.releaseSequence must be a positive integer');
+  const releaseSequence = releaseSequenceFor(upgrade.version);
+  if (Object.prototype.hasOwnProperty.call(upgrade, 'releaseSequence')) fail('offlineUpgrade.releaseSequence is derived from offlineUpgrade.version; remove the field');
   if (upgrade.policy !== 'preserve') fail('offlineUpgrade.policy must be preserve');
 	const managedAgentPlugins = selectedPluginUpdates(upgrade);
   if (!keyId(upgrade.signingKeyId)) fail('offlineUpgrade.signingKeyId is invalid');
@@ -169,11 +181,11 @@ if (config.offlineUpgrade.enabled) {
   offlineUpgrade = {
     enabled: true,
     version: upgrade.version,
-    releaseSequence: upgrade.releaseSequence,
+    releaseSequence,
     signingKeyId: upgrade.signingKeyId,
     signingKeyPath: path.resolve(upgrade.signingKeyPath),
     managedAgentPlugins,
-    filename: `a100-private-ai-assistant-${upgrade.version}-${deb.customerProfile}-linux-${deb.architecture}-upgrade-${upgrade.releaseSequence}.zip`
+    filename: `a100-private-ai-assistant-${upgrade.version}-${deb.customerProfile}-linux-${deb.architecture}-upgrade-${releaseSequence}.zip`
   };
 }
 
@@ -181,7 +193,8 @@ let factoryReset = null;
 if (config.factoryReset?.enabled) {
   const reset = config.factoryReset;
   if (!semver(reset.version)) fail('factoryReset.version must be a semantic version');
-  if (!Number.isSafeInteger(reset.releaseSequence) || reset.releaseSequence < 1) fail('factoryReset.releaseSequence must be a positive integer');
+  const releaseSequence = releaseSequenceFor(reset.version);
+  if (Object.prototype.hasOwnProperty.call(reset, 'releaseSequence')) fail('factoryReset.releaseSequence is derived from factoryReset.version; remove the field');
   if (!keyId(reset.signingKeyId)) fail('factoryReset.signingKeyId is invalid');
   if (typeof reset.signingKeyPath !== 'string' || !path.isAbsolute(reset.signingKeyPath)) fail('factoryReset.signingKeyPath must be an absolute path');
   if (!deb) fail('factoryReset requires an enabled deb artifact so architecture and customer profile are explicit');
@@ -204,10 +217,10 @@ if (config.factoryReset?.enabled) {
   factoryReset = {
     enabled: true,
     version: reset.version,
-    releaseSequence: reset.releaseSequence,
+    releaseSequence,
     signingKeyId: reset.signingKeyId,
     signingKeyPath: path.resolve(reset.signingKeyPath),
-    filename: `a100-private-ai-assistant-${reset.version}-${deb.customerProfile}-linux-${deb.architecture}-factory-reset-${reset.releaseSequence}.zip`
+    filename: `a100-private-ai-assistant-${reset.version}-${deb.customerProfile}-linux-${deb.architecture}-factory-reset-${releaseSequence}.zip`
   };
 }
 

@@ -18,7 +18,7 @@ OUTPUT_DIR="$ROOT/release"
 
 usage() {
   cat >&2 <<'EOF'
-Usage: package-factory-reset.sh --arch <arm64|amd64> --profile <id> --release-sequence <n>
+Usage: package-factory-reset.sh --arch <arm64|amd64> --profile <id> [--release-sequence <n>]
        --signing-key <Ed25519 PEM> --key-id <id> --release-dir <built release> [--output-dir <dir>]
 
 Creates a destructive factory-reset offline package. The package contains only
@@ -42,7 +42,12 @@ done
 
 [[ "$ARCH" == arm64 || "$ARCH" == amd64 ]] || { echo "--arch must be arm64 or amd64" >&2; exit 2; }
 [[ "$PROFILE" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || { echo "invalid --profile" >&2; exit 2; }
-[[ "$RELEASE_SEQUENCE" =~ ^[1-9][0-9]*$ ]] || { echo "--release-sequence must be a positive integer" >&2; exit 2; }
+DERIVED_RELEASE_SEQUENCE="$(a100_release_sequence "$VERSION")" || exit 2
+if [[ -n "$RELEASE_SEQUENCE" && "$RELEASE_SEQUENCE" != "$DERIVED_RELEASE_SEQUENCE" ]]; then
+  echo "--release-sequence $RELEASE_SEQUENCE does not match version $VERSION (expected $DERIVED_RELEASE_SEQUENCE)" >&2
+  exit 2
+fi
+RELEASE_SEQUENCE="$DERIVED_RELEASE_SEQUENCE"
 [[ "$KEY_ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "invalid --key-id" >&2; exit 2; }
 [[ -r "$SIGNING_KEY" ]] || { echo "a readable Ed25519 --signing-key is required" >&2; exit 2; }
 [[ -d "$RELEASE_DIR" && ! -L "$RELEASE_DIR" ]] || { echo "--release-dir must be a real release directory" >&2; exit 2; }

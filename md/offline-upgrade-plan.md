@@ -31,7 +31,7 @@
 - `scripts/deploy-local-release.sh` 编译 `sta100-web` 时从该文件写入应用版本；不接受环境变量覆盖版本。
 - `package-deb.sh`、`package-release.sh`、`package-zip.sh` 和客户打包入口生成的包名均从该文件读取版本。
 - 离线升级包的 `manifest.appVersion` 必须等于构建时读取的 `version` 值；打包器发现两者不一致时必须失败。
-- `releaseSequence` 仍与产品版本分离，负责单调递增、防重复导入和反降级；修改 `version` 不自动改变 `releaseSequence`。
+- `releaseSequence` 由稳定的 `major.minor.patch` 版本自动推导（`major*1000000 + minor*1000 + patch`，每段不超过 999），负责单调递增、防重复导入和反降级；打包配置不得手工填写该字段。
 
 版本文件只允许单行语义版本，例如 `1.0.0` 或 `1.0.1-rc.1`。发布前先更新 `version`，再执行构建与签名；不得手工修改生成包名或清单中的版本字段。
 
@@ -282,7 +282,7 @@ a100-offline-upgrade.zip
 
 `preserveState` 必须为 `true`。该值用于明确包的安全契约，不允许通过打包参数设为 `false`。是否替换 OpenClaw 只由 `action` 决定。
 
-`appVersion` 必须由项目根目录 `version` 文件读取，升级包必须另有单调递增且签名保护的 `releaseSequence`，用于识别新旧包、重复导入和降级操作。
+`appVersion` 必须由项目根目录 `version` 文件读取，升级包的 `releaseSequence` 必须由该稳定版本自动推导并签名，用于识别新旧包、重复导入和降级操作。
 
 `stateMigrations` 是升级包对状态影响的显式声明。无状态变更时 `planId` 必须为 `none`；存在变更时必须指定受支持的来源和目标状态版本。该字段与包内容一起签名，Helper 必须在停机前确认本机已安装的升级引擎支持该 `planId`，否则拒绝升级。
 
@@ -297,7 +297,7 @@ a100-offline-upgrade.zip
 - Web 上传阶段与 Helper 安装阶段均须独立验签、校验归档结构与摘要。Web 的校验结果不能成为 Helper 信任上传文件的依据。
 - `runtimeRequirements` 至少约束 Linux、Node.js 主次版本、架构以及 `replace-runtime` 所需的原生模块 ABI。系统 Node.js、文件系统或运行用户不满足要求时，在停机前失败。
 - 包格式采用严格白名单。`preserve` 仅允许 `payload/app/a100-web`；`replace-runtime` 仅允许声明的应用二进制和 OpenClaw 归档/布局/摘要。未知顶层文件、未声明文件、特殊文件、硬链接及不在布局清单中的符号链接全部拒绝。
-- `releaseSequence` 对应唯一的包 SHA-256。已接受相同序号时，只有包摘要完全一致才可作为幂等重试；相同序号但摘要不同必须拒绝。确需重新发布时必须使用新的 `releaseSequence`，不得以“修复重装”覆盖该规则。
+- `releaseSequence` 由 `appVersion` 确定性推导并对应唯一的包 SHA-256。已接受相同序号时，只有包摘要完全一致才可作为幂等重试；相同序号但摘要不同必须拒绝。修复同一版本的包不能伪造新序号，必须先发布新的应用版本。
 - `replace-runtime` 必须在签名布局中同时列出 `openclaw/`、`preinstalled-channel-plugins/`、受管插件所有权清单及其相互引用的符号链接；Helper 在暂存根视图和覆盖后的原目录均执行解析校验。任何运行时文件需要在启动后由脚本改写时，包必须拒绝生成。
 - 仅当 `openclawPolicy.action` 为 `preserve` 时才允许出现 `preserveCompatibility`；其两个契约范围均须明确且可由当前 Gateway 读取验证。当前 Gateway 不支持版本暴露、目标 Web 不支持该协议，或本地工具含有未定义幂等语义的副作用操作时，打包器和 Helper 均必须拒绝 `preserve`。
 - `preserve` 必须同时校验 `stateMigrations.planId == "none"`、来源/目标数据库 schema 相同；任一不满足即拒绝。`replace-runtime` 才允许声明受支持的状态迁移计划和不同的目标 schema。

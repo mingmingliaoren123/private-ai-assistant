@@ -1807,12 +1807,32 @@ function renderPage() {
   const renderers = { overview: renderOverview, agents: renderAgents, customers: renderCustomers, leads: renderLeads, quotes: renderQuotes, orders: renderOrders, documents: renderDocuments, products: renderProducts, suppliers: renderSuppliers, database: renderDatabase, news: renderNews, settings: renderSettings,
     model: () => renderSettingsContent('model'), channels: () => renderSettingsContent('channels'), apps: renderAppsPage, email: () => renderSettingsContent('email'), backup: () => renderSettingsContent('backup'), system: () => renderSettingsContent('system'), upgrade: () => renderSettingsContent('upgrade') };
   document.getElementById('pageRoot').innerHTML = renderers[state.page]();
+  normalizeModuleHeading();
   applyIcons();
   applyEnglishUI(document.getElementById('pageRoot'));
   syncSetupProgress();
   syncOpenClawTopbarEntry();
   syncOpenClawGatePrompt();
   wirePageSpecific();
+}
+
+function normalizeModuleHeading() {
+  const modules = {
+    model: { zh: '模型设置', en: 'LLM Settings' },
+    channels: { zh: '通道绑定', en: 'Channel Binding' },
+    apps: { zh: '应用', en: 'Application' },
+    settings: { zh: '设置', en: 'Settings' },
+    system: { zh: '系统信息', en: 'System Info' },
+    upgrade: { zh: '升级', en: 'Upgrade' },
+    email: { zh: '邮箱智能体', en: 'Email Agent' },
+    backup: { zh: '智能体数据备份', en: 'Agent Backup' },
+  };
+  const module = modules[state.page];
+  if (!module) return;
+  const heading = document.querySelector('#pageRoot > .panel > .panel-head h2, #pageRoot > .panel > .panel-head h3');
+  if (!heading) return;
+  heading.classList.add('module-title');
+  heading.replaceChildren(document.createTextNode(text(module.zh, module.en)));
 }
 
 function automationByKey(key) {
@@ -3805,11 +3825,8 @@ function schedulerFinalDetail(job, finalStatus) {
 function renderModelSettings() {
   const data = state.openClawModels;
   const configuredModelList = getConfiguredModelList();
-  const catalogModels = getModelCatalog();
   const current = currentDefaultModelKey();
-  const configuredKeys = configuredModelKeySet();
   const testedCount = configuredModelList.filter(model=>model.lastTestStatus==='passed').length;
-  const unconfiguredCount = catalogModels.filter(model=>!configuredKeys.has(model.key)).length;
   const defaultReady = isCurrentDefaultModelUsable();
   const heroStatus = defaultReady
     ? text(`默认模型已通过真实测试：${current}`, `Default model verified: ${current}`)
@@ -3830,7 +3847,7 @@ function renderModelSettings() {
         <button class="button primary" data-action="model-draft-new">${icon('plus')}${text('添加 OpenClaw 模型', 'Add LLM Model')}</button>
       </div>
       <div class="model-list-shell">
-        <div class="model-list-head"><strong>${text('OpenClaw 模型配置', 'OpenClaw model configurations')}</strong><span>${text(`${configuredModelList.length} 个已保存 · ${testedCount} 个测试通过 · ${unconfiguredCount} 个待配置`, `${configuredModelList.length} saved · ${testedCount} tested · ${unconfiguredCount} unconfigured`)}</span></div>
+        <div class="model-list-head"><strong>${text('OpenClaw 模型配置', 'OpenClaw model configurations')}</strong><span>${text(`${configuredModelList.length} 个已保存 · ${testedCount} 个测试通过`, `${configuredModelList.length} saved · ${testedCount} tested`)}</span></div>
         <div class="model-status-list model-status-list-wide">${configuredModelList.map(model=>renderConfiguredModelRow(model,current)).join('')||`<div class="empty-state compact-empty"><p>${text('当前还没有已配置模型。', 'No configured models yet.')}</p></div>`}</div>
       </div>
     </div>

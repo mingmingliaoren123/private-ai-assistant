@@ -995,6 +995,13 @@ func installPreserve(packagePath, root, stateDir, keyFile string, webPID int, la
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 		return fail(stateDir, &t, readErr)
 	}
+	currentVersion, err := installedApplicationVersion(stateDir, previousRelease, readErr)
+	if err != nil {
+		return fail(stateDir, &t, err)
+	}
+	if err := requirePreserveVersion(v.Manifest.AppVersion, currentVersion); err != nil {
+		return fail(stateDir, &t, err)
+	}
 	installed := previousRelease.ReleaseSequence
 	if v.Manifest.ReleaseSequence <= installed {
 		return fail(stateDir, &t, fmt.Errorf("release sequence %d is not newer than installed sequence %d", v.Manifest.ReleaseSequence, installed))
@@ -2957,6 +2964,22 @@ func requireFactoryResetVersion(target, current string) error {
 	}
 	if comparison < 0 {
 		return fmt.Errorf("factory-reset target version %q is older than installed application version %q", target, current)
+	}
+	return nil
+}
+
+// requirePreserveVersion prevents a preserve package from replacing a newer
+// runtime with an older one after a factory reset. Release sequence protects
+// against replaying the same preserve package, while the application version
+// check protects against cross-path downgrades where a factory reset retained
+// the previous preserve sequence.
+func requirePreserveVersion(target, current string) error {
+	comparison, err := compareApplicationVersions(target, current)
+	if err != nil {
+		return err
+	}
+	if comparison <= 0 {
+		return fmt.Errorf("preserve target version %q must be newer than installed application version %q", target, current)
 	}
 	return nil
 }

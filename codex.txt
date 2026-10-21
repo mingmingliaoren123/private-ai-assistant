@@ -67,6 +67,7 @@ ssh -i /home/soft/zl/server/AVWAINFO.pem root@43.164.128.239
 sk-cp-wnRFk35f7vsK5SY6bcwYcRUrMRKgdjjsNdTzeQSFQXqWN_O8O40ue2oewAXzxx_pa29ToCs8IcZH4mQLn9SMxjr1vIuxDfkDk5t-1yWC5QFFzRibIQDZgr8
 
 sk-bc370eb433a94d058f989a5e0519aa89
+sk-276651ab4e65492d9599c75b57925e0e
 
 当前 Receiving mail 页面要填的
 
@@ -90,35 +91,18 @@ SMTP port	自动会变成 465（如果没自动变就手动填）
 
 sk-api-JKRbc_-BvjSoVLl21Tl2c1oZZSVACX-2PdUxf4eUHBsZVA2sPvvCGoMPycKY4P8meHCIdWhdQri0wpf_SniCsnpq3zaPdDt8ZZMX-K3KjVrAJeYsKjYUY7o
 
-邮箱账号
-avwainfo@avwa.com.cn
-配置来源
-Claws Mail
-IMAP
-p401.chinaemail.cn:143
-SMTP
-s401.chinaemail.cn:465
-授权码
-6621d2b5so398E0w
 
-新增阿里云邮箱
+新增阿里企业邮箱
 账号：guishaoxiong@avwainfo.com
 协议类型
 服务器地址
 服务器端口（SSL加密 - 推荐）
-服务器端口（非加密）
 IMAP（收信）
 imap.qiye.aliyun.com
 993
-143
-POP3（收信）
-pop.qiye.aliyun.com
-995
-110
 SMTP（发信）
 smtp.qiye.aliyun.com
 465
-25
 tLzC1OsUWRfwKj7G
 
 
@@ -128,3 +112,18 @@ Secret
 LHC3nDFGNbnfDaU1G17GlDk9m5IbaYRmVoA2ZK1XXv2
 botID
 aibJRwURUd8_1C-WLO4ab4lSFD4fEcKpcTH
+
+将文件/home/soft/周会/2026/10月/23.md中的今天早会内容通过邮件发送，主题为2026-10-20早会
+抄送给
+chenliangzhou@avwainfo.com
+发送给
+chenyueyu@avwainfo.com
+fengjianming@avwainfo.com
+liubeiyuan@avwainfo.com
+
+
+通过邮件发送，主题为早会测试，内容为测试
+抄送给
+chenyueyu@avwainfo.com
+发送给
+liubeiyuan@avwainfo.com

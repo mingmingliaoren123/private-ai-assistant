@@ -74,6 +74,12 @@ func TestPreserveLifecycleWithRealWeb(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(state, "installation.json"), identity, 0600); err != nil {
 				t.Fatal(err)
 			}
+			// A preserve upgrade on a freshly installed Deb uses the Deb release
+			// record as its current application-version baseline. Keep the
+			// lifecycle fixture equivalent to that installed state.
+			if err := os.WriteFile(filepath.Join(state, "deb-release.json"), []byte(`{"debVersion":"1.0.0"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
 
 			databasePath := filepath.Join(root, "data", "sta100.db")
 			db, err := sql.Open("sqlite", databasePath)

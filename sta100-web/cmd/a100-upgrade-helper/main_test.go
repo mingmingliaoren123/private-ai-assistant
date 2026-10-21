@@ -81,6 +81,45 @@ func TestFactoryResetVersionCompatibility(t *testing.T) {
 	}
 }
 
+func TestPreserveVersionCompatibility(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		current string
+		target  string
+		wantErr bool
+	}{
+		{name: "newer target is permitted", current: "1.0.0", target: "1.0.1"},
+		{name: "same target is rejected", current: "1.0.1", target: "1.0.1", wantErr: true},
+		{name: "older target after factory reset is rejected", current: "1.0.2", target: "1.0.1", wantErr: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := requirePreserveVersion(test.target, test.current)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("requirePreserveVersion(%q, %q) error = %v, want error=%v", test.target, test.current, err, test.wantErr)
+			}
+		})
+	}
+}
+
+func TestFactoryResetThenLowerPreserveIsRejected(t *testing.T) {
+	state := t.TempDir()
+	binary := filepath.Join(t.TempDir(), "a100-web")
+	if err := os.WriteFile(binary, []byte("factory-runtime"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	factory := transaction{Action: "factory-reset", AppVersion: "1.0.2", ReleaseSequence: 1000002}
+	if err := saveFactoryResetInstalledRelease(state, &factory, binary, 1000000); err != nil {
+		t.Fatalf("saveFactoryResetInstalledRelease() = %v", err)
+	}
+	installed, err := loadInstalledRelease(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := requirePreserveVersion("1.0.1", installed.AppVersion); err == nil {
+		t.Fatal("preserve package lower than factory-reset runtime was accepted")
+	}
+}
+
 func TestInstalledApplicationVersionUsesOfflineReleaseBeforeDebBaseline(t *testing.T) {
 	state := t.TempDir()
 	installed := installedRelease{AppVersion: "1.0.2"}

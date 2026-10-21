@@ -14,3 +14,25 @@ a100_project_version() {
   }
   printf '%s\n' "$value"
 }
+
+# Derive the monotonic offline-release sequence from the public application
+# version.  Keeping this calculation in one helper prevents package scripts
+# from assigning unrelated sequence numbers to the same release line.
+a100_release_sequence() {
+  local value="$1" major minor patch
+  [[ "$value" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || {
+    echo "release sequence requires a stable major.minor.patch version: $value" >&2
+    return 1
+  }
+  major="${BASH_REMATCH[1]}"
+  minor="${BASH_REMATCH[2]}"
+  patch="${BASH_REMATCH[3]}"
+  major="$((10#$major))"
+  minor="$((10#$minor))"
+  patch="$((10#$patch))"
+  (( major <= 999 && minor <= 999 && patch <= 999 )) || {
+    echo "release version components must be <= 999: $value" >&2
+    return 1
+  }
+  printf '%d\n' "$((major * 1000000 + minor * 1000 + patch))"
+}
