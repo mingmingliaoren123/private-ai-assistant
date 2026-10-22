@@ -27,6 +27,10 @@ func (a *businessAPI) testModelConfigurationNative(w http.ResponseWriter, r *htt
 		return
 	}
 	normalizeModelMutationRequest(&request)
+	// Preserve where the credentials came from before loading the saved key.
+	// The Test action intentionally submits an empty key when it should verify
+	// an already-saved configuration.
+	usesSavedCredentials := request.APIKey == ""
 	if err := a.openClaw.service.RequireGatewayReady(r.Context()); err != nil {
 		writeOpenClawError(w, err)
 		return
@@ -95,8 +99,8 @@ func (a *businessAPI) testModelConfigurationNative(w http.ResponseWriter, r *htt
 		return
 	}
 
-	// Testing is deliberately side-effect free. Provider credentials, plugins,
-	// model allow-lists and Gateway state are changed only by the Save action.
+	// The provider probe itself does not mutate configuration. A successful
+	// probe may promote an already-saved model only when no default is set.
 	response["model"] = request.Model
 	response["generationOK"] = true
 	response["providerProbe"] = probeEndpoint
@@ -106,7 +110,66 @@ func (a *businessAPI) testModelConfigurationNative(w http.ResponseWriter, r *htt
 	response["durationMs"] = time.Since(started).Milliseconds()
 	a.store.audit(r.Context(), "test", "setting", "model", requestOperator(r), map[string]any{"model": request.Model, "ok": true, "durationMs": response["durationMs"]})
 	a.saveModelTestState(r.Context(), request.Model, true, modelRealProbeSuccessMessage)
+	defaultSet := false
+	syncStatus := orchestrator.ModelSyncStatus{}
+	var defaultErr error
+	if shouldPromoteTestedModelAsFirstDefault(modelsBefore, request.Model, usesSavedCredentials) {
+		defaultSet, syncStatus, defaultErr = a.promoteTestedModelAsFirstDefault(ctx, request.Model, request.Provider)
+	}
+	if defaultSet {
+		response["defaultModelSet"] = true
+		response["defaultModel"] = request.Model
+		response["gatewaySyncState"] = syncStatus.State
+		if syncStatus.Error != "" {
+			response["gatewaySyncError"] = syncStatus.Error
+		}
+		a.store.audit(r.Context(), "update", "setting", "model", requestOperator(r), map[string]any{"model": request.Model, "defaultModel": true, "source": "successful-test"})
+	} else if defaultErr != nil {
+		response["defaultModelError"] = defaultErr.Error()
+	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+func shouldPromoteTestedModelAsFirstDefault(models orchestrator.Models, model string, usesSavedCredentials bool) bool {
+	model = strings.TrimSpace(model)
+	if !usesSavedCredentials || model == "" || strings.TrimSpace(models.DefaultModel) != "" || strings.TrimSpace(models.ResolvedDefault) != "" {
+		return false
+	}
+	for _, configured := range models.ConfiguredModels {
+		if configured.Key == model {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *businessAPI) promoteTestedModelAsFirstDefault(ctx context.Context, model, provider string) (bool, orchestrator.ModelSyncStatus, error) {
+	if err := a.openClaw.service.WaitForModelSync(ctx); err != nil {
+		return false, orchestrator.ModelSyncStatus{}, err
+	}
+	var promoted bool
+	var syncStatus orchestrator.ModelSyncStatus
+	err := a.openClaw.service.WithOpenClawOperation(ctx, "model-config", provider, func() error {
+		models := a.openClaw.service.ModelSnapshot()
+		if !shouldPromoteTestedModelAsFirstDefault(models, model, true) || !a.modelPreviouslyTestedOK(ctx, model) {
+			return nil
+		}
+		selectedModels := make([]string, 0, len(models.ConfiguredModels)+1)
+		for _, configured := range models.ConfiguredModels {
+			selectedModels = append(selectedModels, configured.Key)
+		}
+		selectedModels = normalizedSelectedModels(model, selectedModels)
+		if err := a.openClaw.service.ApplyModelConfigMutation(ctx, orchestrator.ModelConfigMutation{
+			DefaultModel:   model,
+			SelectedModels: selectedModels,
+		}); err != nil {
+			return err
+		}
+		promoted = true
+		syncStatus = a.openClaw.service.BeginConfiguredModelSync(model)
+		return nil
+	})
+	return promoted, syncStatus, err
 }
 
 func normalizeModelMutationRequest(request *modelMutationRequest) {

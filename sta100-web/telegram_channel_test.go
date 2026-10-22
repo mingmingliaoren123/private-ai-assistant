@@ -63,7 +63,7 @@ func TestTelegramChannelUIProvidesSaveProgressAndPairing(t *testing.T) {
 		"if (data.ready || status.connected || status.running)",
 		"if (data.status && !status.connected && !status.running)",
 		"const delay = requests === null ? 15000 : 8000;",
-		"data-action=\"refresh-telegram-pairing\"",
+		`refreshButton("refresh-telegram-pairing",text("立即检查","Check now"),{id:"telegramPairingRefresh"})`,
 		"data-action=\"approve-telegram-pairing\"",
 		"data-action=\"start-telegram-new-account\"",
 		"data-action=\"cancel-telegram-new-account\"",

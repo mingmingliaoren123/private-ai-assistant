@@ -56,7 +56,7 @@ type brandingResponse struct {
 
 var defaultBranding = brandingResponse{
 	Profile:        "anfu",
-	LogoAsset:      "assets/logo.jpeg",
+	LogoAsset:      "assets/anfu-icon.png",
 	SupportEmail:   "support@avwainfo.com",
 	SupportWebsite: "https://www.avwainfo.com",
 }

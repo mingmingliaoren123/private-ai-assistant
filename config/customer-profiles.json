@@ -2,9 +2,9 @@
   "anfu": {
     "label": "安富华",
     "description": "Default A100 Private AI Assistant branding.",
-    "logoSource": "info/anfu/安富华logo.png",
+    "logoSource": "info/anfu/安富华icon.png",
     "desktopIconSource": "info/anfu/安富华icon.png",
-    "logoAsset": "assets/anfu-logo.png",
+    "logoAsset": "assets/anfu-icon.png",
     "supportEmail": "support@avwainfo.com",
     "supportWebsite": "https://www.avwainfo.com"
   },

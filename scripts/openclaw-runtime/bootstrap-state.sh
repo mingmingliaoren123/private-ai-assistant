@@ -14,7 +14,7 @@ if [[ ! -f "$CONFIG_PATH" ]]; then
   cat >"$CONFIG_PATH" <<'JSON'
 {
   "gateway": {"mode": "local", "port": 18789, "bind": "loopback", "auth": {"mode": "none"}},
-  "agents": {"defaults": {"workspace": "~/.openclaw/workspace"}, "list": [{"id": "main", "identity": {"name": "A100 Assistant"}}, {"id": "mail_reader", "workspace": "~/.openclaw/workspace-mail-reader", "name": "mail_reader", "identity": {"name": "Mail Reader", "emoji": "mail"}}]},
+  "agents": {"defaults": {"workspace": "~/.openclaw/workspace"}, "list": [{"id": "main", "identity": {"name": "AI Assistant"}}, {"id": "mail_reader", "workspace": "~/.openclaw/workspace-mail-reader", "name": "mail_reader", "identity": {"name": "Mail Reader", "emoji": "mail"}}]},
   "channels": {},
   "plugins": {},
   "update": {"checkOnStart": false, "auto": {"enabled": false}}
@@ -98,12 +98,12 @@ if (!Array.isArray(c.agents.list)) {
   const entries=c.agents.entries && typeof c.agents.entries==='object' ? c.agents.entries : {};
   c.agents.list=Object.entries(entries).map(([id,value])=>({id,...(value && typeof value==='object'?value:{})}));
 }
-if (!c.agents.list.some(a=>a && a.id==='main')) c.agents.list.unshift({id:'main',identity:{name:'A100 Assistant'}});
+if (!c.agents.list.some(a=>a && a.id==='main')) c.agents.list.unshift({id:'main',identity:{name:'AI Assistant'}});
 if (!c.agents.list.some(a=>a && a.id==='mail_reader')) c.agents.list.push({id:'mail_reader',workspace:'~/.openclaw/workspace-mail-reader',name:'mail_reader',identity:{name:'Mail Reader',emoji:'mail'}});
 for (const agent of c.agents.list) {
   if (agent && agent.id==='main') {
     const identity=agent.identity && typeof agent.identity==='object' && !Array.isArray(agent.identity) ? agent.identity : {};
-    if (typeof identity.name!=='string' || !identity.name.trim() || identity.name==='A100 助手') identity.name='A100 Assistant';
+    if (typeof identity.name!=='string' || !identity.name.trim() || identity.name==='A100 助手' || identity.name==='A100 Assistant') identity.name='AI Assistant';
     agent.identity=identity;
   }
   if (agent && agent.id==='mail_reader') delete agent.tools;
@@ -163,15 +163,22 @@ const match=text.match(/^\s*-\s*\*\*Name:\*\*\s*(.*)$/mi);
 if (!match) process.exit(1);
 const value=match[1].trim();
 const blank=!value || /^_?\(pick something you like\)_?$/i.test(value);
-const legacyDefault=`# IDENTITY.md - A100 助手
+const legacyDefaults=[`# IDENTITY.md - A100 助手
 
 - **Name:** A100 助手
 - **Nature:** A100 应用的默认 AI 助手
 - **Role:** 通过 OpenClaw 为用户提供聊天、通道和工具能力
 
 自我介绍或说明身份时，统一使用“A100 助手”，不要使用内部 Profile、目录或技术代号作为产品名称。
-`;
-process.exit(blank || text===legacyDefault ? 0 : 1);
+`,`# IDENTITY.md - A100 Assistant
+
+- **Name:** A100 Assistant
+- **Nature:** A100 应用的默认 AI 助手
+- **Role:** 通过 OpenClaw 为用户提供聊天、通道和工具能力
+
+自我介绍或说明身份时，统一使用“A100 Assistant”，不要使用内部 Profile、目录或技术代号作为产品名称。
+`];
+process.exit(blank || legacyDefaults.includes(text) ? 0 : 1);
 NODE
 then
   write_main_identity=1
@@ -179,13 +186,13 @@ fi
 if [[ "$write_main_identity" == 1 ]]; then
   umask 077
   cat >"$MAIN_IDENTITY" <<'EOF'
-# IDENTITY.md - A100 Assistant
+# IDENTITY.md - AI Assistant
 
-- **Name:** A100 Assistant
-- **Nature:** A100 应用的默认 AI 助手
+- **Name:** AI Assistant
+- **Nature:** AI Assistant 应用的默认 AI 助手
 - **Role:** 通过 OpenClaw 为用户提供聊天、通道和工具能力
 
-自我介绍或说明身份时，统一使用“A100 Assistant”，不要使用内部 Profile、目录或技术代号作为产品名称。
+自我介绍或说明身份时，统一使用“AI Assistant”，不要使用内部 Profile、目录或技术代号作为产品名称。
 EOF
 fi
 

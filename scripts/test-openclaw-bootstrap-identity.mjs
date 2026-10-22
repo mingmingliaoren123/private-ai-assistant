@@ -34,12 +34,12 @@ function fixture(t, config, identity, manifest) {
   };
 }
 
-test('fresh initialization gives the main Agent the A100 identity', t => {
+test('fresh initialization gives the main Agent the AI Assistant identity', t => {
   const result = fixture(t);
   const main = result.config.agents.list.find(agent => agent.id === 'main');
-  assert.equal(main.identity.name, 'A100 Assistant');
+  assert.equal(main.identity.name, 'AI Assistant');
   assert.equal(result.config.agents.defaults.workspace, '~/.openclaw/workspace');
-  assert.match(result.identity, /\*\*Name:\*\* A100 Assistant/);
+  assert.match(result.identity, /\*\*Name:\*\* AI Assistant/);
   assert.match(result.identity, /不要使用内部 Profile、目录或技术代号/);
 });
 
@@ -50,22 +50,31 @@ test('migration fills blank main identity without changing unrelated configurati
     channels: { telegram: { enabled: false } },
     custom: { keep: true },
   }, '# IDENTITY.md - Who Am I?\n\n- **Name:**\n  _(pick something you like)_\n');
-  assert.equal(result.config.agents.list.find(agent => agent.id === 'main').identity.name, 'A100 Assistant');
+  assert.equal(result.config.agents.list.find(agent => agent.id === 'main').identity.name, 'AI Assistant');
   assert.equal(result.config.agents.list.find(agent => agent.id === 'other').identity.name, 'Other');
   assert.equal(result.config.agents.defaults.workspace, '~/.openclaw/workspace');
   assert.equal(result.config.agents.defaults.maxConcurrent, 2);
   assert.equal(result.config.channels.telegram.enabled, false);
   assert.deepEqual(result.config.custom, { keep: true });
-  assert.match(result.identity, /\*\*Name:\*\* A100 Assistant/);
+  assert.match(result.identity, /\*\*Name:\*\* AI Assistant/);
 });
 
-test('migrates the previous managed A100 identity to A100 Assistant', t => {
+test('migrates the previous managed A100 identity to AI Assistant', t => {
   const legacyIdentity = '# IDENTITY.md - A100 助手\n\n- **Name:** A100 助手\n- **Nature:** A100 应用的默认 AI 助手\n- **Role:** 通过 OpenClaw 为用户提供聊天、通道和工具能力\n\n自我介绍或说明身份时，统一使用“A100 助手”，不要使用内部 Profile、目录或技术代号作为产品名称。\n';
   const result = fixture(t, {
     agents: { defaults: {}, list: [{ id: 'main', identity: { name: 'A100 助手' } }] },
   }, legacyIdentity);
-  assert.equal(result.config.agents.list.find(agent => agent.id === 'main').identity.name, 'A100 Assistant');
-  assert.match(result.identity, /\*\*Name:\*\* A100 Assistant/);
+  assert.equal(result.config.agents.list.find(agent => agent.id === 'main').identity.name, 'AI Assistant');
+  assert.match(result.identity, /\*\*Name:\*\* AI Assistant/);
+});
+
+test('migrates the previous A100 Assistant default without changing custom identities', t => {
+  const legacyIdentity = '# IDENTITY.md - A100 Assistant\n\n- **Name:** A100 Assistant\n- **Nature:** A100 应用的默认 AI 助手\n- **Role:** 通过 OpenClaw 为用户提供聊天、通道和工具能力\n\n自我介绍或说明身份时，统一使用“A100 Assistant”，不要使用内部 Profile、目录或技术代号作为产品名称。\n';
+  const result = fixture(t, {
+    agents: { defaults: {}, list: [{ id: 'main', identity: { name: 'A100 Assistant' } }] },
+  }, legacyIdentity);
+  assert.equal(result.config.agents.list.find(agent => agent.id === 'main').identity.name, 'AI Assistant');
+  assert.match(result.identity, /\*\*Name:\*\* AI Assistant/);
 });
 
 test('explicit custom default workspace is preserved', t => {
@@ -90,7 +99,7 @@ test('free-form identity files without a Name field are preserved', t => {
   const result = fixture(t, {
     agents: { defaults: {}, list: [{ id: 'main' }] },
   }, customIdentity);
-  assert.equal(result.config.agents.list.find(agent => agent.id === 'main').identity.name, 'A100 Assistant');
+  assert.equal(result.config.agents.list.find(agent => agent.id === 'main').identity.name, 'AI Assistant');
   assert.equal(result.identity, customIdentity);
 });
 

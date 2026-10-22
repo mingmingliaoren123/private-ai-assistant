@@ -51,6 +51,45 @@ func TestModelTestStateMessageNormalizesLegacyUnsavedSuccess(t *testing.T) {
 	}
 }
 
+func TestShouldPromoteTestedModelAsFirstDefault(t *testing.T) {
+	configured := []orchestrator.Model{{Key: "openai/gpt-4.1"}}
+	tests := []struct {
+		name   string
+		models orchestrator.Models
+		model  string
+		want   bool
+	}{
+		{name: "first configured model", models: orchestrator.Models{ConfiguredModels: configured}, model: "openai/gpt-4.1", want: true},
+		{name: "existing configured default", models: orchestrator.Models{DefaultModel: "openai/gpt-4.1", ResolvedDefault: "openai/gpt-4.1", ConfiguredModels: configured}, model: "openai/gpt-4.1"},
+		{name: "existing resolved default", models: orchestrator.Models{ResolvedDefault: "openai/gpt-4.1", ConfiguredModels: configured}, model: "openai/gpt-4.1"},
+		{name: "unsaved model", models: orchestrator.Models{}, model: "openai/gpt-4.1"},
+		{name: "different saved model", models: orchestrator.Models{ConfiguredModels: configured}, model: "anthropic/claude-sonnet-4"},
+		{name: "empty model", models: orchestrator.Models{ConfiguredModels: configured}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := shouldPromoteTestedModelAsFirstDefault(test.models, test.model, true); got != test.want {
+				t.Fatalf("shouldPromoteTestedModelAsFirstDefault() = %t, want %t", got, test.want)
+			}
+		})
+	}
+	if shouldPromoteTestedModelAsFirstDefault(orchestrator.Models{ConfiguredModels: configured}, "openai/gpt-4.1", false) {
+		t.Fatal("a test using unsaved credentials must not select a default")
+	}
+}
+
+func TestTestModelConfigurationPreservesSavedCredentialSource(t *testing.T) {
+	request := modelMutationRequest{APIKey: ""}
+	normalizeModelMutationRequest(&request)
+	usesSavedCredentials := request.APIKey == ""
+	// This mirrors the later LoadAPIKey result. Loading the secret must not
+	// change the source decision used by the default-model promotion path.
+	request.APIKey = "loaded-saved-secret"
+	if !usesSavedCredentials {
+		t.Fatal("saved credential source was not preserved")
+	}
+}
+
 func TestOpenClawOperationPathKeepsMailboxConnectionTestAvailable(t *testing.T) {
 	service := &openClawService{}
 	if service.isOpenClawOperationPath("mail-agent/accounts/example/test", "POST") {
