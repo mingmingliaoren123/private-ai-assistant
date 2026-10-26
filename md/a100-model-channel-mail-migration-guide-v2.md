@@ -12,7 +12,7 @@
 
 1. **模型管理**
    - 提供商和模型目录展示。
-   - 新增、编辑、保存、删除模型。
+   - 添加、保存、测试、设为默认、删除模型；当前 A100 界面没有模型编辑功能，新应用不得额外假定存在编辑接口。
    - API Key/凭据安全保存，不回显。
    - 已保存模型的真实连通性测试。
    - 默认模型设置，以及“首个已保存模型测试成功后自动成为默认模型”的语义。
@@ -20,7 +20,7 @@
    - 模型插件启用、Gateway 重启、并发写保护。
 
 2. **通道流程**
-   - 通道列表、搜索、本地化名称、启用/停用。
+   - 仅展示当前 A100 界面支持的五个通道：飞书/Lark、微信、Telegram、企业微信、WhatsApp；通道列表、搜索、本地化名称、启用/停用。
    - 通道账号配置、保存、删除、连接测试。
    - 通道安装、复核、卸载。
    - 登录、二维码生成/刷新/轮询/取消。
@@ -119,10 +119,21 @@
 - 当前默认模型卡片：provider/model、可用性、最后测试状态、测试时间。
 - 已配置模型列表：provider、模型 ID、接入区域、测试状态、默认标记。
 - Provider/模型目录选择区。
-- 操作按钮：刷新配置状态、添加模型、编辑、测试、设为默认、删除。
+- 操作按钮：刷新配置状态、添加模型，以及每个已配置模型对应的测试、设为默认、删除。当前 A100 模型列表没有“编辑”按钮。
 - Gateway 同步状态：`pending`、`syncing`、`ready`、`error`。
 
 页面首次加载调用 `GET /api/v1/settings/model`；刷新按钮重新读取后端快照，不使用局部前端状态覆盖。
+
+### 4.1.1 Provider 和模型目录来源
+
+提供商和可选模型不是从前端临时拼接，也不是每次打开页面都向所有厂商实时抓取。当前 A100 使用以下来源组合：
+
+1. **版本固定目录**：编排器随其固定 OpenClaw 版本维护 Provider 配置和模型目录，当前目录版本标记为 `openclaw-2026.6.8`。Provider 定义包含连接器配置能力；模型目录的 model key 使用 `provider/model-id`。新应用应将目录版本作为可追溯数据呈现/记录，更新目录时随 OpenClaw 兼容版本一起验证。
+2. **运行时模型状态**：后端读取 OpenClaw `models status --json`，获得当前默认模型和认证/profile 等运行时状态；该状态用于“已配置/可用/默认”等状态呈现，不替代版本固定目录。
+3. **本地已配置模型合并**：从本机 OpenClaw 配置中读取用户已配置的模型并合入返回结果。即使自定义模型不在固定 catalog 中，也必须继续展示和管理，不能因目录升级或 catalog 缺项而隐藏、自动删除。
+4. **API 输出**：`GET /api/v1/openclaw/providers` 从同一模型状态返回 `catalogVersion` 和 providers；`GET /api/v1/openclaw/models` 返回模型列表/配置状态。前端优先使用后端返回的 provider catalog；不能仅靠 model key 前缀伪造完整 provider 元数据。
+
+迁移到新应用时应明确区分“目录可选项”和“本机已配置项”，并保留未知/自定义已配置模型。Provider/model catalog 的维护来源是随版本维护的 OpenClaw/A100 固定目录，而非所有供应商的实时 API；如新应用要接入动态厂商目录，需作为独立需求实现，不得改变现有目录语义。
 
 ### 4.2 模型弹窗字段和按钮
 
@@ -132,20 +143,22 @@
 - `model`：完整模型标识，格式 `provider/model-id`。
 - `selectedModels`：可选的同一 provider 模型集合。
 - `endpointMode`：`auto`、`domestic`、`international`。
-- `apiKey`：新增或替换凭据时填写；编辑时为空表示沿用已保存凭据。
-- `defaultModel`：是否同时设置为默认模型（如果产品允许在弹窗中选择）。
+- `apiKey`：添加模型/凭据时填写；留空时按请求类型使用已保存凭据或不替换已有凭据。密钥从不回显。
+- `defaultModel`：添加保存时可按产品交互设置默认；已有模型通过列表的“设为默认”动作设置。
 
 按钮行为：
 
 | 按钮 | 行为 |
 |---|---|
 | 取消 | 关闭弹窗，丢弃未提交字段，不发请求 |
-| 验证并保存 | 先做字段校验，再保存；可选执行真实测试，成功后刷新快照 |
-| 测试 | 使用当前表单值做真实连接测试；不自动保存未保存模型 |
-| 保存 | 保存模型和凭据；若 API Key 为空，沿用后端凭据 |
+| 验证并保存 | 对新增表单做字段校验并保存；按现有交互执行验证/测试，成功后刷新快照 |
+| 测试 | 使用当前新增表单值做真实连接测试；临时测试不自动保存模型 |
+| 保存 | 保存新增模型/凭据；不表示更新一个既有模型记录 |
 | API Key 显示/隐藏 | 只改变当前输入框显示，不写入 localStorage |
 | 提供商/模型选择 | 重新加载对应 catalog，清空不兼容的模型值 |
 | 接入区域 | 影响 endpoint 解析和请求路由，不改变模型 ID |
+
+**不提供模型编辑接口**：当前 A100 的模型列表没有编辑动作，添加模型弹窗承担新增配置，不是编辑既有配置。文档中的 API 契约不得增加 `PUT/PATCH /models/{id}` 一类编辑路由；`PATCH /api/v1/settings/model` 是对模型配置快照的配置变更入口，并不等价于按模型 ID 编辑接口。对已保存模型的可见动作限于测试、设为默认和删除。若新应用要支持修改既有模型参数或轮换密钥，应先作为独立需求确认并定义影响范围，不能在移植时自行添加。
 
 所有提交按钮在请求期间禁用；关闭弹窗或切换页面不能取消后端已提交的写操作，取消只影响前端等待状态。
 
@@ -167,7 +180,7 @@ POST  /api/v1/openclaw/models/auth
 
 ```json
 {
-  "catalogVersion": "2026-10-22T10:00:00Z",
+  "catalogVersion": "openclaw-2026.6.8",
   "defaultModel": "minimax/MiniMax-M3",
   "resolvedDefault": "minimax/MiniMax-M3",
   "configuredModels": [
@@ -208,7 +221,7 @@ POST  /api/v1/openclaw/models/auth
 }
 ```
 
-后端必须校验：模型格式、provider 前缀一致、模型属于 catalog（若 catalog 可用）、endpointMode 合法、selectedModels 属于同一 provider。保存成功后返回更新后的快照或可立即查询快照的版本号。
+后端必须校验：模型格式、provider 前缀一致、目录内模型的 provider 与目录匹配、endpointMode 合法、selectedModels 属于同一 provider。对已存在的本地自定义模型不能因为不在固定 catalog 而从快照中丢弃；新添加的模型若目录不可用，按明确的兼容策略报错或允许受控自定义添加，不能静默伪装成目录项。保存成功后返回更新后的快照或可立即查询快照的版本号。
 
 #### `POST /api/v1/settings/model/test`
 
@@ -238,7 +251,7 @@ POST  /api/v1/openclaw/models/auth
 9. 等待同步结果；返回 `gatewaySyncState` 和最终模型快照。
 10. 若并发期间快照版本变化，拒绝覆盖并返回冲突，前端提示刷新后重试。
 
-删除模型时，如果它是该 provider 的最后一个模型，可清理该 provider 凭据；如果它是默认模型，应先清空默认模型或要求用户选择新默认模型，禁止产生“默认模型指向不存在模型”的状态。
+删除模型是独立的删除动作，不是编辑动作。如果它是该 provider 的最后一个模型，可清理该 provider 凭据；如果它是默认模型，应先清空默认模型或要求用户选择新默认模型，禁止产生“默认模型指向不存在模型”的状态。API 实现应复用当前模型配置变更契约，不臆造一个独立模型编辑或删除路由。
 
 ### 4.5 测试和默认模型自动选择（必须保持的语义）
 
@@ -291,7 +304,35 @@ usesSavedCredentials := request.apiKey == ""
 
 ### 5.1 页面和按钮
 
-通道页面包含：搜索框、刷新按钮、通道卡片、账号列表、连接状态、最近错误和操作区。
+#### 支持范围和默认列表
+
+当前 A100 通道目录是后端固定白名单，页面默认且仅展示以下五种通道：
+
+| channel id | 页面名称 | 主要绑定方式 |
+|---|---|---|
+| `feishu` | 飞书 / Lark | 扫码绑定，选择账号和飞书/Lark 区域 |
+| `openclaw-weixin` | 微信 | 微信账号二维码登录 |
+| `telegram` | Telegram | Bot Token 配置、多账号与配对批准 |
+| `wecom` | 企业微信 | Bot ID + Secret 配置 |
+| `whatsapp` | WhatsApp | WhatsApp 已关联设备二维码登录 |
+
+新应用的默认列表、搜索结果和可执行通道操作必须受此白名单约束；不能把 OpenClaw 上游支持的其它 connector、插件元数据或遗留配置自动扩展为 A100 默认通道。遇到未知 channel id，后端应拒绝写操作，页面不应提供可操作卡片。若业务以后要支持第六种通道，应先单独确认范围。
+
+#### 当前 A100 页面构成
+
+当前界面是紧凑的“通道绑定”设置页，不是通用插件市场。页面包含：
+
+- 页面标题和“刷新通道”按钮；刷新会重新拉取目录和各通道 live status。
+- 搜索输入框和匹配数量；按通道本地化名称及 channel id 过滤，不更改服务端目录。
+- 页面提示：其它 OpenClaw 通道需在 OpenClaw 管理，不在本页管理。
+- 每个通道一行/一个设置项：本地化名称、channel id、说明、内置或已安装状态、启用/停用状态、绑定账号数及账号标识；企业微信还显示专有错误诊断。
+- 依通道能力显示操作：安装（仅可安装插件）、启用/停用、配置、扫码绑定、登录绑定；没有能力的动作不显示。
+- 全局 OpenClaw 操作进行中、Gateway 未就绪或该通道已有操作时，相关按钮禁用并显示忙碌/不可用状态，避免重复提交。
+- 配置、扫码和登录采用模态弹窗；二维码/登录弹窗在请求期间展示 loading、进度、状态和错误。关闭时停止前端轮询；对仍在进行的登录会话先请求取消并处理结果。弹窗 backdrop 不应误触关闭正在进行的扫码流程。
+
+页面加载时调用 `GET /api/v1/openclaw/channels` 获取固定目录，再按需调用各通道 `GET /api/v1/openclaw/channels/{channel}/status` 取实时状态；后端负责将 OpenClaw 原始状态归一化。刷新应重新获取两者，不允许只改本地按钮状态。
+
+当前 A100 的实现对应关系（供迁移核对，不要求复制路径）：前端通道页为 `renderChannelSettings()`、`renderChannelSettingRow()`；前端目录/状态加载为 `loadOpenClawChannels()`、`refreshChannelStatus()`；扫码/登录弹窗和轮询为 `openChannelBinding()`、`pollChannelQRCode()`、`saveChannelBinding()` 及取消/关闭处理；Telegram 账号和 pairing 为 `renderTelegramAccountControl()`、`renderTelegramPairingRequests()`、`pollTelegramPairing()`。后端列表在 `channelsHandler`，通道分发和状态归一化在 `channelHandler`/`normalizeChannelStatusResponse`，编排器固定目录在 `channel_catalog.go`，插件和连接器实现集中在 `plugins.go` 及各 QR/login flow。迁移时应把这些职责拆到新应用的 ChannelService、Connector adapter 和页面 feature 中。
 
 通用按钮：
 
@@ -315,6 +356,8 @@ Telegram 专有按钮：添加账号、返回已有账号、刷新配对请求�
 
 ### 5.2 通道 API 清单
 
+以下是当前路由形状示意，应用时所有 `{channel}` 均受上述五通道白名单校验；`login`/`qr` 不是每个通道都支持，按表后的逐通道流程开放能力。飞书当前接口提供 QR start/status，没有通用 QR cancel 路由；二维码刷新/过期按飞书 session 能力处理。微信和 WhatsApp 登录 session 提供 cancel。
+
 ```text
 GET    /api/v1/openclaw/channels
 GET    /api/v1/openclaw/channels/{channel}/status
@@ -329,7 +372,6 @@ GET    /api/v1/openclaw/channels/{channel}/login/{session}/status
 POST   /api/v1/openclaw/channels/{channel}/login/{session}/cancel
 POST   /api/v1/openclaw/channels/{channel}/qr/start
 GET    /api/v1/openclaw/channels/{channel}/qr/{session}/status
-POST   /api/v1/openclaw/channels/{channel}/qr/{session}/cancel
 GET    /api/v1/openclaw/channels/telegram/pairing
 POST   /api/v1/openclaw/channels/telegram/pairing/approve
 POST   /api/v1/openclaw/channels/telegram/reconnect
@@ -402,7 +444,7 @@ idle -> starting -> waiting_qr -> qr_ready -> scanning
 - 二维码会话超时：5 分钟。
 - 前端按 1~2 秒轮询 status，遇到 `connected/failed/cancelled/expired` 停止轮询。
 - 刷新二维码应取消或替换旧 session，避免两个会话同时生效。
-- 取消按钮调用后端 cancel，前端等待确认后才关闭弹窗。
+- 取消按钮对支持 login cancel 的微信/WhatsApp 调用后端 cancel，前端等待确认后才关闭弹窗；飞书当前没有通用 QR cancel 路由，关闭时停止轮询并等待 session 过期或被新 session 替换。
 - 页面离开时停止轮询；重新进入时先读取后端状态，不能创建隐形新会话。
 
 ### 5.6 Telegram 配对
@@ -412,13 +454,49 @@ idle -> starting -> waiting_qr -> qr_ready -> scanning
 - 批准请求必须带 request ID 和一次性确认信息，后端再次检查请求仍存在且未过期。
 - 重新连接使用专门 reconnect API，不通过删除并重建账号模拟。
 
-### 5.7 WeCom、WhatsApp、微信、飞书特殊行为
+### 5.7 五种通道逐项流程
 
-- WeCom 表单包含 Bot ID/Secret；保存后检查连接。
-- WeCom 连接器可能因认证重试，保存超时采用最长 300 秒；前端显示“仍在连接”并允许刷新状态。
-- 对 duplicate connection、kicked by server 等错误，后端映射为人类可理解的诊断，例如“同一个 Bot 被其它实例连接”。
-- WhatsApp/微信/飞书二维码流程都使用统一状态机，但保留各连接器的错误码和重试策略。
-- 不把供应商原始异常堆栈直接展示给用户。
+以下步骤描述当前 A100 界面和后端的行为。新应用应逐通道实现适配器和页面状态，公共组件可复用，但不能把不同通道的凭据、扫码、超时或错误处理混为同一套假流程。
+
+#### 5.7.1 飞书 / Lark（`feishu`）
+
+1. 页面将其识别为内置通道；展示安装/运行状态、账号数和现有账号标识。用户点击“扫码绑定”后打开绑定弹窗。
+2. 用户选择要绑定的账号标识（可添加多个账号）及飞书或 Lark 区域。后端据此创建 QR session，不要求用户在页面粘贴 app secret。
+3. 页面调用 `POST /api/v1/openclaw/channels/feishu/qr/start`，展示返回的二维码，并按约 1-2 秒间隔轮询 `GET /api/v1/openclaw/channels/feishu/qr/{session}/status`。
+4. 等待扫码、授权和连接器收尾。session 约 5 分钟过期；成功后后端写入 OpenClaw 对应账号配置、启动账号并核验 live status，页面刷新账号列表显示连接结果。
+5. 用户刷新二维码时必须使旧 session 失效或由后端明确复用仍有效 session；关闭弹窗须停止前端轮询。当前飞书路由没有通用 QR cancel endpoint，因此关闭后由服务端 session 的过期/新 session 替换机制收敛；若新应用增加取消接口，必须保持幂等。成功、失败、取消（若适配器支持）、过期均停止轮询并给出可恢复操作。
+
+#### 5.7.2 微信（`openclaw-weixin`）
+
+1. 页面将微信作为 QR 登录通道；无需 Bot Token 或账号凭据表单。用户选择账号后点击登录/扫码绑定。
+2. 调用 `POST /api/v1/openclaw/channels/openclaw-weixin/login` 创建 login session，展示 QR 并轮询 `GET /api/v1/openclaw/channels/openclaw-weixin/login/{session}/status`。
+3. 用户在微信端扫码确认；后端完成授权数据写入、启动连接器并检查 live status，页面显示绑定成功及账号状态。
+4. 关闭弹窗时，如果 session 仍为 `pending`、`connecting` 或 `finalizing`，调用对应 `.../login/{session}/cancel`；不能只隐藏弹窗而让前端遗留轮询。
+5. 已有账号时，打开弹窗不自动替换绑定；只有用户明确选择重新绑定目标账号时才重建该账号会话。其它账号配置必须保持不变。
+
+#### 5.7.3 Telegram（`telegram`）
+
+1. 用户添加账号时填写 Bot Token（通常从 BotFather 获取）和账号标识。保存请求为 `POST /api/v1/openclaw/channels/telegram`；密钥写入后端 secret/config，不回显。
+2. 保存后后端启动或检查 long polling。前端区分“已连接”和“配置已保存、后台仍在连接”；不得把保存成功直接当作连接成功。若已有账号，默认进入已保存账号管理，不应无故要求重新输入 Token。
+3. 支持新增账号、切换/返回已有账号和显式重新连接。重新连接调用 `POST /api/v1/openclaw/channels/telegram/reconnect`，不要靠删除账号再添加来代替。
+4. 用户需在 Telegram 中向 Bot 发送 `/start` 或私聊以触发 pairing。前端按当前账号调用 `GET /api/v1/openclaw/channels/telegram/pairing?account={account}`，显示请求的用户标识和配对码；批准时调用 `POST /api/v1/openclaw/channels/telegram/pairing/approve`。
+5. 配对页先检查 live channel status。通道未连接或 pairing 查询失败时显示“暂不可查询/连接异常”，不能误报“没有配对请求”。请求须校验未过期、未批准后才可批准；Bot Token 不得进入响应。
+6. 当前页面配对监视有时限：最多约 3 分钟，初始约每 8 秒刷新，异常时降低到约每 15 秒；状态变化后及时更新请求列表并停止不必要轮询。
+
+#### 5.7.4 企业微信（`wecom`）
+
+1. 用户点击配置/绑定，在账号表单填写 Bot ID 与 Secret，并指定账号标识。页面密钥输入框不预填旧 Secret。
+2. 调用 `POST /api/v1/openclaw/channels/wecom` 保存配置；后端脱敏日志并启动连接器认证，随后读取 live status。配置保存成功不必然代表已经连通。
+3. 认证重试可能使后端请求最长等待约 300 秒。等待期间显示“配置已保存，仍在连接”，允许刷新状态；禁止用户因超时提示而重复提交同一 Secret。
+4. 对无效凭据、duplicate connection、被其它实例挤下线/kicked 等情况，后端保留可诊断分类，页面给出可操作提示；不得原样展示敏感堆栈或 Secret。
+
+#### 5.7.5 WhatsApp（`whatsapp`）
+
+1. 页面根据目录状态显示内置/已安装/可安装；未安装时先执行安装并复核插件加载，不能直接启动 QR 登录。
+2. 绑定通过 `POST /api/v1/openclaw/channels/whatsapp/login` 创建 login session，展示二维码，提示用户在手机 WhatsApp 的“已关联设备”中扫码，然后轮询 `GET /api/v1/openclaw/channels/whatsapp/login/{session}/status`。
+3. 已存在账号时打开绑定界面不自动生成新 QR。用户可选择绑定新账号，或明确选择某个旧账号重新绑定；重新绑定前说明会退出并清理目标账号凭据，只影响所选账号。
+4. 登录轮询最小间隔约 1 秒。用户在 pending/connecting 阶段关闭弹窗时，调用 `.../login/{session}/cancel` 并确认取消；已连接、失败、取消或过期后停止轮询。
+5. 重新扫码生成 session 必须处理旧 session，防止同一账号并行登录造成状态竞态。登录成功后再读取通道状态确认账号已连通。
 
 ### 5.8 通道错误分类
 
@@ -804,7 +882,9 @@ mail_rag_items
 
 - [ ] provider/model 格式和 provider 前缀校验。
 - [ ] API Key 不回显、不进日志。
-- [ ] 保存、编辑、删除、清理最后 provider 凭据。
+- [ ] 添加/保存、测试、设为默认、删除及删除最后一个模型时的 provider 凭据清理；界面和 API 均无模型编辑动作。
+- [ ] catalogVersion 与固定 Provider/model catalog 来源可追溯；运行时状态与固定目录分离。
+- [ ] 不在固定目录的本地已配置模型仍展示，不被静默丢弃。
 - [ ] 临时测试不改配置。
 - [ ] 首个已保存模型测试成功自动设默认。
 - [ ] 默认模型已存在时测试不覆盖。
@@ -814,10 +894,15 @@ mail_rag_items
 
 ### 通道
 
-- [ ] 列表、搜索、刷新、状态归一化。
+- [ ] 默认列表严格只有 `feishu`、`openclaw-weixin`、`telegram`、`wecom`、`whatsapp`；未知通道不可搜索展示或执行写操作。
+- [ ] 列表、搜索、刷新、状态归一化及当前 A100 的名称、状态、账号数、错误提示、能力按钮。
 - [ ] 保存、启停、删除账号只影响目标账号。
 - [ ] 安装、复核、卸载超时和错误可恢复。
-- [ ] QR 登录、刷新、取消、过期、成功。
+- [ ] 飞书/Lark QR 区域与账号选择、轮询、过期和刷新行为。
+- [ ] 微信 QR 登录、关闭弹窗取消和已有账号重新绑定保护。
+- [ ] Telegram Token 保存后检查 long polling、多账号切换、pairing 查询与批准、重新连接。
+- [ ] 企业微信 Bot ID/Secret 保存、长认证等待和 duplicate/kicked 诊断。
+- [ ] WhatsApp 安装复核、已关联设备 QR、新账号/明确重新绑定、登录取消。
 - [ ] Telegram pairing 在通道未连接时不误报。
 - [ ] WeCom duplicate/kicked 错误可理解。
 - [ ] 重复点击不会产生重复操作。

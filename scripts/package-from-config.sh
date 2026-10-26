@@ -185,7 +185,7 @@ if (config.offlineUpgrade.enabled) {
     signingKeyId: upgrade.signingKeyId,
     signingKeyPath: path.resolve(upgrade.signingKeyPath),
     managedAgentPlugins,
-    filename: `a100-private-ai-assistant-${upgrade.version}-${deb.customerProfile}-linux-${deb.architecture}-upgrade-${releaseSequence}.zip`
+    filename: `a100-private-ai-assistant-${upgrade.version}-${deb.customerProfile}-linux-${deb.architecture}-upgrade.zip`
   };
 }
 
@@ -220,7 +220,7 @@ if (config.factoryReset?.enabled) {
     releaseSequence,
     signingKeyId: reset.signingKeyId,
     signingKeyPath: path.resolve(reset.signingKeyPath),
-    filename: `a100-private-ai-assistant-${reset.version}-${deb.customerProfile}-linux-${deb.architecture}-factory-reset-${releaseSequence}.zip`
+    filename: `a100-private-ai-assistant-${reset.version}-${deb.customerProfile}-linux-${deb.architecture}-factory-reset.zip`
   };
 }
 

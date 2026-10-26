@@ -55,7 +55,7 @@ A100_DEB_ARCH=amd64 ./scripts/package-profile.sh --profile huafu --format deb
 
 离线升级 ZIP 仅支持当前已实现的 `preserve` 策略，即只替换 `a100-web` 并保留 OpenClaw、插件和用户状态。构建完成后，入口会使用升级 Helper 校验 ZIP 的签名、摘要、架构、客户 profile 和邮件工具协议，再发布最终文件。
 
-`cleanPreviousOutputs: true` 的范围被严格限定为配置推导出的同一客户、同一架构、同一版本文件名。例如它仅会替换 `a100-private-ai-assistant_1.0.0_arm64.deb` 与 `a100-private-ai-assistant-1.0.1-anfu-linux-arm64-upgrade-1.zip` 这样的精确目标；不会扫描、递归删除或清空 `release/`。设为 `false` 时，若目标文件已存在，发布会失败并保留该文件。
+`cleanPreviousOutputs: true` 的范围被严格限定为配置推导出的同一客户、同一架构、同一版本文件名。例如它仅会替换 `a100-private-ai-assistant_1.0.0_arm64.deb` 与 `a100-private-ai-assistant-1.0.1-anfu-linux-arm64-upgrade.zip` 这样的精确目标；不会扫描、递归删除或清空 `release/`。设为 `false` 时，若目标文件已存在，发布会失败并保留该文件。包内仍保留 `releaseSequence`，用于升级顺序和重复包校验。
 
 ## 扩展新客户
 

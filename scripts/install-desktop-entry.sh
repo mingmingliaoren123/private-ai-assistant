@@ -42,7 +42,7 @@ Exec=$LAUNCHER
 Icon=$ICON
 Terminal=false
 Type=Application
-Categories=Office;Network;
+Categories=Office;
 StartupNotify=true
 EOF
 if [[ -f "$ROOT/assets/a100-private-ai-assistant-icon.png" ]]; then

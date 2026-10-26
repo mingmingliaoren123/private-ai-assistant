@@ -153,7 +153,7 @@ OPENCLAW_AGENT_MANIFEST="${OPENCLAW_AGENT_MANIFEST:-$OPENCLAW_STATE_DIR/agents.m
 OPENCLAW_PROFILE="${OPENCLAW_PROFILE:-a100}"
 OPENCLAW_GATEWAY_PORT="${OPENCLAW_GATEWAY_PORT:-18789}"
 OPENCLAW_BIN="${OPENCLAW_BIN:-$ROOT/openclaw/bin/openclaw}"
-STA100_ADDR="${STA100_ADDR:-0.0.0.0:18080}"
+STA100_ADDR="${STA100_ADDR:-127.0.0.1:18080}"
 STA100_DB_PATH="${STA100_DB_PATH:-$DATA_DIR/sta100.db}"
 STA100_MAIL_TOOL_URL="${STA100_MAIL_TOOL_URL:-http://127.0.0.1:${STA100_ADDR##*:}/api/v1/mail-agent/tool}"
 XDG_CACHE_HOME="${XDG_CACHE_HOME:-$DATA_DIR/cache}"
@@ -1359,7 +1359,7 @@ sudo systemctl status a100-openclaw-gateway.service
 
 默认配置：
 
-- Web 端口：`0.0.0.0:18080`
+- Web 端口：`127.0.0.1:18080`（默认仅本机访问）
 - OpenClaw Gateway：`127.0.0.1:18789`
 - OpenClaw CLI：`./openclaw/bin/openclaw`
 - OpenClaw 状态：`./data/openclaw-state`

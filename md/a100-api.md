@@ -453,7 +453,7 @@ WhatsApp 二维码网络故障会返回 `WHATSAPP_QR_FAILED`，消息会明确�
 ```bash
 curl -X POST 'http://127.0.0.1:18080/api/v1/system/upgrade/import' \
   -H 'X-STA100-Request: 1' \
-  -F 'file=@a100-private-ai-assistant-1.0.1-anfu-linux-arm64-upgrade-1.zip'
+  -F 'file=@a100-private-ai-assistant-1.0.1-anfu-linux-arm64-upgrade.zip'
 ```
 
 服务端先以 Helper 验证 ZIP 格式、白名单、摘要、Ed25519 签名、架构、客户 profile、邮件工具协议和 payload 二进制，再写入受控导入目录。成功响应：

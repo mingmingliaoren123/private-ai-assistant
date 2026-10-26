@@ -131,13 +131,13 @@ fi
 
 cat > "$STAGE/usr/share/applications/a100-private-ai-assistant.desktop" <<EOF
 [Desktop Entry]
-Name=A100 Private AI Assistant
+Name=AI Assistant
 Comment=Local AI assistant and OpenClaw manager
 Exec=env A100_RUNTIME_ROOT=/opt/$PKG_NAME A100_RUNTIME_LAUNCHER=/usr/libexec/$PKG_NAME/a100-runtime-launcher A100_UPGRADE_HELPER=/usr/libexec/$PKG_NAME/a100-upgrade-helper /opt/$PKG_NAME/scripts/launch-a100.sh
 Icon=a100-private-ai-assistant
 Terminal=false
 Type=Application
-Categories=Office;Network;
+Categories=Office;
 EOF
 if [[ -f "$RELEASE/assets/a100-private-ai-assistant-icon.png" ]]; then
   cp "$RELEASE/assets/a100-private-ai-assistant-icon.png" "$STAGE/usr/share/icons/hicolor/256x256/apps/a100-private-ai-assistant.png"

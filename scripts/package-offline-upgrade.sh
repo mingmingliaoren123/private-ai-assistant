@@ -183,7 +183,7 @@ base64 -w 0 "$work/manifest.sig.raw" > "$work/manifest.sig"
 printf '\n' >> "$work/manifest.sig"
 rm -f "$work/manifest.sig.raw"
 
-output="$OUTPUT_DIR/a100-private-ai-assistant-${VERSION}-${PROFILE}-linux-${ARCH}-upgrade-${RELEASE_SEQUENCE}.zip"
+output="$OUTPUT_DIR/a100-private-ai-assistant-${VERSION}-${PROFILE}-linux-${ARCH}-upgrade.zip"
 rm -f "$output"
 (
   cd "$work"
