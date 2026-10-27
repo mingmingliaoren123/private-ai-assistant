@@ -37,10 +37,14 @@ case "$*" in
       *) printf '%s\n' inactive ;;
     esac
     ;;
-  *"MainPID"*) printf '%s\n' 0 ;;
+  *"MainPID"*) printf '%s\n' "${GATEWAY_MAIN_PID:-0}" ;;
+  *" restart "*)
+    [[ "${SYSTEMD_RESTART_DENIED:-0}" == 1 ]] && exit 1
+    :
+    ;;
   *" start "*|start\ *)
     printf '%s\n' start >> "${SYSTEMD_CALLS:?}"
-    [[ "${SYSTEMD_MODE:-missing}" == "failed" ]] && exit 1
+    [[ "${SYSTEMD_MODE:-missing}" == "failed" || "${SYSTEMD_START_DENIED:-0}" == 1 ]] && exit 1
     : > "${GATEWAY_STARTED:?}"
     ;;
   is-active*)
@@ -105,6 +109,9 @@ run_launcher() {
   BOOTSTRAP_SLEEP_SECONDS="${TEST_BOOTSTRAP_SLEEP_SECONDS:-0}" \
   INVOCATION_ID="${TEST_PROCESS_INVOCATION_ID:-}" \
   GATEWAY_UNIT_INVOCATION_ID="${TEST_GATEWAY_UNIT_INVOCATION_ID:-}" \
+  GATEWAY_MAIN_PID="${TEST_GATEWAY_MAIN_PID:-0}" \
+  SYSTEMD_RESTART_DENIED="${TEST_SYSTEMD_RESTART_DENIED:-0}" \
+  SYSTEMD_START_DENIED="${TEST_SYSTEMD_START_DENIED:-0}" \
   PATH="$root/bin:$PATH" \
   "$root/scripts/sta100.sh" "$command"
 }
@@ -157,6 +164,36 @@ run_launcher "$managed_desktop_root" active start
 [[ ! -e "$managed_desktop_root/openclaw.calls" ]] || fail "managed desktop start ran OpenClaw initialization or a second Gateway"
 [[ -e "$managed_lock" ]] || fail "managed desktop start modified Gateway recovery state"
 run_launcher "$managed_desktop_root" active stop >/dev/null
+
+# If the desktop user cannot ask systemd to restart the managed Gateway,
+# request OpenClaw's in-process SIGUSR1 restart. A clean SIGTERM returns 0 and
+# does not satisfy the managed unit's Restart=on-failure policy.
+managed_restart_root="$(make_case managed-restart-fallback)"
+cat > "$managed_restart_root/openclaw/mock-gateway-process" <<'EOF'
+#!/usr/bin/env bash
+trap 'printf "%s\\n" sigusr1 > "$GATEWAY_SIGNAL_MARKER"' USR1
+while :; do sleep 1; done
+EOF
+chmod +x "$managed_restart_root/openclaw/mock-gateway-process"
+GATEWAY_SIGNAL_MARKER="$managed_restart_root/signal.marker" "$managed_restart_root/openclaw/mock-gateway-process" &
+managed_gateway_pid=$!
+sleep 0.1
+: > "$managed_restart_root/gateway.started"
+TEST_SYSTEMD_RESTART_DENIED=1 TEST_GATEWAY_MAIN_PID="$managed_gateway_pid" \
+  GATEWAY_SIGNAL_MARKER="$managed_restart_root/signal.marker" \
+  run_launcher "$managed_restart_root" active restart-gateway
+for _ in $(seq 1 30); do
+  [[ -s "$managed_restart_root/signal.marker" ]] && break
+  sleep 0.1
+done
+[[ "$(cat "$managed_restart_root/signal.marker" 2>/dev/null || true)" == sigusr1 ]] || fail "managed restart fallback did not send SIGUSR1"
+kill "$managed_gateway_pid" 2>/dev/null || true
+wait "$managed_gateway_pid" 2>/dev/null || true
+
+stopped_restart_root="$(make_case stopped-restart-fallback)"
+if TEST_SYSTEMD_RESTART_DENIED=1 TEST_SYSTEMD_START_DENIED=1 run_launcher "$stopped_restart_root" inactive restart-gateway >/dev/null 2>&1; then
+  fail "stopped managed Gateway reported restart success without permission to start"
+fi
 
 concurrent_initializer_root="$(make_case initializer-lock)"
 TEST_BOOTSTRAP_SLEEP_SECONDS=1 run_launcher "$concurrent_initializer_root" missing initialize &

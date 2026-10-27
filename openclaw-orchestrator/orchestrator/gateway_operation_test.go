@@ -39,6 +39,14 @@ func TestGatewayReadinessReportsStartingAndFailed(t *testing.T) {
 	}
 }
 
+func TestGatewayReadinessReportsStoppedManagedUnitAsFailed(t *testing.T) {
+	service := newReadinessTestService("LoadState=loaded\nActiveState=inactive\nSubState=dead\nMainPID=0\nExecMainStatus=0\n", true)
+	state := service.GatewayReadiness(t.Context(), true)
+	if state.Ready || state.State != "failed" {
+		t.Fatalf("stopped managed unit readiness = %+v, want failed/not ready", state)
+	}
+}
+
 func TestGatewayReadinessRequiresStartupAndRPCAndFallsBackWithoutUnit(t *testing.T) {
 	active := newReadinessTestService("LoadState=loaded\nActiveState=active\nSubState=running\n", false).GatewayReadiness(t.Context(), true)
 	if active.Ready || active.State != "starting" {

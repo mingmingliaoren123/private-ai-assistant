@@ -53,7 +53,7 @@ func TestWeComReadinessWithNativeLockAndInterruptedSnapshots(t *testing.T) {
 				if mode == "Gateway replaced during RPC" && n == 2 {
 					generation.Store(2)
 				}
-				account := map[string]any{"accountId": "default", "configured": true, "running": true}
+				account := map[string]any{"accountId": "default", "configured": true, "running": true, "connected": true}
 				if mode == "authentication rejected" {
 					account["lastError"] = "invalid bot_id or secret"
 				}
@@ -105,5 +105,24 @@ func TestWeComReadinessWithNativeLockAndInterruptedSnapshots(t *testing.T) {
 				t.Fatalf("ready after %d snapshots, want %d (consecutive same-instance evidence)", samples.Load(), want)
 			}
 		})
+	}
+}
+
+func TestWeComReadinessRequiresAuthenticatedConnection(t *testing.T) {
+	expected := map[string]bool{"default": true}
+	status := map[string]any{
+		"channelAccounts": map[string]any{
+			"wecom": []any{map[string]any{
+				"accountId": "default", "configured": true, "running": true,
+			}},
+		},
+	}
+	if channelAccountsReady(status, "wecom", expected) {
+		t.Fatal("a running WeCom task without authentication was accepted")
+	}
+	account := status["channelAccounts"].(map[string]any)["wecom"].([]any)[0].(map[string]any)
+	account["connected"] = true
+	if !channelAccountsReady(status, "wecom", expected) {
+		t.Fatal("an authenticated WeCom account was rejected")
 	}
 }

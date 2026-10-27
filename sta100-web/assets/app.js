@@ -140,6 +140,8 @@ const state = {
   modelTestResult: null,
   modelSyncMonitorToken: 0,
   modelTestLoading: false,
+  modelModalOperation: '',
+  modelModalOperationToken: 0,
   testingModelKey: '',
   openClawAgents: null,
   openClawAgentsLoading: false,
@@ -1439,13 +1441,15 @@ function syncOpenClawGatePrompt() {
   if (!backdrop && !banner) return;
   const gatewayState = String(state.openClawOperationState?.gateway?.state || '').toLowerCase();
   const modelSyncing = String(state.openClawModels?.gatewaySyncState || '').toLowerCase() === 'syncing';
-  const gatewayBlocked = ['starting', 'restarting', 'failed'].includes(gatewayState);
+  const manualRestarting = state.openClawRestart?.phase === 'restarting';
+  const failed = gatewayState === 'failed';
+  const restarting = !failed && (gatewayState === 'restarting' || manualRestarting);
+  const starting = !failed && !restarting && gatewayState === 'starting';
+  const gatewayBlocked = starting || restarting || failed;
   const shouldShow = gatewayBlocked || modelSyncing;
-  const gateState = gatewayBlocked ? gatewayState : modelSyncing ? 'model-syncing' : '';
+  const gateState = failed ? 'failed' : restarting ? 'restarting' : starting ? 'starting' : modelSyncing ? 'model-syncing' : '';
   const previous = state.openClawGatePromptState;
   state.openClawGatePromptState = shouldShow ? gateState : '';
-  const restarting = gatewayState === 'restarting';
-  const failed = gatewayState === 'failed';
   const syncing = modelSyncing && !gatewayBlocked;
   // Keep the legacy backdrop permanently closed. Runtime failures are
   // reported without trapping the user on a page; individual actions use
@@ -1465,7 +1469,7 @@ function syncOpenClawGatePrompt() {
       : restarting
         ? text('OpenClaw 正在重启；本地功能仍可使用，相关 AI 操作会在恢复后自动可用。', 'OpenClaw is restarting; local features remain available and dependent AI actions will return when it recovers.')
         : text('OpenClaw 正在启动；本地功能仍可使用，相关 AI 操作会在恢复后自动可用。', 'OpenClaw is starting; local features remain available and dependent AI actions will return when it recovers.');
-  if (iconSlot) iconSlot.innerHTML = icon(failed ? 'triangle-alert' : syncing ? 'settings-2' : restarting ? 'refresh-cw' : 'loader-circle');
+  if (iconSlot) iconSlot.innerHTML = icon(failed ? 'triangle-alert' : syncing ? 'settings-2' : 'loader-circle');
   if (action) {
     action.hidden = !failed;
     action.innerHTML = failed ? `${icon('settings-2')}${text('打开系统页面', 'Open System')}` : '';
@@ -3216,7 +3220,7 @@ function renderAppsPage() {
   <article class="app-card setting-row"><span class="setting-icon application-icon">${icon('mail')}</span><div class="setting-copy"><div class="application-title-line"><strong>${text('邮箱智能体','Email Agent')}</strong><span class="badge ${state.modelConfigured ? 'green' : 'amber'}">${escapeHTML(status)}</span></div><span>${text('通过邮箱智能体查看、搜索、总结和发送多账号邮件。','Use Email Agent to read, search, summarize, and send mail across accounts.')}</span><small>${text(`已配置 ${state.mailAccounts.length} 个邮箱账号`,`${state.mailAccounts.length} mail account(s) configured`)}</small><small id="mailAgentModelHint" class="model-inline-hint" ${state.modelConfigured?'hidden':''}>${text('请先配置并测试可用模型，然后即可使用邮箱智能体。','Configure and test an available model before using Email Agent.')}</small></div><div class="inline-actions application-list-actions"><button class="button" data-action="manage-mail-accounts">${icon('settings-2')}${text('邮箱账号','Mail accounts')}</button><button class="button primary" data-action="open-mail-agent">${icon('message-circle')}${text('打开邮箱智能体','Open Email Agent')}</button></div></article></section>`;
 }
 
-function openMailAgent() { if(!state.modelConfigured){const hint=document.getElementById('mailAgentModelHint');if(hint)hint.hidden=false;toast(text('请先配置模型','Configure a model first'),text('邮箱智能体需要可用模型；邮箱账号仍可管理。','Email Agent needs an available model. Mail accounts can still be managed.'),'warning');return}state.activeAgentChatID='mail_reader';openModal({title:text('邮箱智能体','Email Agent'),eyebrow:'',wide:true,dismissOnBackdrop:false,body:renderMailAgentChatBody(),footer:`<div class="ai-disclaimer">${icon('triangle-alert')}<span>${text('当前应用内容由 AI 生成，请仔细甄别。','Some content in this application is AI-generated. Please review it carefully.')}</span></div>`});wireMailAgentChat();void loadMailAgentHistory();void loadOpenClawOperationState();if(!state.openClawModels&&!state.openClawModelsLoading)void loadOpenClawModels(true).then(refreshMailAgentChat)}
+function openMailAgent() { if(!state.modelConfigured){const hint=document.getElementById('mailAgentModelHint');if(hint)hint.hidden=false;toast(text('请先配置模型','Configure a model first'),text('邮箱智能体需要可用模型；邮箱账号仍可管理。','Email Agent needs an available model. Mail accounts can still be managed.'),'warning');return}state.activeAgentChatID='mail_reader';openModal({title:text('邮箱智能体','Email Agent'),eyebrow:'',wide:true,dismissOnBackdrop:false,context:{kind:'mail-agent',token:`mail-agent-${Date.now()}-${Math.random().toString(16).slice(2)}`},body:renderMailAgentChatBody(),footer:`<div class="ai-disclaimer">${icon('triangle-alert')}<span>${text('当前应用内容由 AI 生成，请仔细甄别。','Some content in this application is AI-generated. Please review it carefully.')}</span></div>`});wireMailAgentChat();void loadMailAgentHistory();void loadOpenClawOperationState();if(!state.openClawModels&&!state.openClawModelsLoading)void loadOpenClawModels(true).then(refreshMailAgentChat)}
 
 function renderMailAccountRows() {
   if (!state.mailAccounts.length) return `<div class="empty-state compact-empty"><p>${text('尚未配置邮箱账号。可在邮箱智能体聊天中用自然语言开始配置。','No mail account configured. Start setup in the Email Agent chat.')}</p></div>`;
@@ -4174,6 +4178,9 @@ function channelLocalizedMessage(message, fallbackZh = '', fallbackEn = '') {
   if (!value) return text(fallbackZh, fallbackEn);
   if (state.lang !== 'en') {
     const chineseMappings = [
+      ['Auth failure attempts exhausted (5 attempts). Please check botId/secret configuration.', '企业微信认证失败：Bot ID 或 Secret 无效，请从企业微信管理后台重新复制后重试。'],
+      ['invalid bot_id or secret', '企业微信认证失败：Bot ID 或 Secret 无效，请从企业微信管理后台重新复制后重试。'],
+      ['Authentication failed', '企业微信认证失败：Bot ID 或 Secret 无效，请从企业微信管理后台重新复制后重试。'],
       ['WhatsApp QR is ready. Open WhatsApp > Linked Devices and scan it.', 'WhatsApp 二维码已生成，请在 WhatsApp 的“已关联设备”中扫描。'],
       ['The WhatsApp QR was refreshed. Scan the newest code in WhatsApp > Linked Devices.', 'WhatsApp 二维码已刷新，请扫描最新二维码。'],
       ['WhatsApp scan confirmed. Writing account routing and restarting OpenClaw...', 'WhatsApp 扫码已确认，正在写入账号路由并重启 OpenClaw...'],
@@ -4407,6 +4414,24 @@ function renderModelVersionSelectOptions(familyKey='', selected='') {
   return `<option value="">${text('请选择模型小版本', 'Select a model variant')}</option>${group.models.map(model=>`<option value="${escapeAttr(model.key)}" ${model.key===modelKey?'selected':''}>${escapeHTML(modelVersionLabel(model))} · ${escapeHTML(model.key)}</option>`).join('')}`;
 }
 
+function modelModalBusy() {
+  return Boolean(state.modelModalOperation) || Boolean(state.modelTestLoading);
+}
+
+function beginModelModalOperation(operation) {
+  if (modelModalBusy()) return false;
+  state.modelModalOperation = operation;
+  const token = ++state.modelModalOperationToken;
+  refreshModelConfigurationModal();
+  return token;
+}
+
+function endModelModalOperation(token) {
+  if (token && token !== state.modelModalOperationToken) return;
+  state.modelModalOperation = '';
+  refreshModelConfigurationModal();
+}
+
 function renderModelConfigurationForm() {
   const editing = state.modelDraftMode === 'edit';
   const selectedKey = draftModelKey();
@@ -4451,6 +4476,8 @@ function openModelConfigurationForm(mode='create', model='') {
   const selected = state.modelDraftMode === 'edit' ? (findModelByKey(state.modelDraftKey) || null) : null;
   state.modelDraftFamilyKey = selected ? modelSeriesKey(selected) : '';
   state.modelTestResult = null;
+  state.modelModalOperation = '';
+  state.modelModalOperationToken += 1;
   const title = state.modelDraftMode === 'edit' ? text('编辑 OpenClaw 模型', 'Edit LLM Model') : text('添加 OpenClaw 模型', 'Add LLM Model');
   openModal({
     title,
@@ -4458,7 +4485,7 @@ function openModelConfigurationForm(mode='create', model='') {
     wide:true,
     dismissOnBackdrop:false,
     body:renderModelConfigurationForm(),
-    footer:`<button class="button" data-action="close-modal">${text('取消','Cancel')}</button><button class="button primary" data-action="validate-model-config" ${state.modelTestLoading?'disabled':''}>${icon('shield-check')}${text('验证并保存','Validate')}</button><button class="button" data-action="test-model-config" ${state.modelTestLoading?'disabled':''}>${icon(state.modelTestLoading?'loader-circle':'play')}${state.modelTestLoading?text('测试中','Testing'):text('测试','Test')}</button><button class="button" data-action="save-model-config" ${state.modelTestLoading?'disabled':''}>${icon('save')}${text('保存','Save')}</button>`
+    footer:`<button class="button" data-action="close-modal">${text('取消','Cancel')}</button><button class="button primary" data-action="validate-model-config" ${modelModalBusy()?'disabled':''}>${icon(state.modelModalOperation==='validating'?'loader-circle':'shield-check')}${state.modelModalOperation==='validating'?text('验证中','Validating'):text('验证并保存','Validate')}</button><button class="button" data-action="test-model-config" ${modelModalBusy()?'disabled':''}>${icon(state.modelModalOperation==='testing'?'loader-circle':'play')}${state.modelModalOperation==='testing'?text('测试中','Testing'):text('测试','Test')}</button><button class="button" data-action="save-model-config" ${modelModalBusy()?'disabled':''}>${icon(state.modelModalOperation==='saving'?'loader-circle':'save')}${state.modelModalOperation==='saving'?text('保存中','Saving'):text('保存','Save')}</button>`
   });
 }
 
@@ -4473,7 +4500,7 @@ function refreshModelConfigurationModal() {
   const footer = document.getElementById('modalFooter');
   if (!body || !footer || !document.getElementById('modelVersionSelect')) return;
   body.innerHTML = renderModelConfigurationForm();
-  footer.innerHTML = `<button class="button" data-action="close-modal">${text('取消','Cancel')}</button><button class="button primary" data-action="validate-model-config" ${state.modelTestLoading?'disabled':''}>${icon('shield-check')}${text('验证并保存','Validate')}</button><button class="button" data-action="test-model-config" ${state.modelTestLoading?'disabled':''}>${icon(state.modelTestLoading?'loader-circle':'play')}${state.modelTestLoading?text('测试中','Testing'):text('测试','Test')}</button><button class="button" data-action="save-model-config" ${state.modelTestLoading?'disabled':''}>${icon('save')}${text('保存','Save')}</button>`;
+  footer.innerHTML = `<button class="button" data-action="close-modal">${text('取消','Cancel')}</button><button class="button primary" data-action="validate-model-config" ${modelModalBusy()?'disabled':''}>${icon(state.modelModalOperation==='validating'?'loader-circle':'shield-check')}${state.modelModalOperation==='validating'?text('验证中','Validating'):text('验证并保存','Validate')}</button><button class="button" data-action="test-model-config" ${modelModalBusy()?'disabled':''}>${icon(state.modelModalOperation==='testing'?'loader-circle':'play')}${state.modelModalOperation==='testing'?text('测试中','Testing'):text('测试','Test')}</button><button class="button" data-action="save-model-config" ${modelModalBusy()?'disabled':''}>${icon(state.modelModalOperation==='saving'?'loader-circle':'save')}${state.modelModalOperation==='saving'?text('保存中','Saving'):text('保存','Save')}</button>`;
   applyIcons();
 }
 
@@ -4917,6 +4944,13 @@ async function saveChannelAccount(channel) {
   }
   setChannelActionLoading(channel, 'save', text('正在保存并检查通道连接','Saving and checking the channel connection'));
   setChannelSaveButtonLoading(channel, true);
+  if (channel === 'wecom') {
+    renderChannelAccountSaveStatus(
+      'pending',
+      text('正在验证企业微信连接', 'Validating WeCom connection'),
+      text('正在保存配置并等待企业微信完成认证，请勿关闭此窗口。', 'Saving the configuration and waiting for WeCom authentication. Do not close this window.'),
+    );
+  }
   try {
     const body = { account: formText('channelAccount') || 'default' };
     if (channel === 'a2a') {
@@ -4988,6 +5022,7 @@ async function saveChannelAccount(channel) {
     if (channel === 'wecom') renderChannelAccountSaveStatus('error', text('企业微信绑定失败', 'WeCom binding failed'), channelLocalizedMessage(error.message));
     toast(text('通道配置失败','Channel configuration failed'), channelLocalizedMessage(error.message), 'warning');
   } finally {
+    if (channel === 'wecom') await loadOpenClawChannels(true).catch(()=>null);
     clearChannelActionLoading(channel, 'save');
     setChannelSaveButtonLoading(channel, false);
   }
@@ -4998,7 +5033,8 @@ function renderChannelAccountSaveStatus(status, title, message) {
   if (!panel) return;
   panel.hidden = false;
   panel.className = `channel-account-save-status ${status}`;
-  panel.innerHTML = `${icon(status === 'success' ? 'check-circle-2' : 'triangle-alert')}<span><strong>${escapeHTML(title)}</strong><small>${escapeHTML(message)}</small></span>`;
+  const statusIcon = status === 'success' ? 'check-circle-2' : status === 'pending' ? 'loader-circle' : 'triangle-alert';
+  panel.innerHTML = `${icon(statusIcon)}<span><strong>${escapeHTML(title)}</strong><small>${escapeHTML(message)}</small></span>`;
   applyIcons();
   panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
@@ -5012,6 +5048,11 @@ function telegramAccountModalActive() {
 function setChannelSaveButtonLoading(channel, pending) {
   const button = document.querySelector(`#modalFooter [data-action="save-channel-account"][data-channel="${channel}"]`);
   if (!button) return;
+  const lockingWeComDialog = channel === 'wecom' && pending;
+  document.querySelectorAll('#modal [data-action="close-modal"]').forEach(close => {
+    close.disabled = lockingWeComDialog;
+    close.setAttribute('aria-disabled', lockingWeComDialog ? 'true' : 'false');
+  });
   button.disabled = pending;
   button.setAttribute('aria-busy', pending ? 'true' : 'false');
   button.innerHTML = pending
@@ -5642,6 +5683,14 @@ function channelQRCloseWarning() {
 function requestCloseModal() {
   if (state.upgradeImportPending) return false;
   if(state.upgradeInstallPending)return false;
+  if (state.modalContext?.kind === 'channel-account' && state.modalContext.channel === 'wecom' && isChannelActionLoading('wecom', 'save')) {
+    toast(
+      text('企业微信验证进行中', 'WeCom validation in progress'),
+      text('正在保存配置并验证企业微信连接，请等待完成后再关闭窗口。', 'The WeCom configuration is being saved and validated. Wait for it to finish before closing this window.'),
+      'warning',
+    );
+    return false;
+  }
   const warning = channelQRCloseWarning();
   if (warning && !window.confirm(warning)) return false;
   closeModal();
@@ -6035,7 +6084,7 @@ function renderMailAgentChatBody() {
 function latestMailAgentUserMessage(){const history=state.agentChats.mail_reader||[];for(let index=history.length-1;index>=0;index--){const message=history[index];if(message?.role==='user'&&String(message.text||'').trim())return message.text}return ''}
 function wireMailAgentChat(){const input=document.getElementById('mailChatInput');input?.addEventListener('input',()=>{state.mailAgentChatDraft=input.value});input?.addEventListener('keydown',e=>{if(e.key==='ArrowUp'&&!e.shiftKey&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!input.value&&input.selectionStart===0&&input.selectionEnd===0){const previous=latestMailAgentUserMessage();if(previous){e.preventDefault();state.mailAgentChatDraft=previous;input.value=previous;input.setSelectionRange(previous.length,previous.length)}return}if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();void sendMailAgentMessage()}});input?.addEventListener('paste',e=>{const items=[...(e.clipboardData?.items||[])];const imageItem=items.find(item=>item.kind==='file'&&item.type.startsWith('image/'));const image=imageItem?.getAsFile()||[...(e.clipboardData?.files||[])].find(file=>file.type.startsWith('image/'));if(image){e.preventDefault();void uploadMailChatAttachment(image)}});document.getElementById('mailChatModelSelect')?.addEventListener('change',e=>{const v=normalizeAgentMessageModel(e.target.value);if(v)state.agentModelSelections.mail_reader=v;else delete state.agentModelSelections.mail_reader;void savePreferences()});document.getElementById('mailAgentInternetSearch')?.addEventListener('change',e=>{state.mailAgentInternetSearch=Boolean(e.target.checked);localStorage.setItem('a100-mail-agent-internet-search',String(state.mailAgentInternetSearch))});document.getElementById('mailChatImageInput')?.addEventListener('change',e=>void uploadMailChatAttachment(e.target.files?.[0]));document.getElementById('mailChatFileInput')?.addEventListener('change',e=>void uploadMailChatAttachment(e.target.files?.[0]));input?.focus();const box=document.getElementById('mailChatMessages');if(box)box.scrollTop=box.scrollHeight}
 async function uploadMailChatAttachment(file){if(!file)return;if(file.size>25*1024*1024){toast(text('附件过大','Attachment too large'),text('单个附件不能超过 25 MB。','Each attachment must be 25 MB or smaller.'),'warning');return}const form=new FormData();form.append('file',file);try{const data=await apiFetch('/api/v1/assistant/attachments',{method:'POST',body:form}),attachment=data.attachment||{};attachment.localId=`att-${Date.now()}-${Math.random().toString(16).slice(2)}`;attachment.previewUrl=file.type.startsWith('image/')?URL.createObjectURL(file):'';attachment.status=text('已上传到 A100，待随消息发送','Uploaded to A100, ready to send');if(!state.chatAttachmentsByAgent.mail_reader)state.chatAttachmentsByAgent.mail_reader=[];state.chatAttachmentsByAgent.mail_reader.push(attachment);refreshMailAgentChat()}catch(error){toast(text('附件上传失败','Attachment upload failed'),error.message,'warning')}}
-function refreshMailAgentChat(){const input=document.getElementById('mailChatInput');if(input)state.mailAgentChatDraft=input.value;if(!document.getElementById('modalBody'))return;document.getElementById('modalBody').innerHTML=renderMailAgentChatBody();applyIcons();wireMailAgentChat()}
+function refreshMailAgentChat(){const modalContext=state.modalContext;if(document.getElementById('modalBackdrop')?.hidden||modalContext?.kind!=='mail-agent')return;const input=document.getElementById('mailChatInput');if(input)state.mailAgentChatDraft=input.value;const body=document.getElementById('modalBody');if(!body)return;body.innerHTML=renderMailAgentChatBody();applyIcons();wireMailAgentChat()}
 async function loadMailAgentHistory(){
   const id='mail_reader';
   if(state.agentChatHistoryLoaded[id]||state.agentChatHistoryLoading[id])return;
@@ -8038,6 +8087,13 @@ async function saveModelConfiguration(button, options = {}) {
 	if (blockModelOperation()) return;
   const configuration = options.configuration || currentModelConfiguration();
   if (!validateModelConfiguration(configuration, options.validationOnly || state.modelDraftMode !== 'edit')) return;
+  if (options.operationLocked) {
+    if (!modelModalBusy()) return;
+  } else {
+    const operationToken = beginModelModalOperation('saving');
+    if (!operationToken) return;
+    options = {...options, operationToken};
+  }
   const originalHTML = button.innerHTML;
   button.disabled = true;
   button.innerHTML = `${icon('loader-circle')}${options.validationOnly ? text('验证中','Validating') : text('保存中','Saving')}`;
@@ -8082,6 +8138,8 @@ async function saveModelConfiguration(button, options = {}) {
     button.innerHTML = originalHTML || `${icon('save')}${text('保存','Save')}`;
     applyIcons();
     toast(state.modelDraftMode === 'edit' ? text('模型配置更新失败', 'Model update failed') : text('模型配置保存失败', 'Model save failed'), error.message, 'warning');
+  } finally {
+    if (!options.operationLocked) endModelModalOperation(options.operationToken);
   }
 }
 
@@ -8089,15 +8147,27 @@ async function testCurrentModelConfiguration(button) {
 	if (blockModelOperation()) return;
   const configuration = currentModelConfiguration();
   if (!validateModelConfiguration(configuration, true)) return;
-  await testModelConnection(configuration, button);
+  const operationToken = beginModelModalOperation('testing');
+  if (!operationToken) return;
+  try {
+    await testModelConnection(configuration, button);
+  } finally {
+    endModelModalOperation(operationToken);
+  }
 }
 
 async function validateCurrentModelConfiguration(button) {
 	if (blockModelOperation()) return;
   const configuration = currentModelConfiguration();
   if (!validateModelConfiguration(configuration, true)) return;
-  const result = await testModelConnection(configuration, button);
-  if (result?.ok) await saveModelConfiguration(button, { configuration: {...configuration, preserveTestResult:true} });
+  const operationToken = beginModelModalOperation('validating');
+  if (!operationToken) return;
+  try {
+    const result = await testModelConnection(configuration, button);
+    if (result?.ok) await saveModelConfiguration(button, { configuration: {...configuration, preserveTestResult:true}, operationLocked:true });
+  } finally {
+    endModelModalOperation(operationToken);
+  }
 }
 
 function startNewModelConfiguration() {

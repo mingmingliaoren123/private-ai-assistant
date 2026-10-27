@@ -1307,7 +1307,10 @@ func (s *Service) addWeComAccount(ctx context.Context, request ChannelAccountReq
 		return nil, fmt.Errorf("%w（恢复保存前企业微信配置失败: %v）", err, rollbackErr)
 	}
 	if s.bin != "" && isExecutable(s.bin) {
-		restartCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		// ARM Gateway restart waits can take close to the launcher's 180 second
+		// readiness window. Leave a small margin so the request context does not
+		// kill the launcher before its own bounded recovery check completes.
+		restartCtx, cancel := context.WithTimeout(context.Background(), 210*time.Second)
 		restartErr := s.restartGatewayAfterChannelConfig(restartCtx)
 		cancel()
 		if restartErr != nil {

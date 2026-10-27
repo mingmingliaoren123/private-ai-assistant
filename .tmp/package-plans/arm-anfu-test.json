@@ -1,0 +1,27 @@
+{
+  "formatVersion": 1,
+  "outputDir": "release/test-stage",
+  "cleanPreviousOutputs": true,
+  "deb": {
+    "enabled": true,
+    "version": "1.0.0",
+    "architecture": "arm64",
+    "customerProfile": "anfu"
+  },
+  "offlineUpgrade": {
+    "enabled": true,
+    "version": "1.0.1",
+    "policy": "preserve",
+    "pluginUpdates": {
+      "a100-mail": true
+    },
+    "signingKeyId": "a100-offline-upgrade-20261015-v4",
+    "signingKeyPath": "/home/soft/.a100-release/a100-offline-upgrade-20261015-v4.pem"
+  },
+  "factoryReset": {
+    "enabled": true,
+    "version": "1.0.0",
+    "signingKeyId": "a100-offline-upgrade-20261015-v4",
+    "signingKeyPath": "/home/soft/.a100-release/a100-offline-upgrade-20261015-v4.pem"
+  }
+}

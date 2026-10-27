@@ -372,7 +372,8 @@ func (s *Service) probeGatewayReadiness(ctx context.Context) GatewayReadiness {
 		result.SubState = strings.ToLower(properties["SubState"])
 		result.MainPID, _ = strconv.Atoi(properties["MainPID"])
 		result.ExecMainStatus, _ = strconv.Atoi(properties["ExecMainStatus"])
-		if result.ActiveState == "failed" || result.SubState == "failed" {
+		if result.ActiveState == "failed" || result.SubState == "failed" ||
+			(result.ActiveState == "inactive" && (result.SubState == "dead" || result.MainPID == 0)) {
 			result.State = "failed"
 			return result
 		}

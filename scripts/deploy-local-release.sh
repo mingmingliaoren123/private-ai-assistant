@@ -893,18 +893,16 @@ restart_openclaw_gateway() {
     pid="$(systemd_main_pid "$GATEWAY_SERVICE_NAME")"
     # A root/operator invocation should ask systemd to restart immediately.
     # The desktop UI normally runs without administrative privileges, so use
-    # --no-ask-password and fall back to terminating its same-user process;
-    # Restart=always then recreates it after RestartSec without a sudo prompt.
+    # --no-ask-password. If restart authorization is unavailable, request
+    # OpenClaw's supported in-process restart instead of SIGTERM: a clean
+    # SIGTERM exits with status 0 and Restart=on-failure deliberately will
+    # not recreate the service. If the service is already stopped, try an
+    # explicit start and report permission failures rather than masking them.
     if systemctl --no-ask-password restart "$GATEWAY_SERVICE_NAME" >/dev/null 2>&1; then
       :
     elif [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
-      kill "$pid"
-      for _ in $(seq 1 30); do
-        kill -0 "$pid" 2>/dev/null || break
-        sleep 1
-      done
-      if kill -0 "$pid" 2>/dev/null; then
-        echo "A100 Private AI Assistant OpenClaw gateway process did not stop" >&2
+      if ! kill -USR1 "$pid" 2>/dev/null; then
+        echo "A100 Private AI Assistant could not request an in-process Gateway restart" >&2
         return 1
       fi
     elif ! systemctl --no-ask-password start "$GATEWAY_SERVICE_NAME" >/dev/null 2>&1; then
@@ -1513,6 +1511,25 @@ copy_runtime() {
   # live WhatsApp Web protocol for pairing, and retain actionable failures.
   require_file "$ROOT/scripts/patch-openclaw-whatsapp-login-ttl.sh"
   "$ROOT/scripts/patch-openclaw-whatsapp-login-ttl.sh" "$preinstalled_channel_dir/whatsapp"
+
+  # A running WeCom WebSocket task is not proof that WeCom accepted the
+  # configured Bot ID and Secret. Publish the SDK authenticated event through
+  # the standard account status so the Web UI can distinguish pending from a
+  # real successful binding.
+  require_file "$ROOT/scripts/patch-wecom-auth-status.sh"
+  "$ROOT/scripts/patch-wecom-auth-status.sh" "$preinstalled_channel_dir/wecom-openclaw-plugin"
+  # The profile bootstrapper compares this fingerprint before copying bundled
+  # plugins into data/openclaw-state/extensions. Regenerate it after the
+  # WeCom runtime patch so an in-place deployment upgrades the active plugin
+  # copy as well as the immutable preinstalled source.
+  (
+    cd "$preinstalled_channel_dir/wecom-openclaw-plugin"
+    find . -type f ! -name '.sta100-package-fingerprint' -print0 \
+      | sort -z \
+      | xargs -0 sha256sum \
+      | sha256sum \
+      | awk '{print $1}' > .sta100-package-fingerprint
+  )
   (
     cd "$preinstalled_channel_dir/whatsapp"
     find . -type f ! -name '.sta100-package-fingerprint' -print0 \

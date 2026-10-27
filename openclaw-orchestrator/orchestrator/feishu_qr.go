@@ -531,7 +531,11 @@ func (s *Service) waitForChannelAccountsReady(ctx context.Context, channel strin
 			if channel == "wecom" && readyEvidence.observe(ready, identity) {
 				return nil
 			}
-			provisioned := time.Since(startedAt) >= 10*time.Second && channelAccountsProvisioned(status, channel, expected)
+			// Configuration plus a running process is useful fallback evidence for
+			// slow channels, but it cannot prove that WeCom has accepted Bot ID and
+			// Secret. WeCom must report the plugin's authenticated `connected`
+			// status before the UI may show a successful binding.
+			provisioned := channel != "wecom" && time.Since(startedAt) >= 10*time.Second && channelAccountsProvisioned(status, channel, expected)
 			if provisionedEvidence.observe(provisioned, identity) {
 				return nil
 			}
@@ -621,6 +625,15 @@ func channelAccountsReady(status map[string]any, channel string, expected map[st
 		}
 		if !expected[accountID] {
 			continue
+		}
+		if channel == "wecom" {
+			// The WeCom plugin sets connected only after its SDK emits the
+			// authenticated event. `running` alone merely means the connection
+			// task started and must never validate arbitrary credentials.
+			connected, _ := account["connected"].(bool)
+			if !connected {
+				continue
+			}
 		}
 		if channelAccountIsReady(account) {
 			ready[accountID] = true

@@ -283,6 +283,27 @@ func TestWeComChannelMessagesAreLocalizedForEnglishUI(t *testing.T) {
 	}
 }
 
+func TestWeComSaveKeepsBindingDialogOpenUntilAuthenticationFinishes(t *testing.T) {
+	raw, err := os.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatalf("read frontend source: %v", err)
+	}
+	js := string(raw)
+	checks := []string{
+		"const lockingWeComDialog = channel === 'wecom' && pending;",
+		"document.querySelectorAll('#modal [data-action=\"close-modal\"]')",
+		"state.modalContext?.kind === 'channel-account' && state.modalContext.channel === 'wecom' && isChannelActionLoading('wecom', 'save')",
+		"正在保存配置并等待企业微信完成认证，请勿关闭此窗口。",
+		"if (channel === 'wecom') await loadOpenClawChannels(true).catch(()=>null);",
+		"Auth failure attempts exhausted (5 attempts). Please check botId/secret configuration.",
+	}
+	for _, check := range checks {
+		if !strings.Contains(js, check) {
+			t.Errorf("WeCom save protection is missing %q", check)
+		}
+	}
+}
+
 func TestChannelSearchFiltersOnlyLocalizedChannelNamesWithoutReplacingInput(t *testing.T) {
 	raw, err := os.ReadFile("assets/app.js")
 	if err != nil {
