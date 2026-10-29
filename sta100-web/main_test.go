@@ -147,6 +147,18 @@ func TestChannelAuthenticationErrorIsNotReportedAsModelQuotaFailure(t *testing.T
 	}
 }
 
+func TestGatewayControlUnavailableIsReportedExplicitly(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	writeOpenClawError(recorder, orchestrator.ErrGatewayControlUnavailable)
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusServiceUnavailable)
+	}
+	body := recorder.Body.String()
+	if !strings.Contains(body, "OPENCLAW_CONTROL_UNAVAILABLE") || !strings.Contains(body, "Gateway 控制连接未恢复") {
+		t.Fatalf("control-plane unavailable response = %s", body)
+	}
+}
+
 func TestRequestLogRecordsAPIErrorCodeWithoutResponseMessage(t *testing.T) {
 	var output bytes.Buffer
 	previousOutput := log.Writer()

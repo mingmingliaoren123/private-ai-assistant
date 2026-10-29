@@ -54,8 +54,11 @@ case "$*" in
   *) exit 0 ;;
 esac
 EOF
-  cat > "$root/bin/curl" <<'EOF'
+cat > "$root/bin/curl" <<'EOF'
 #!/usr/bin/env bash
+if [[ "$*" == *"/readyz"* && "${GATEWAY_READYZ_FAIL:-0}" == 1 ]]; then
+  exit 1
+fi
 count=0
 [[ -f "${CURL_COUNT:?}" ]] && count="$(cat "$CURL_COUNT")"
 count=$((count + 1))
@@ -112,6 +115,7 @@ run_launcher() {
   GATEWAY_MAIN_PID="${TEST_GATEWAY_MAIN_PID:-0}" \
   SYSTEMD_RESTART_DENIED="${TEST_SYSTEMD_RESTART_DENIED:-0}" \
   SYSTEMD_START_DENIED="${TEST_SYSTEMD_START_DENIED:-0}" \
+  GATEWAY_READYZ_FAIL="${TEST_GATEWAY_READYZ_FAIL:-0}" \
   PATH="$root/bin:$PATH" \
   "$root/scripts/sta100.sh" "$command"
 }
@@ -141,6 +145,43 @@ run_launcher "$developer_root" missing stop >/dev/null
 failed_preflight_root="$(make_case failed-preflight)"
 if run_launcher "$failed_preflight_root" failed upgrade-preflight-gateway; then
   fail "failed managed Gateway passed offline-upgrade preflight"
+fi
+
+# A channel can make /readyz fail even though the owned Gateway has completed
+# startup. Upgrades must not use aggregate channel health as a lifecycle gate.
+channel_degraded_root="$(make_case channel-degraded-preflight)"
+cat > "$channel_degraded_root/openclaw/owned-gateway" <<'EOF'
+#!/usr/bin/env bash
+sleep 60 &
+wait
+EOF
+chmod +x "$channel_degraded_root/openclaw/owned-gateway"
+"$channel_degraded_root/openclaw/owned-gateway" gateway --port 18789 &
+channel_degraded_pid=$!
+: > "$channel_degraded_root/gateway.started"
+TEST_GATEWAY_MAIN_PID="$channel_degraded_pid" TEST_GATEWAY_READYZ_FAIL=1 \
+  run_launcher "$channel_degraded_root" active upgrade-preflight-gateway
+kill "$channel_degraded_pid" 2>/dev/null || true
+wait "$channel_degraded_pid" 2>/dev/null || true
+
+# A rejected WeCom credential can keep /readyz unhealthy while the owned
+# Gateway has already completed startup. Its credential-reload command must
+# not wait for aggregate channel health.
+wecom_degraded_root="$(make_case wecom-degraded-restart)"
+: > "$wecom_degraded_root/gateway.started"
+TEST_GATEWAY_READYZ_FAIL=1 run_launcher "$wecom_degraded_root" active restart-gateway-for-wecom-config
+
+failed_factory_preflight_root="$(make_case failed-factory-preflight)"
+OPENCLAW_GATEWAY_PORT=28991 run_launcher "$failed_factory_preflight_root" failed upgrade-preflight-factory-reset-gateway
+
+foreign_factory_port_root="$(make_case foreign-factory-port)"
+cat > "$foreign_factory_port_root/bin/ss" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' 'LISTEN 0 1 127.0.0.1:28991 0.0.0.0:*'
+EOF
+chmod +x "$foreign_factory_port_root/bin/ss"
+if OPENCLAW_GATEWAY_PORT=28991 run_launcher "$foreign_factory_port_root" failed upgrade-preflight-factory-reset-gateway; then
+  fail "factory-reset preflight accepted a foreign Gateway port listener"
 fi
 
 residual_gateway_root="$(make_case residual-gateway)"
@@ -266,6 +307,9 @@ grep -q "printf 'openclaw-gateway-%s.service' \"\$OPENCLAW_PROFILE\"" "$SOURCE_R
 grep -q 'systemctl --user disable --now "\$unit"' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "native OpenClaw user Gateway is not disabled"
 grep -q 'disable_native_openclaw_user_gateway "\${A100_UPGRADE_WEB_USER:-}"' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "upgrade does not isolate the native user Gateway"
 grep -q 'verify_gateway_ownership_for_upgrade' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "Gateway ownership is not verified after upgrade restart"
+grep -q 'wait_for_openclaw_gateway_started 30' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "upgrade preflight still requires aggregate channel readiness"
+grep -q 'restart-gateway-for-wecom-config' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "WeCom credential changes do not have an isolated Gateway restart"
+grep -q 'verify_gateway_ownership_for_factory_reset' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "factory-reset Gateway preflight is not isolated from ordinary upgrades"
 grep -q 'gateway_upgrade_diagnostics' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "Gateway upgrade failure diagnostics are missing"
 grep -q 'gateway-start-transaction' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "Gateway ExecStartPre transaction handoff is missing"
 grep -q 'runuser -u "$A100_UPGRADE_WEB_USER" -- mkdir -p "$@"' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "factory reset does not create mutable runtime directories as the installation user"

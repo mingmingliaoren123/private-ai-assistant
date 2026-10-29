@@ -1290,11 +1290,26 @@ func (s *Service) addWeComAccount(ctx context.Context, request ChannelAccountReq
 	if err != nil {
 		return nil, err
 	}
+	// A running WeCom task keeps its prior Bot session and may report itself as
+	// already running after its credentials change. Recreate an existing live
+	// Gateway so the authenticated status below is for this saved configuration.
+	// A stopped/cold Gateway is started by activation below; development and
+	// file-only callers have no runtime to restart.
+	if s.bin != "" && isExecutable(s.bin) && s.gatewayStartupReady(ctx) {
+		if err := s.restartGatewayAfterWeComConfig(ctx); err != nil {
+			return nil, fmt.Errorf("重启企业微信连接失败: %w", err)
+		}
+	}
 	result, err := s.finalizeConfiguredChannelAccount(ctx, request, map[string]any{
 		"updated": true,
 		"channel": "wecom",
 	})
 	if err == nil {
+		return result, nil
+	}
+	if errors.Is(err, ErrChannelConflict) {
+		result["connectionConflict"] = true
+		result["message"] = weComConnectionConflictMessage
 		return result, nil
 	}
 	// A slow/restarting Gateway does not invalidate persisted credentials. Only
@@ -1311,7 +1326,11 @@ func (s *Service) addWeComAccount(ctx context.Context, request ChannelAccountReq
 		// readiness window. Leave a small margin so the request context does not
 		// kill the launcher before its own bounded recovery check completes.
 		restartCtx, cancel := context.WithTimeout(context.Background(), 210*time.Second)
-		restartErr := s.restartGatewayAfterChannelConfig(restartCtx)
+		// The rollback must only prove that the owned Gateway restarted. Its
+		// aggregate /readyz result can still include the rejected WeCom account
+		// while the plugin is releasing it, so do not turn an authentication
+		// error into a long Gateway-restart wait.
+		restartErr := s.restartGatewayAfterWeComConfig(restartCtx)
 		cancel()
 		if restartErr != nil {
 			return nil, fmt.Errorf("%w（已恢复保存前配置，但 Gateway 恢复失败: %v）", err, restartErr)

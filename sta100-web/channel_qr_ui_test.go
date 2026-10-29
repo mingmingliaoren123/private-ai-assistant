@@ -23,6 +23,23 @@ func TestWeComDuplicateConnectionIsVisibleInChannelUI(t *testing.T) {
 	}
 }
 
+func TestGatewayControlUnavailableIsShownAsAStableError(t *testing.T) {
+	raw, err := os.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatalf("read frontend source: %v", err)
+	}
+	source := string(raw)
+	for _, check := range []string{
+		"gatewayState === 'degraded'",
+		"Gateway 控制连接未恢复",
+		"OPENCLAW_CONTROL_UNAVAILABLE",
+	} {
+		if !strings.Contains(source, check) {
+			t.Errorf("frontend Gateway control-plane state is missing %q", check)
+		}
+	}
+}
+
 func TestChannelQRModalCloseGuardCoversUserClosePaths(t *testing.T) {
 	source, err := os.ReadFile("assets/app.js")
 	if err != nil {

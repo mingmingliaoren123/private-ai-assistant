@@ -77,6 +77,51 @@ func TestGatewayReadinessRequiresRPCAfterReadyz(t *testing.T) {
 	}
 }
 
+func TestGatewayReadinessReportsDegradedWhenControlPlaneDoesNotRecover(t *testing.T) {
+	service := newReadinessTestService("LoadState=loaded\nActiveState=active\nSubState=running\n", false)
+	service.startupProbe = func(context.Context) bool { return true }
+	service.gatewayRPCProbe = func(context.Context) bool { return false }
+	service.gatewayControlUnavailableAt = time.Now().Add(-gatewayControlRecoveryGrace)
+
+	state := service.GatewayReadiness(t.Context(), true)
+	if state.Ready || state.State != "degraded" {
+		t.Fatalf("started Gateway without RPC = %+v, want degraded/not ready", state)
+	}
+	if err := service.RequireGatewayReady(t.Context()); !errors.Is(err, ErrGatewayControlUnavailable) {
+		t.Fatalf("Gateway operation gate = %v, want ErrGatewayControlUnavailable", err)
+	}
+
+	service.gatewayRPCProbe = func(context.Context) bool { return true }
+	state = service.GatewayReadiness(t.Context(), true)
+	if !state.Ready || state.State != "ready" {
+		t.Fatalf("recovered Gateway = %+v, want ready", state)
+	}
+	service.readinessMu.Lock()
+	stillUnavailable := !service.gatewayControlUnavailableAt.IsZero()
+	service.readinessMu.Unlock()
+	if stillUnavailable {
+		t.Fatal("control-plane recovery timestamp was not cleared after RPC recovered")
+	}
+}
+
+func TestGatewayReadinessClearsControlPlaneGraceBeforeStartup(t *testing.T) {
+	service := newReadinessTestService("LoadState=loaded\nActiveState=active\nSubState=running\n", false)
+	service.startupProbe = func(context.Context) bool { return false }
+	service.gatewayRPCProbe = func(context.Context) bool { return false }
+	service.gatewayControlUnavailableAt = time.Now().Add(-gatewayControlRecoveryGrace)
+
+	state := service.GatewayReadiness(t.Context(), true)
+	if state.State != "starting" {
+		t.Fatalf("Gateway before startup = %+v, want starting", state)
+	}
+	service.readinessMu.Lock()
+	stillUnavailable := !service.gatewayControlUnavailableAt.IsZero()
+	service.readinessMu.Unlock()
+	if stillUnavailable {
+		t.Fatal("control-plane grace timestamp survived before startup completed")
+	}
+}
+
 func TestGatewayReadinessCombinesConcurrentProbesAndCaches(t *testing.T) {
 	service := New(Config{})
 	var calls atomic.Int32

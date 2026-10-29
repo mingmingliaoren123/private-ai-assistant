@@ -592,7 +592,10 @@ func installFactoryReset(packagePath, root, stateDir, keyFile string, webPID int
 	if err := saveTransaction(stateDir, &t); err != nil {
 		return err
 	}
-	if err := controlGateway(root, stateDir, launcher, "upgrade-preflight-gateway", t.WebUser, t.ID); err != nil {
+	// A factory reset is specifically intended to recover from a broken or
+	// non-ready Gateway. It still verifies that no foreign process owns the
+	// Gateway port, but must not require the current A100 Gateway to be ready.
+	if err := controlGateway(root, stateDir, launcher, "upgrade-preflight-factory-reset-gateway", t.WebUser, t.ID); err != nil {
 		return fail(stateDir, &t, fmt.Errorf("verify OpenClaw Gateway ownership before factory reset: %w", err))
 	}
 	t.Phase, t.Progress, t.Message = "quiescing", 45, "正在停止 A100 Web 和 OpenClaw Gateway，准备恢复出厂"
@@ -3217,7 +3220,11 @@ func newID() string {
 	}
 	return time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(raw)
 }
-func now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+
+// Upgrade state is inspected directly by local operators and support tooling.
+// Preserve the machine's configured offset so those timestamps agree with the
+// system clock, while retaining RFC3339's unambiguous, parseable form.
+func now() string { return time.Now().Format(time.RFC3339Nano) }
 func normalizedArch(value string) string {
 	if value == "x86_64" {
 		return "amd64"

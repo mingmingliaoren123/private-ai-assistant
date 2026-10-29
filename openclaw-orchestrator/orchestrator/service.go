@@ -40,6 +40,7 @@ var (
 	ErrInvalidSource    = errors.New("invalid source policy")
 	ErrInvalidChannel   = errors.New("invalid channel installation")
 	ErrChannelAuth      = errors.New("channel authentication failed")
+	ErrChannelConflict  = errors.New("channel connection is owned by another instance")
 	ErrInvalidPairing   = errors.New("invalid or expired pairing request")
 )
 
@@ -92,18 +93,23 @@ type Service struct {
 	readinessCached   GatewayReadiness
 	readinessAt       time.Time
 	readinessInFlight chan struct{}
-	systemctlProbe    func(context.Context) ([]byte, error)
-	startupProbe      func(context.Context) bool
-	readyProbe        func(context.Context) bool
-	gatewayRPCProbe   func(context.Context) bool
-	operationMu       sync.Mutex
-	currentOperation  *OpenClawOperation
-	restartDone       chan struct{}
-	restartOutput     []byte
-	restartErr        error
-	runtimeMu         sync.Mutex
-	runtimeCtx        context.Context
-	runtimeCancel     context.CancelFunc
+	// gatewayControlUnavailableAt starts only after the Gateway has completed
+	// startup but its RPC control plane is still unavailable. It keeps normal
+	// ARM startup transient while allowing the UI to report a real stuck
+	// control plane instead of showing "starting" indefinitely.
+	gatewayControlUnavailableAt time.Time
+	systemctlProbe              func(context.Context) ([]byte, error)
+	startupProbe                func(context.Context) bool
+	readyProbe                  func(context.Context) bool
+	gatewayRPCProbe             func(context.Context) bool
+	operationMu                 sync.Mutex
+	currentOperation            *OpenClawOperation
+	restartDone                 chan struct{}
+	restartOutput               []byte
+	restartErr                  error
+	runtimeMu                   sync.Mutex
+	runtimeCtx                  context.Context
+	runtimeCancel               context.CancelFunc
 }
 
 // WithConfigMutation serializes application-owned file updates with native

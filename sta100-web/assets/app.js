@@ -947,11 +947,11 @@ async function openOpenClawDashboard() {
     }
     url = safeExternalURL(dashboard?.browserUrl || dashboard?.url || dashboard?.httpUrl || '');
   } catch (error) {
-	if (error.code === 'OPENCLAW_STARTING' || error.code === 'OPENCLAW_RESTARTING' || error.code === 'OPENCLAW_FAILED') {
+	if (error.code === 'OPENCLAW_STARTING' || error.code === 'OPENCLAW_RESTARTING' || error.code === 'OPENCLAW_CONTROL_UNAVAILABLE' || error.code === 'OPENCLAW_FAILED') {
 	  if (popup) popup.close();
 	  const restarting = error.code === 'OPENCLAW_RESTARTING';
 	  toast(
-	    error.code === 'OPENCLAW_FAILED' ? text('OpenClaw 启动失败', 'OpenClaw failed to start') : restarting ? text('OpenClaw 正在重启', 'OpenClaw is restarting') : text('OpenClaw 正在启动', 'OpenClaw is starting'),
+	    error.code === 'OPENCLAW_FAILED' ? text('OpenClaw 启动失败', 'OpenClaw failed to start') : error.code === 'OPENCLAW_CONTROL_UNAVAILABLE' ? text('Gateway 控制连接未恢复', 'Gateway control connection is unavailable') : restarting ? text('OpenClaw 正在重启', 'OpenClaw is restarting') : text('OpenClaw 正在启动', 'OpenClaw is starting'),
 	    error.message,
 	    'warning',
 	  );
@@ -1366,7 +1366,7 @@ async function loadOpenClawOperationState(force = false) {
 		if (previousKey !== currentKey && (state.page === 'settings' || isSettingsPage('channels') || isSettingsPage('model') || isSettingsPage('system'))) renderPage();
 	}
 	const gatewayState = String(state.openClawOperationState?.gateway?.state || '');
-	if (state.openClawRestoreLoading || state.openClawOperationState?.operation || Object.keys(state.channelActionLoading || {}).length > 0 || ['starting', 'restarting', 'failed'].includes(gatewayState)) {
+	if (state.openClawRestoreLoading || state.openClawOperationState?.operation || Object.keys(state.channelActionLoading || {}).length > 0 || ['starting', 'restarting', 'degraded', 'failed'].includes(gatewayState)) {
 		monitorOpenClawOperationState();
 	} else {
 		stopOpenClawOperationMonitor();
@@ -1393,11 +1393,11 @@ function openClawCapabilityBlockReason(capability) {
   const operation = operationState.operation;
   const modelSyncing = String(state.openClawModels?.gatewaySyncState || '').toLowerCase() === 'syncing';
   const dependent = new Set(['chat', 'model-write', 'channel-write', 'mail-chat', 'mail-config-write', 'dashboard']);
-  if (['starting', 'restarting', 'failed'].includes(gatewayState) && dependent.has(capability)) {
-    return {
-      title: gatewayState === 'failed' ? text('OpenClaw 启动失败', 'OpenClaw failed to start') : gatewayState === 'restarting' ? text('OpenClaw 正在重启', 'OpenClaw is restarting') : text('OpenClaw 正在启动', 'OpenClaw is starting'),
-      message: gatewayState === 'failed'
-        ? text('本地功能仍可使用；请在系统页面恢复 Gateway 后再执行此操作。', 'Local features remain available. Recover the Gateway from System before performing this action.')
+	if (['starting', 'restarting', 'degraded', 'failed'].includes(gatewayState) && dependent.has(capability)) {
+		return {
+			title: gatewayState === 'failed' ? text('OpenClaw 启动失败', 'OpenClaw failed to start') : gatewayState === 'degraded' ? text('Gateway 控制连接未恢复', 'Gateway control connection is unavailable') : gatewayState === 'restarting' ? text('OpenClaw 正在重启', 'OpenClaw is restarting') : text('OpenClaw 正在启动', 'OpenClaw is starting'),
+			message: gatewayState === 'failed' || gatewayState === 'degraded'
+				? text('本地功能仍可使用；请在系统页面恢复 Gateway 后再执行此操作。', 'Local features remain available. Recover the Gateway from System before performing this action.')
         : text('当前操作依赖 Gateway，请等待它恢复后再试。', 'This action depends on the Gateway. Wait for it to recover and try again.'),
     };
   }
@@ -1442,12 +1442,13 @@ function syncOpenClawGatePrompt() {
   const gatewayState = String(state.openClawOperationState?.gateway?.state || '').toLowerCase();
   const modelSyncing = String(state.openClawModels?.gatewaySyncState || '').toLowerCase() === 'syncing';
   const manualRestarting = state.openClawRestart?.phase === 'restarting';
-  const failed = gatewayState === 'failed';
-  const restarting = !failed && (gatewayState === 'restarting' || manualRestarting);
-  const starting = !failed && !restarting && gatewayState === 'starting';
-  const gatewayBlocked = starting || restarting || failed;
-  const shouldShow = gatewayBlocked || modelSyncing;
-  const gateState = failed ? 'failed' : restarting ? 'restarting' : starting ? 'starting' : modelSyncing ? 'model-syncing' : '';
+	const failed = gatewayState === 'failed';
+	const degraded = gatewayState === 'degraded';
+	const restarting = !failed && (gatewayState === 'restarting' || manualRestarting);
+	const starting = !failed && !degraded && !restarting && gatewayState === 'starting';
+	const gatewayBlocked = starting || restarting || degraded || failed;
+	const shouldShow = gatewayBlocked || modelSyncing;
+	const gateState = failed ? 'failed' : degraded ? 'degraded' : restarting ? 'restarting' : starting ? 'starting' : modelSyncing ? 'model-syncing' : '';
   const previous = state.openClawGatePromptState;
   state.openClawGatePromptState = shouldShow ? gateState : '';
   const syncing = modelSyncing && !gatewayBlocked;
@@ -1464,15 +1465,17 @@ function syncOpenClawGatePrompt() {
   if (!shouldShow) return;
   if (copy) copy.textContent = syncing
     ? text('OpenClaw 正在应用模型配置；模型写入和依赖新配置的聊天暂时暂停。', 'OpenClaw is applying the model configuration; model writes and chats that depend on it are temporarily paused.')
-    : failed
-      ? text('OpenClaw 启动失败；本地功能仍可使用，模型、通道和聊天操作需要恢复 Gateway。', 'OpenClaw failed to start; local features remain available, while model, channel, and chat actions need the Gateway to recover.')
-      : restarting
+		: failed
+			? text('OpenClaw 启动失败；本地功能仍可使用，模型、通道和聊天操作需要恢复 Gateway。', 'OpenClaw failed to start; local features remain available, while model, channel, and chat actions need the Gateway to recover.')
+			: degraded
+				? text('OpenClaw 已启动，但 Gateway 控制连接未恢复；本地功能仍可使用，请在系统页面查看状态或重启 Gateway。', 'OpenClaw has started, but its Gateway control connection has not recovered. Local features remain available; check System or restart the Gateway.')
+			: restarting
         ? text('OpenClaw 正在重启；本地功能仍可使用，相关 AI 操作会在恢复后自动可用。', 'OpenClaw is restarting; local features remain available and dependent AI actions will return when it recovers.')
         : text('OpenClaw 正在启动；本地功能仍可使用，相关 AI 操作会在恢复后自动可用。', 'OpenClaw is starting; local features remain available and dependent AI actions will return when it recovers.');
-  if (iconSlot) iconSlot.innerHTML = icon(failed ? 'triangle-alert' : syncing ? 'settings-2' : 'loader-circle');
-  if (action) {
-    action.hidden = !failed;
-    action.innerHTML = failed ? `${icon('settings-2')}${text('打开系统页面', 'Open System')}` : '';
+	if (iconSlot) iconSlot.innerHTML = icon(failed || degraded ? 'triangle-alert' : syncing ? 'settings-2' : 'loader-circle');
+	if (action) {
+		action.hidden = !(failed || degraded);
+		action.innerHTML = failed || degraded ? `${icon('settings-2')}${text('打开系统页面', 'Open System')}` : '';
   }
   if (previous !== gateState || shouldShow) applyIcons();
 }
@@ -5000,6 +5003,15 @@ async function saveChannelAccount(channel) {
       await refreshChannelStatus(channel);
     }
     if (channel === 'wecom') {
+      if (data.connectionConflict) {
+        renderChannelAccountSaveStatus(
+          'error',
+          text('企业微信连接被占用', 'WeCom connection is already in use'),
+          channelLocalizedMessage(data.message),
+        );
+        toast(text('企业微信连接被占用', 'WeCom connection is already in use'), channelLocalizedMessage(data.message), 'warning');
+        return;
+      }
       if (!data.ready) {
         renderChannelAccountSaveStatus(
           'pending',

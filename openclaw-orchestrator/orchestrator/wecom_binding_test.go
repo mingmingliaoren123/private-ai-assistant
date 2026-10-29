@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,7 +22,7 @@ import (
 // Exercise the real RPC handshake and readiness loop, without another WeCom
 // connection. A native lock fixture reproduces the ARM systemd installation.
 func TestWeComReadinessWithNativeLockAndInterruptedSnapshots(t *testing.T) {
-	for _, mode := range []string{"stable native lock", "RPC interrupted", "Gateway replaced during RPC", "authentication rejected"} {
+	for _, mode := range []string{"stable native lock", "RPC interrupted", "Gateway replaced during RPC", "authentication rejected", "connection conflict"} {
 		mode := mode
 		t.Run(mode, func(t *testing.T) {
 			var samples atomic.Int32
@@ -56,6 +57,9 @@ func TestWeComReadinessWithNativeLockAndInterruptedSnapshots(t *testing.T) {
 				account := map[string]any{"accountId": "default", "configured": true, "running": true, "connected": true}
 				if mode == "authentication rejected" {
 					account["lastError"] = "invalid bot_id or secret"
+				}
+				if mode == "connection conflict" {
+					account["lastError"] = "This WeCom Bot is connected by another instance, so the server closed the current connection."
 				}
 				_ = conn.WriteJSON(map[string]any{"type": "res", "id": request.ID, "ok": true, "payload": map[string]any{"channelAccounts": map[string]any{"wecom": []any{account}}}})
 			}))
@@ -94,6 +98,12 @@ func TestWeComReadinessWithNativeLockAndInterruptedSnapshots(t *testing.T) {
 				}
 				return
 			}
+			if mode == "connection conflict" {
+				if !errors.Is(err, ErrChannelConflict) || !strings.Contains(err.Error(), "另一实例") {
+					t.Fatalf("connection conflict = %v", err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -105,6 +115,56 @@ func TestWeComReadinessWithNativeLockAndInterruptedSnapshots(t *testing.T) {
 				t.Fatalf("ready after %d snapshots, want %d (consecutive same-instance evidence)", samples.Load(), want)
 			}
 		})
+	}
+}
+
+func TestWeComConnectionConflictDoesNotMasqueradeAsCredentialFailure(t *testing.T) {
+	status := map[string]any{
+		"channelAccounts": map[string]any{
+			"wecom": []any{map[string]any{
+				"accountId": "default", "configured": true,
+				"lastError": "This WeCom Bot is connected by another instance, so the server closed the current connection.",
+			}},
+		},
+	}
+	expected := map[string]bool{"default": true}
+	if got := channelAccountFatalFailure(status, "wecom", expected); got != "" {
+		t.Fatalf("connection conflict was classified as invalid credentials: %q", got)
+	}
+	if got := channelAccountConnectionConflict(status, "wecom", expected); got != weComConnectionConflictMessage {
+		t.Fatalf("connection conflict message = %q", got)
+	}
+}
+
+func TestWeComConfigRestartUsesIsolatedLifecycleCommand(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "data", "openclaw-state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(stateDir, "openclaw.json")
+	if err := os.WriteFile(configPath, []byte(`{"gateway":{"port":18789}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	launcher := filepath.Join(root, "scripts", "sta100.sh")
+	if err := os.MkdirAll(filepath.Dir(launcher), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	calls := filepath.Join(root, "launcher.calls")
+	t.Setenv("WECOM_LAUNCHER_CALLS", calls)
+	if err := os.WriteFile(launcher, []byte("#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$WECOM_LAUNCHER_CALLS\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	service := New(Config{ConfigPath: configPath, StateDir: stateDir})
+	if err := service.restartGatewayAfterWeComConfig(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(raw)) != "restart-gateway-for-wecom-config" {
+		t.Fatalf("WeCom restart command = %q", raw)
 	}
 }
 

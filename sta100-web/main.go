@@ -1332,7 +1332,9 @@ func weComChannelDiagnostic(value string) string {
 	}
 	lower := strings.ToLower(value)
 	if strings.Contains(lower, "kicked by server") ||
+		strings.Contains(lower, "connected by another instance") ||
 		strings.Contains(lower, "new connection was established elsewhere") ||
+		strings.Contains(lower, "server closed the current connection") ||
 		strings.Contains(lower, "disconnected_event") {
 		return "企业微信 Bot 已被另一实例连接，当前连接已被服务端断开。请停止其它设备、旧部署或测试环境中使用同一 Bot ID 的企业微信通道；仅保留一个实例后，再重启当前 OpenClaw Gateway。"
 	}
@@ -1432,6 +1434,8 @@ func writeOpenClawError(w http.ResponseWriter, err error) {
 	case errors.Is(err, orchestrator.ErrGatewayStarting):
 		w.Header().Set("Retry-After", "3")
 		writeAPIError(w, http.StatusServiceUnavailable, "OPENCLAW_STARTING", "OpenClaw 正在启动，请等待启动完成后再操作")
+	case errors.Is(err, orchestrator.ErrGatewayControlUnavailable):
+		writeAPIError(w, http.StatusServiceUnavailable, "OPENCLAW_CONTROL_UNAVAILABLE", "OpenClaw 已启动，但 Gateway 控制连接未恢复；请在系统页面查看状态或重启 Gateway")
 	case errors.Is(err, orchestrator.ErrGatewayFailed):
 		w.Header().Set("Retry-After", "3")
 		writeAPIError(w, http.StatusServiceUnavailable, "OPENCLAW_FAILED", "OpenClaw 启动失败，请在系统页面查看状态或重启")

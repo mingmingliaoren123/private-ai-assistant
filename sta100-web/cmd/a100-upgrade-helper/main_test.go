@@ -41,6 +41,22 @@ func TestVerifyPackageAcceptsSignedPreservePackage(t *testing.T) {
 	}
 }
 
+func TestTransactionTimestampUsesSystemLocalOffset(t *testing.T) {
+	previous := time.Local
+	time.Local = time.FixedZone("A100-Test-Local", 8*60*60)
+	t.Cleanup(func() { time.Local = previous })
+
+	value := now()
+	parsed, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		t.Fatalf("now() returned a non-RFC3339 timestamp %q: %v", value, err)
+	}
+	_, offset := parsed.Zone()
+	if offset != 8*60*60 || !strings.HasSuffix(value, "+08:00") {
+		t.Fatalf("now() = %q, want the configured local +08:00 offset", value)
+	}
+}
+
 func TestVerifyPackageAcceptsSignedFactoryResetPackage(t *testing.T) {
 	root := t.TempDir()
 	packagePath := makeSignedFactoryResetPackage(t, root, "bin/a100-web")

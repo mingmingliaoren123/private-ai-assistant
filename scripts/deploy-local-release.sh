@@ -398,10 +398,34 @@ verify_gateway_ownership_for_upgrade() {
       return 1
     fi
   done
-  wait_for_openclaw_gateway 30 || {
-    echo "A100 OpenClaw Gateway is not ready before upgrade; refusing to stop Web." >&2
+  # /readyz aggregates external channel health. A failed or exclusively-bound
+  # channel must not prevent a signed local upgrade from safely stopping its
+  # own Gateway. Upgrade safety is the started process and its ownership.
+  wait_for_openclaw_gateway_started 30 || {
+    echo "A100 OpenClaw Gateway did not finish starting before upgrade; refusing to stop Web." >&2
     return 1
   }
+}
+
+# Factory reset can repair a Gateway that is failed, stopped, or still loading.
+# Do not weaken ordinary upgrade preflight: this narrower check only permits a
+# non-ready Gateway when the port is either unused or belongs to this A100
+# system unit. A foreign listener or user-scoped copy still blocks the reset.
+verify_gateway_ownership_for_factory_reset() {
+  openclaw_gateway_service_managed || return 0
+  local pids pid
+  pids="$(a100_gateway_pids)"
+  for pid in $pids; do
+    if ! gateway_process_is_system_managed "$pid"; then
+      echo "A100 Gateway process $pid is not controlled by $GATEWAY_SERVICE_NAME; refusing factory reset." >&2
+      return 1
+    fi
+  done
+  if gateway_port_is_bound && [[ -z "$pids" ]]; then
+    echo "Gateway port $OPENCLAW_GATEWAY_PORT is occupied by a process outside the A100 Gateway service; refusing factory reset." >&2
+    return 1
+  fi
+  return 0
 }
 
 systemd_active_or_starting() {
@@ -711,6 +735,24 @@ wait_for_openclaw_gateway() {
   return 1
 }
 
+# Lifecycle checks intentionally use /startupz, not /readyz. The latter
+# includes third-party channel health, while installation and upgrade only need
+# to know that the owned Gateway has completed its local startup.
+wait_for_openclaw_gateway_started() {
+	local attempts="${1:-30}"
+	for _ in $(seq 1 "$attempts"); do
+		if openclaw_gateway_service_managed; then
+			case "$(systemctl show -p ActiveState --value "$GATEWAY_SERVICE_NAME" 2>/dev/null || true)" in
+				active|activating|reloading) ;;
+				*) return 1 ;;
+			esac
+		fi
+		openclaw_gateway_started && return 0
+    sleep 1
+  done
+  return 1
+}
+
 gateway_upgrade_diagnostics() {
 	if openclaw_gateway_service_managed; then
 		echo "A100 Gateway systemd state:" >&2
@@ -884,7 +926,8 @@ stop_direct_openclaw_gateway() {
   rm -f "$GATEWAY_SUPERVISOR_SCRIPT" "$GATEWAY_SUPERVISOR_STOP_FILE"
 }
 
-restart_openclaw_gateway() {
+restart_openclaw_gateway_with_probe() {
+  local probe="$1" success_label="$2"
   # OpenClaw's own `gateway restart` intentionally refuses portable state
   # directories. Restart through the release owner instead, keeping the web
   # process alive so a QR authorization request can receive its result.
@@ -914,12 +957,24 @@ restart_openclaw_gateway() {
     start_openclaw_gateway
   fi
   # A bundled gateway can take noticeably longer to reload its plugins on
-  # constrained ARM hardware. Keep the channel QR flow pending while it
-  # becomes ready instead of turning a successful authorization into an error.
-	if ! wait_for_openclaw_gateway 180; then
-    echo "A100 Private AI Assistant OpenClaw gateway did not become ready after restart" >&2
+  # constrained ARM hardware. The caller chooses whether it needs aggregate
+  # channel readiness or only a completed Gateway lifecycle.
+	if ! "$probe" 180; then
+    echo "A100 Private AI Assistant OpenClaw gateway did not become $success_label after restart" >&2
     return 1
   fi
+}
+
+restart_openclaw_gateway() {
+  restart_openclaw_gateway_with_probe wait_for_openclaw_gateway ready
+}
+
+# Replacing WeCom credentials must discard a running connector that still owns
+# the old WebSocket. Its external connection may be unhealthy, so only wait
+# for the local Gateway lifecycle here; account authentication is verified by
+# the Go service immediately afterwards.
+restart_openclaw_gateway_for_wecom_config() {
+  restart_openclaw_gateway_with_probe wait_for_openclaw_gateway_started started
 }
 
 # These commands are reserved for the root-owned upgrade Helper. Unlike the
@@ -955,6 +1010,11 @@ preflight_openclaw_gateway_for_upgrade() {
   verify_gateway_ownership_for_upgrade
 }
 
+preflight_openclaw_gateway_for_factory_reset() {
+  disable_native_openclaw_user_gateway "${A100_UPGRADE_WEB_USER:-}" || return 1
+  verify_gateway_ownership_for_factory_reset
+}
+
 start_openclaw_gateway_for_upgrade() {
   if openclaw_gateway_service_managed; then
     # Repeat this immediately before the system service starts. A user-level
@@ -976,7 +1036,7 @@ start_openclaw_gateway_for_upgrade() {
     if ! systemctl --no-ask-password start "$GATEWAY_SERVICE_NAME"; then
       start_result=1
     fi
-    if [[ "$start_result" -eq 0 ]] && ! wait_for_openclaw_gateway 180; then
+    if [[ "$start_result" -eq 0 ]] && ! wait_for_openclaw_gateway_started 180; then
       start_result=1
     fi
     if [[ "$start_result" -eq 0 ]] && ! verify_gateway_ownership_for_upgrade; then
@@ -986,7 +1046,7 @@ start_openclaw_gateway_for_upgrade() {
       rm -f "$GATEWAY_START_TRANSACTION_FILE"
     fi
     if [[ "$start_result" -ne 0 ]]; then
-      echo "A100 OpenClaw Gateway did not become ready after the managed plugin replacement" >&2
+      echo "A100 OpenClaw Gateway did not finish starting after the managed plugin replacement" >&2
       gateway_upgrade_diagnostics
       return 1
     fi
@@ -997,14 +1057,14 @@ start_openclaw_gateway_for_upgrade() {
     fi
     start_openclaw_gateway
   fi
-  if ! wait_for_openclaw_gateway 180; then
-    echo "A100 OpenClaw Gateway did not become ready after the managed plugin replacement" >&2
+  if ! wait_for_openclaw_gateway_started 180; then
+    echo "A100 OpenClaw Gateway did not finish starting after the managed plugin replacement" >&2
     gateway_upgrade_diagnostics
     return 1
   fi
-  # /readyz alone is insufficient: a foreign/user-level process can answer
-  # it while the A100 system unit is failing. Require the listener to remain
-  # owned by the system unit after a managed-plugin replacement.
+  # Require the listener to remain owned by the system unit after a managed
+  # plugin replacement. Channel health is deliberately not part of upgrade
+  # validation.
   if ! verify_gateway_ownership_for_upgrade; then
     gateway_upgrade_diagnostics
     return 1
@@ -1222,7 +1282,9 @@ case "$CMD" in
   start-gateway) start_openclaw_gateway; wait_for_openclaw_gateway 180 ;;
   start-gateway-background) start_openclaw_gateway ;;
   restart-gateway) restart_openclaw_gateway ;;
+  restart-gateway-for-wecom-config) restart_openclaw_gateway_for_wecom_config ;;
   upgrade-preflight-gateway) preflight_openclaw_gateway_for_upgrade ;;
+  upgrade-preflight-factory-reset-gateway) preflight_openclaw_gateway_for_factory_reset ;;
   upgrade-stop-gateway) stop_openclaw_gateway_for_upgrade ;;
   upgrade-start-gateway) start_openclaw_gateway_for_upgrade ;;
   restore-openclaw) exec "$ROOT/scripts/restore-openclaw.sh" ;;
@@ -1239,7 +1301,7 @@ case "$CMD" in
   logs) logs "${2:-a100-web}" "${3:-80}" ;;
   install-autostart) install_autostart ;;
   uninstall-autostart) uninstall_autostart ;;
-  *) echo "usage: $0 {start|initialize|start-gateway|restart-gateway|upgrade-preflight-gateway|upgrade-stop-gateway|upgrade-start-gateway|restore-openclaw|recover|upgrade-recover|stop|restart|status|logs [name] [lines]|install-autostart|uninstall-autostart}" ; exit 2 ;;
+  *) echo "usage: $0 {start|initialize|start-gateway|restart-gateway|restart-gateway-for-wecom-config|upgrade-preflight-gateway|upgrade-preflight-factory-reset-gateway|upgrade-stop-gateway|upgrade-start-gateway|restore-openclaw|recover|upgrade-recover|stop|restart|status|logs [name] [lines]|install-autostart|uninstall-autostart}" ; exit 2 ;;
 esac
 EOF
   chmod +x "$RELEASE_DIR/scripts/sta100.sh"

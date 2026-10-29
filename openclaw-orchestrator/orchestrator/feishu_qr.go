@@ -436,6 +436,25 @@ func (s *Service) restartGatewayAfterChannelConfig(ctx context.Context) error {
 	return s.restartGatewayAfterChannelConfigLocked(ctx)
 }
 
+func (s *Service) restartGatewayAfterWeComConfig(ctx context.Context) error {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	s.gatewayRecoveryMu.Lock()
+	defer s.gatewayRecoveryMu.Unlock()
+	launcher := s.releaseGatewayLauncher()
+	if launcher == "" {
+		_, err := s.run(ctx, nil, "gateway", "restart")
+		return err
+	}
+	command := exec.CommandContext(ctx, launcher, "restart-gateway-for-wecom-config")
+	command.Env = s.commandEnv()
+	output, err := command.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("A100 Private AI Assistant WeCom gateway restart failed: %v: %s", err, tail(string(output), 800))
+	}
+	return nil
+}
+
 func (s *Service) restartGatewayAfterWeixinConfig(ctx context.Context) error {
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
@@ -520,6 +539,9 @@ func (s *Service) waitForChannelAccountsReady(ctx context.Context, channel strin
 			if failure := channelAccountFatalFailure(status, channel, expected); failure != "" {
 				return fmt.Errorf("%w: %s", ErrChannelAuth, failure)
 			}
+			if conflict := channelAccountConnectionConflict(status, channel, expected); conflict != "" {
+				return fmt.Errorf("%w: %s", ErrChannelConflict, conflict)
+			}
 			ready := channelAccountsReady(status, channel, expected)
 			if ready && channel != "wecom" {
 				return nil
@@ -595,6 +617,37 @@ func channelAccountFatalFailure(status map[string]any, channel string, expected 
 			strings.Contains(lower, "auth failure attempts exhausted") ||
 			strings.Contains(lower, "authentication failed")) {
 			return "企业微信认证失败：Bot ID 或 Secret 无效，请从企业微信管理后台重新复制后重试"
+		}
+	}
+	return ""
+}
+
+const weComConnectionConflictMessage = "企业微信 Bot 已被另一实例连接，当前连接已被服务端断开。请停止其它设备、旧部署或测试环境中使用同一 Bot ID 的企业微信通道；仅保留一个实例后，再重启当前 OpenClaw Gateway。"
+
+// channelAccountConnectionConflict is terminal for this save attempt but does
+// not mean the newly saved credentials are invalid. Keep them so the account
+// can authenticate after the other WeCom instance releases the Bot ID.
+func channelAccountConnectionConflict(status map[string]any, channel string, expected map[string]bool) string {
+	if channel != "wecom" {
+		return ""
+	}
+	accounts, _ := status["channelAccounts"].(map[string]any)
+	entries, _ := accounts[channel].([]any)
+	for _, raw := range entries {
+		account, _ := raw.(map[string]any)
+		if account == nil {
+			continue
+		}
+		accountID := firstNonEmpty(strings.TrimSpace(jsonString(account["accountId"])), strings.TrimSpace(jsonString(account["id"])))
+		if len(expected) > 0 && accountID != "" && !expected[accountID] {
+			continue
+		}
+		lastError := strings.ToLower(strings.TrimSpace(jsonString(account["lastError"])))
+		if strings.Contains(lastError, "connected by another instance") ||
+			strings.Contains(lastError, "new connection was established elsewhere") ||
+			strings.Contains(lastError, "kicked by server") ||
+			strings.Contains(lastError, "server closed the current connection") {
+			return weComConnectionConflictMessage
 		}
 	}
 	return ""

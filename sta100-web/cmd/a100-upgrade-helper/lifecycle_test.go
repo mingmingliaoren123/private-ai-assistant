@@ -415,7 +415,7 @@ func TestFactoryResetLifecycleWithRealWeb(t *testing.T) {
 set -eu
 printf '%s\n' "$1" >> "$A100_RUNTIME_ROOT/gateway.commands"
 case "$1" in
-  upgrade-preflight-gateway|upgrade-stop-gateway|upgrade-start-gateway) exit 0 ;;
+  upgrade-preflight-gateway|upgrade-preflight-factory-reset-gateway|upgrade-stop-gateway|upgrade-start-gateway) exit 0 ;;
   start)
     args="--upgrade-start"
     if [ "${A100_UPGRADE_FACTORY_RESET_START:-0}" = 1 ]; then args="$args --factory-reset-start"; fi
@@ -461,7 +461,7 @@ esac
 		}
 	}
 	commands, err := os.ReadFile(filepath.Join(root, "gateway.commands"))
-	if err != nil || !bytes.HasPrefix(commands, []byte("upgrade-preflight-gateway\nupgrade-stop-gateway\nupgrade-start-gateway\nstart\n")) {
+	if err != nil || !bytes.HasPrefix(commands, []byte("upgrade-preflight-factory-reset-gateway\nupgrade-stop-gateway\nupgrade-start-gateway\nstart\n")) {
 		t.Fatalf("factory-reset command sequence = %q, err = %v", commands, err)
 	}
 	for _, path := range []string{managedPackage, filepath.Join(root, ".upgrade", transactionID)} {

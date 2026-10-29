@@ -13,13 +13,15 @@ import (
 )
 
 var (
-	ErrGatewayStarting      = errors.New("openclaw gateway is starting")
-	ErrGatewayRestarting    = errors.New("openclaw gateway is restarting")
-	ErrGatewayFailed        = errors.New("openclaw gateway failed")
-	ErrChannelOperationBusy = errors.New("openclaw channel operation is busy")
+	ErrGatewayStarting           = errors.New("openclaw gateway is starting")
+	ErrGatewayRestarting         = errors.New("openclaw gateway is restarting")
+	ErrGatewayFailed             = errors.New("openclaw gateway failed")
+	ErrGatewayControlUnavailable = errors.New("openclaw gateway control connection is unavailable")
+	ErrChannelOperationBusy      = errors.New("openclaw channel operation is busy")
 )
 
 const gatewayReadinessCacheTTL = 3 * time.Second
+const gatewayControlRecoveryGrace = 15 * time.Second
 
 type GatewayReadiness struct {
 	State          string `json:"state"`
@@ -148,6 +150,8 @@ func (s *Service) RequireGatewayReady(ctx context.Context) error {
 		return ErrGatewayFailed
 	case "restarting":
 		return ErrGatewayRestarting
+	case "degraded":
+		return ErrGatewayControlUnavailable
 	default:
 		return ErrGatewayStarting
 	}
@@ -286,6 +290,9 @@ func (s *Service) WaitForGatewayReady(ctx context.Context) error {
 		if readiness.State == "failed" {
 			return ErrGatewayFailed
 		}
+		if readiness.State == "degraded" {
+			return ErrGatewayControlUnavailable
+		}
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("%w: %v", ErrGatewayStarting, ctx.Err())
@@ -306,6 +313,9 @@ func (s *Service) waitForGatewayReadyDuringRestart(ctx context.Context) error {
 		}
 		if readiness.State == "failed" {
 			return ErrGatewayFailed
+		}
+		if readiness.State == "degraded" {
+			return ErrGatewayControlUnavailable
 		}
 		select {
 		case <-ctx.Done():
@@ -377,9 +387,22 @@ func (s *Service) probeGatewayReadiness(ctx context.Context) GatewayReadiness {
 			result.State = "failed"
 			return result
 		}
-		if result.ActiveState == "active" && result.SubState == "running" && s.gatewayControlReady(ctx) {
-			result.State = "ready"
-			result.Ready = true
+		if result.ActiveState == "active" && result.SubState == "running" {
+			started := s.runStartupProbe(ctx)
+			ready := s.runReadyProbe(ctx)
+			lifecycleReady := started || ready
+			rpcReady := lifecycleReady && s.runGatewayRPCProbe(ctx)
+			if rpcReady {
+				s.noteGatewayControlAvailability(false)
+				result.State = "ready"
+				result.Ready = true
+			} else if lifecycleReady && s.gatewayControlUnavailableLongEnough() {
+				result.State = "degraded"
+			} else if !lifecycleReady {
+				s.noteGatewayControlAvailability(false)
+			}
+		} else {
+			s.noteGatewayControlAvailability(false)
 		}
 		return result
 	}
@@ -387,11 +410,42 @@ func (s *Service) probeGatewayReadiness(ctx context.Context) GatewayReadiness {
 	// Developer and portable x86 environments may not install a systemd unit.
 	// Ready means the Gateway has completed startup and its native RPC control
 	// plane accepts work, not merely that Node.js opened a port.
-	if s.gatewayControlReady(ctx) {
+	started := s.runStartupProbe(ctx)
+	ready := s.runReadyProbe(ctx)
+	lifecycleReady := started || ready
+	rpcReady := lifecycleReady && s.runGatewayRPCProbe(ctx)
+	if rpcReady {
+		s.noteGatewayControlAvailability(false)
 		result.State = "ready"
 		result.Ready = true
+	} else if lifecycleReady && s.gatewayControlUnavailableLongEnough() {
+		result.State = "degraded"
+	} else if !lifecycleReady {
+		s.noteGatewayControlAvailability(false)
 	}
 	return result
+}
+
+func (s *Service) noteGatewayControlAvailability(unavailable bool) {
+	s.readinessMu.Lock()
+	defer s.readinessMu.Unlock()
+	if !unavailable {
+		s.gatewayControlUnavailableAt = time.Time{}
+		return
+	}
+	if s.gatewayControlUnavailableAt.IsZero() {
+		s.gatewayControlUnavailableAt = time.Now()
+	}
+}
+
+func (s *Service) gatewayControlUnavailableLongEnough() bool {
+	s.readinessMu.Lock()
+	defer s.readinessMu.Unlock()
+	if s.gatewayControlUnavailableAt.IsZero() {
+		s.gatewayControlUnavailableAt = time.Now()
+		return false
+	}
+	return time.Since(s.gatewayControlUnavailableAt) >= gatewayControlRecoveryGrace
 }
 
 // gatewayControlReady keeps aggregate channel health separate from Gateway
