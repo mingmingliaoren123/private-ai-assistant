@@ -50,6 +50,7 @@ func (s *Service) ApplyModelConfigMutation(ctx context.Context, mutation ModelCo
 	for attempt := 0; attempt < 2; attempt++ {
 		err := s.applyModelConfigMutationOnce(ctx, mutation)
 		if err == nil {
+			s.invalidateReadOnlyCLI("models-status")
 			if mutation.APIKeyProvided {
 				// config.patch may trigger a Gateway restart that briefly locks
 				// the shared credential database. The model provider API key is

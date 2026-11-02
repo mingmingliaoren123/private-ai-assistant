@@ -89,6 +89,16 @@ type Service struct {
 	pluginCache       []pluginInventoryEntry
 	pluginAt          time.Time
 	messageGate       chan struct{}
+	// Read-only CLI commands start a complete Node/OpenClaw process. Keep them
+	// separate from mutations and coalesce identical reads so browser reloads
+	// cannot exhaust small ARM appliances with many status processes.
+	readOnlyMu        sync.Mutex
+	readOnlyEntries   map[string]*readOnlyCLIEntry
+	readOnlyEpoch     map[string]uint64
+	readOnlySlots     chan struct{}
+	versionMu         sync.Mutex
+	bundledVersion    string
+	versionResolved   bool
 	readinessMu       sync.Mutex
 	readinessCached   GatewayReadiness
 	readinessAt       time.Time
@@ -407,6 +417,9 @@ func New(config Config) *Service {
 		loginSessions:    make(map[string]*channelLoginSession),
 		whatsappSessions: make(map[string]*whatsAppQRSession),
 		messageGate:      make(chan struct{}, 2),
+		readOnlyEntries:  make(map[string]*readOnlyCLIEntry),
+		readOnlyEpoch:    make(map[string]uint64),
+		readOnlySlots:    make(chan struct{}, 1),
 	}
 	// Feishu changed from bundled to explicitly installed. Remove only the
 	// obsolete plugin-enable entry; channel accounts and bindings are retained.
@@ -497,58 +510,39 @@ func (s *Service) Dashboard(ctx context.Context) (DashboardURL, error) {
 }
 
 func (s *Service) Status(ctx context.Context) (GatewayStatus, error) {
+	// Do not invoke `openclaw gateway status` here. It starts a complete CLI
+	// process for what is a high-frequency browser status request. The running
+	// Gateway and systemd already expose the lifecycle/control signals needed by
+	// the UI, and GatewayReadiness coalesces those probes across requests.
+	readiness := s.GatewayReadiness(ctx, false)
 	port := s.gatewayPort()
-	statusCtx, cancel := context.WithTimeout(ctx, 2200*time.Millisecond)
-	defer cancel()
-	out, err := s.run(statusCtx, nil, "gateway", "status", "--json", "--timeout", "1200")
-	if err == nil {
-		status, parseErr := s.parseGatewayStatus(out)
-		if parseErr != nil {
-			return status, parseErr
-		}
-		// OpenClaw 2026.6.8's status command performs its RPC probe as a CLI
-		// client. A local auth.mode=none deployment intentionally has no CLI
-		// device identity, so that probe reports a false negative. The STA100
-		// backend uses the native local backend identity and is the client that
-		// actually performs configuration and channel RPC operations.
-		if !status.RPCOK {
-			// A cold 6.8 Gateway may need more than one second to serialize its
-			// effective configuration, especially immediately after startup.
-			probeCtx, probeCancel := context.WithTimeout(ctx, 4*time.Second)
-			_, probeErr := s.gatewayCall(probeCtx, "config.get", map[string]any{})
-			probeCancel()
-			if probeErr == nil {
-				status.RPCOK = true
-			}
-		}
-		return status, nil
-	}
-	uiReady := httpControlUIReady(gatewayDashboardURL("loopback", port), 650*time.Millisecond)
-	running := tcpReady("127.0.0.1", port, 350*time.Millisecond) || tcpReady("::1", port, 350*time.Millisecond)
-	if uiReady || running {
-		return GatewayStatus{
-			Available:     true,
-			Version:       s.cliVersion(ctx),
-			ServiceStatus: "running",
-			ServiceState:  "active",
-			ServiceDetail: strings.TrimSpace(firstNonEmpty(map[bool]string{true: "Control UI ready; RPC probe timed out"}[uiReady], tail(err.Error(), 500))),
-			RPCOK:         false,
-			BindHost:      "127.0.0.1",
-			Port:          port,
-			DashboardURL:  gatewayDashboardURL("loopback", port),
-			Error:         "",
-		}, nil
-	}
+	active := readiness.ActiveState == "active" && readiness.SubState == "running"
 	result := GatewayStatus{
-		Available:     false,
-		Version:       s.cliVersion(ctx),
-		ServiceStatus: "stopped",
-		ServiceState:  "inactive",
-		RPCOK:         false,
+		Available:     active || readiness.State == "ready" || readiness.State == "degraded",
+		Version:       s.bundledOpenClawVersion(),
+		ServiceLoaded: readiness.ActiveState != "",
+		ServiceStatus: map[bool]string{true: "running"}[active],
+		ServiceState:  readiness.ActiveState,
+		ServiceDetail: readiness.SubState,
+		RPCOK:         readiness.Ready,
 		BindHost:      "127.0.0.1",
 		Port:          port,
 		DashboardURL:  gatewayDashboardURL("loopback", port),
-		Error:         tail(err.Error(), 500),
+	}
+	if result.ServiceStatus == "" {
+		if readiness.State == "ready" || readiness.State == "degraded" {
+			result.ServiceStatus, result.ServiceState = "running", "active"
+		} else if readiness.State == "failed" {
+			result.ServiceStatus, result.ServiceState = "stopped", "inactive"
+		}
+	}
+	switch readiness.State {
+	case "failed":
+		result.Error = "OpenClaw Gateway is not running"
+	case "degraded":
+		result.Error = "Gateway control connection is unavailable"
+	case "starting", "restarting":
+		result.Error = "OpenClaw Gateway is starting"
 	}
 	return result, nil
 }
@@ -682,7 +676,7 @@ func (s *Service) Models(ctx context.Context) (Models, error) {
 	}
 	statusContext, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
-	statusOutput, statusErr := s.run(statusContext, nil, "models", "status", "--json")
+	statusOutput, statusErr := s.runReadOnlyCLI(statusContext, "models-status", 4*time.Second, "models", "status", "--json")
 	if statusErr != nil {
 		if localOK {
 			return local, nil
@@ -1786,7 +1780,7 @@ func (s *Service) SaveAPIKey(ctx context.Context, provider, apiKey string) (stri
 }
 
 func (s *Service) verifyAPIKeyProfile(ctx context.Context, provider string) error {
-	out, err := s.run(ctx, nil, "models", "status", "--json")
+	out, err := s.runReadOnlyCLI(ctx, "models-status", 4*time.Second, "models", "status", "--json")
 	if err != nil {
 		return fmt.Errorf("验证 OpenClaw API Key 失败: %w", err)
 	}
@@ -1979,6 +1973,7 @@ func (s *Service) saveAPIKeyProfile(ctx context.Context, provider, profileID, ap
 	// model save to overlap the refresh and intermittently fail on slower ARM
 	// systems even though the first save had already returned successfully.
 	s.refreshGatewayAuthState(ctx)
+	s.invalidateReadOnlyCLI("models-status")
 	return nil
 }
 
@@ -2751,7 +2746,7 @@ func (s *Service) ListAgents(ctx context.Context) ([]Agent, error) {
 	if agents, err := s.listConfiguredAgents(); err == nil {
 		return s.decorateAgents(agents), nil
 	}
-	out, err := s.run(ctx, nil, "agents", "list", "--json")
+	out, err := s.runReadOnlyCLI(ctx, "agents-list", 3*time.Second, "agents", "list", "--json")
 	if err != nil {
 		return nil, err
 	}

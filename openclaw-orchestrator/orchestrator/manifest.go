@@ -392,7 +392,7 @@ func (s *Service) runConfigMutationWithRetry(ctx context.Context, args ...string
 }
 
 func (s *Service) listAgentsFromCLI(ctx context.Context) ([]Agent, error) {
-	out, err := s.run(ctx, nil, "agents", "list", "--json")
+	out, err := s.runReadOnlyCLI(ctx, "agents-list", 3*time.Second, "agents", "list", "--json")
 	if err != nil {
 		return nil, err
 	}

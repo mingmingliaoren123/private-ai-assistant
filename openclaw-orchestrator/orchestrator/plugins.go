@@ -446,7 +446,7 @@ func (s *Service) pluginInventory(ctx context.Context) ([]pluginInventoryEntry, 
 	}
 	s.pluginMu.Unlock()
 
-	out, err := s.run(ctx, nil, "plugins", "list", "--json")
+	out, err := s.runReadOnlyCLI(ctx, "plugins-list", 3*time.Second, "plugins", "list", "--json")
 	if err != nil {
 		return nil, err
 	}
@@ -537,6 +537,7 @@ func (s *Service) invalidatePluginInventory() {
 	s.pluginCache = nil
 	s.pluginAt = time.Time{}
 	s.pluginMu.Unlock()
+	s.invalidateReadOnlyCLI("plugins-list")
 }
 
 func findChannelPlugin(inventory []pluginInventoryEntry, channel string, pluginID string) (pluginInventoryEntry, bool) {

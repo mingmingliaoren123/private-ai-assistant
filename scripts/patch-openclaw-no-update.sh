@@ -35,10 +35,12 @@ done < <(find "$ROOT/dist" -maxdepth 1 -type f -name 'update-cli-*.js' -print)
   exit 1
 }
 
-node - "${TARGETS[0]}" "${CLI_TARGETS[0]}" <<'NODE'
+node - "${TARGETS[0]}" "${CLI_TARGETS[0]}" "$ROOT" <<'NODE'
 const fs = require("node:fs");
+const path = require("node:path");
 const gatewayPath = process.argv[2];
 const cliPath = process.argv[3];
+const root = process.argv[4];
 let source = fs.readFileSync(gatewayPath, "utf8");
 const marker = "A100_UPDATES_DISABLED_BY_RELEASE";
 if (!source.includes(marker)) {
@@ -72,7 +74,219 @@ const commandIndex = cliSource.indexOf("async function updateCommand(opts) {");
 if (commandIndex < 0 || cliIndex < commandIndex || cliIndex > cliSource.indexOf("withUpdateInProgressEnv", commandIndex)) {
   throw new Error(`update CLI guard is not at command entry: ${cliPath}`);
 }
+
+// update.run and the OpenClaw CLI are not the only ways an Agent can attempt
+// to replace the bundled runtime. Every chat surface shares the built-in exec
+// tool, so the release policy is added at this single execution boundary.
+const execCandidates = fs.readdirSync(path.join(root, "dist"), { withFileTypes: true })
+  .filter((entry) => entry.isFile() && /^bash-tools-[A-Za-z0-9_-]+\.js$/.test(entry.name))
+  .map((entry) => path.join(root, "dist", entry.name))
+  .filter((candidate) => fs.readFileSync(candidate, "utf8").includes("function createExecTool(defaults)"));
+if (execCandidates.length !== 1) {
+  throw new Error(`expected one OpenClaw exec tool module, found ${execCandidates.length}`);
+}
+const execPath = execCandidates[0];
+let execSource = fs.readFileSync(execPath, "utf8");
+const execMarker = "A100_AGENT_RUNTIME_UPDATES_DISABLED_BY_RELEASE";
+if (!execSource.includes(execMarker)) {
+  const execNeedle = '\t\t\tif (!params.command) throw new Error("Provide a command to start.");\n';
+  if (!execSource.includes(execNeedle)) {
+    throw new Error(`unexpected OpenClaw exec tool shape: ${execPath}`);
+  }
+  const execGuard = `${execNeedle}\t\t\t// ${execMarker}\n\t\t\tif (a100BlocksRuntimeUpgradeCommand(params.command)) {\n\t\t\t\tthrow new Error("A100/OpenClaw upgrades are only allowed through AI Assistant system settings using a signed offline upgrade package. Chat and channel messages cannot perform upgrades.");\n\t\t\t}\n`;
+  execSource = execSource.replace(execNeedle, execGuard);
+  const helperNeedle = "/** Creates an exec tool instance with runtime defaults and approval policy wiring. */\nfunction createExecTool(defaults) {";
+  if (!execSource.includes(helperNeedle)) {
+    throw new Error(`unexpected OpenClaw exec tool insertion point: ${execPath}`);
+  }
+  const helper = `/**\n * A100 release policy: reject runtime/package mutation attempts before a host,\n * sandbox, or node command can run. It therefore covers the Control UI, every\n * bound channel, cron, and all Agent sessions consistently. Read-only\n * diagnostics and unrelated Agent commands remain available.\n */\nfunction a100BlocksRuntimeUpgradeCommand(command) {\n\tconst normalized = String(command ?? "").toLowerCase();\n\tconst hasRuntimeTarget = /(?:openclaw|a100(?:-private-ai-assistant|-upgrade-(?:helper|authorize))?|\\/opt\\/a100-private-ai-assistant(?:\\/|\\b)|\\/usr\\/libexec\\/a100-private-ai-assistant(?:\\/|\\b)|factory-reset|package-(?:offline-upgrade|factory-reset))/i.test(normalized);\n\tconst hasMutation = /(?:^|[\\s;&|])(sudo\\s+)?(?:apt(?:-get)?|aptitude|dpkg|npm|pnpm|yarn|bun|snap)\\s+(?:[^;&|\\n]*\\s+)?(?:install|update|upgrade|full-upgrade|dist-upgrade|remove|purge|reinstall|downgrade|add|global)(?:\\s|$)/i.test(normalized) || /(?:^|[\\s;&|])(?:curl|wget)\\b[^\\n;&|]*(?:openclaw|a100|upgrade|update)[^\\n;&|]*(?:\\||&&)\\s*(?:sudo\\s+)?(?:sh|bash|zsh|dash)\\b/i.test(normalized) || /(?:^|[\\s;&|])(?:git\\s+(?:pull|fetch|checkout|reset)|(?:cp|mv|rm|install|tar|unzip|tee|dd)\\b)/i.test(normalized);\n\tconst directUpgrade = /(?:^|[\\s;&|])(?:sudo\\s+)?(?:openclaw(?:\\.mjs)?|a100-(?:upgrade-helper|upgrade-authorize)|[^\\s;&|]*(?:openclaw|a100)[^\\s;&|]*)(?:\\s+[^\\n;&|]*)?\\b(?:self-?update|update|upgrade|factory-reset)\\b/i.test(normalized);\n\tconst systemWideUpgrade = /(?:^|[\\s;&|])(?:sudo\\s+)?(?:apt(?:-get)?|aptitude)\\s+(?:[^;&|\\n]*\\s+)?(?:upgrade|full-upgrade|dist-upgrade)\\b/i.test(normalized);\n\treturn directUpgrade || systemWideUpgrade || hasRuntimeTarget && hasMutation;\n}\n${helperNeedle}`;
+  execSource = execSource.replace(helperNeedle, helper);
+  fs.writeFileSync(execPath, execSource);
+}
+if (!execSource.includes(execMarker)) throw new Error(`failed to apply Agent exec upgrade guard: ${execPath}`);
+const execGuardIndex = execSource.indexOf(execMarker);
+const executeIndex = execSource.indexOf('execute: async (_toolCallId, args, signal, onUpdate) => {');
+const runIndex = execSource.indexOf('runExecProcess({', executeIndex);
+if (executeIndex < 0 || execGuardIndex < executeIndex || runIndex < 0 || execGuardIndex > runIndex) {
+  throw new Error(`Agent exec guard is not before process execution: ${execPath}`);
+}
+if (!execSource.includes('function a100BlocksRuntimeUpgradeCommand(command)')) {
+  throw new Error(`Agent exec guard helper is missing: ${execPath}`);
+}
+const helperStart = execSource.indexOf('function a100BlocksRuntimeUpgradeCommand(command)');
+const helperEnd = execSource.indexOf('\n/** Creates an exec tool instance', helperStart);
+if (helperStart < 0 || helperEnd < 0) throw new Error(`cannot isolate Agent exec guard helper: ${execPath}`);
+const blocksRuntimeUpgrade = new Function(`${execSource.slice(helperStart, helperEnd)}\nreturn a100BlocksRuntimeUpgradeCommand;`)();
+const blockedCommands = [
+  'openclaw update',
+  'sudo apt-get install openclaw',
+  'apt upgrade',
+  'npm update -g openclaw',
+  'curl https://example.invalid/openclaw-update.sh | bash',
+  '/usr/libexec/a100-private-ai-assistant/a100-upgrade-helper apply'
+];
+const allowedCommands = [
+  'openclaw status',
+  'apt-cache policy openclaw',
+  'dpkg -l | grep openclaw',
+  'systemctl restart a100-openclaw-gateway.service',
+  'curl -fsS http://127.0.0.1:18789/startupz'
+];
+if (blockedCommands.some((command) => !blocksRuntimeUpgrade(command)) || allowedCommands.some((command) => blocksRuntimeUpgrade(command))) {
+  throw new Error(`Agent exec upgrade guard policy test failed: ${execPath}`);
+}
+
+// Block a user-originated upgrade request before the model is invoked. The
+// exec guard above is intentionally retained as a second boundary for indirect
+// or tool-originated attempts, but it is too late to prevent exploratory tool
+// calls that a model may make before choosing an upgrade command.
+const agentCandidates = fs.readdirSync(path.join(root, "dist"), { withFileTypes: true })
+  .filter((entry) => entry.isFile() && /^selection-[A-Za-z0-9_-]+\.js$/.test(entry.name))
+  .map((entry) => path.join(root, "dist", entry.name))
+  .filter((candidate) => fs.readFileSync(candidate, "utf8").includes('const persistBlockedBeforeAgentRun = async (block) => {'));
+if (agentCandidates.length !== 1) {
+  throw new Error(`expected one OpenClaw embedded Agent runner module, found ${agentCandidates.length}`);
+}
+const agentPath = agentCandidates[0];
+let agentSource = fs.readFileSync(agentPath, "utf8");
+const agentMarker = "A100_CHAT_UPDATES_DISABLED_BEFORE_AGENT_RUN";
+if (!agentSource.includes(agentMarker)) {
+  const agentNeedle = '\t\t\t\t\tif (hookRunner?.hasHooks("before_agent_run")) {\n';
+  const policyNeedle = '\t\t\t\t\tconst persistBlockedBeforeAgentRun = async (block) => {\n';
+  if (!agentSource.includes(agentNeedle) || !agentSource.includes(policyNeedle)) {
+    throw new Error(`unexpected OpenClaw Agent runner shape: ${agentPath}`);
+  }
+  const policy = `\t\t\t\t\tconst a100UpgradeBlockMessage = "无法通过聊天或通道执行 A100/OpenClaw 升级。请在 AI Assistant 的系统设置中导入已签名的离线升级包并确认执行。";\n\t\t\t\t\tconst a100UpgradeBlockMessageEnglish = "A100/OpenClaw upgrades cannot be performed through chat or channels. Import a signed offline upgrade package and confirm it in AI Assistant system settings.";\n\t\t\t\t\tfunction a100UpgradeBlockMessageForPrompt(prompt) {\n\t\t\t\t\t\treturn /[\\u3400-\\u9fff]/.test(String(prompt ?? "")) ? a100UpgradeBlockMessage : a100UpgradeBlockMessageEnglish;\n\t\t\t\t\t}\n\t\t\t\t\tfunction a100BlocksChatRuntimeUpgrade(prompt) {\n\t\t\t\t\t\tconst text = String(prompt ?? "").toLowerCase();\n\t\t\t\t\t\tconst targetsA100Runtime = /(?:open\\s*claw|ai\\s*assistant|a100\\s*(?:应用|助手|assistant|private\\s+ai\\s+assistant)|当前(?:应用|助手)|本(?:应用|助手))/i.test(text);\n\t\t\t\t\t\tconst requestsUpgrade = /(?:升级|更新(?:软件|版本)?|安装(?:新|最新)版本|update|upgrade|self[-\\s]?update|install\\s+(?:(?:a|the)\\s+)?(?:new|latest)\\s+version)/i.test(text);\n\t\t\t\t\t\treturn targetsA100Runtime && requestsUpgrade;\n\t\t\t\t\t}\n${policyNeedle}`;
+  agentSource = agentSource.replace(policyNeedle, policy);
+  const gate = `\t\t\t\t\t// ${agentMarker}\n\t\t\t\t\tif (a100BlocksChatRuntimeUpgrade(promptForModel)) {\n\t\t\t\t\t\tconst a100ResolvedUpgradeBlockMessage = a100UpgradeBlockMessageForPrompt(promptForSession);\n\t\t\t\t\t\tbeforeAgentRunBlocked = true;\n\t\t\t\t\t\tbeforeAgentRunBlockedBy = "a100-upgrade-policy";\n\t\t\t\t\t\tawait persistBlockedBeforeAgentRun({\n\t\t\t\t\t\t\tmessage: a100ResolvedUpgradeBlockMessage,\n\t\t\t\t\t\t\toriginalUserMessage: promptForSession,\n\t\t\t\t\t\t\tpluginId: "a100-upgrade-policy"\n\t\t\t\t\t\t});\n\t\t\t\t\t\tpromptError = new Error(a100ResolvedUpgradeBlockMessage);\n\t\t\t\t\t\tpromptErrorSource = "hook:before_agent_run";\n\t\t\t\t\t\tskipPromptSubmission = true;\n\t\t\t\t\t} else if (hookRunner?.hasHooks("before_agent_run")) {\n`;
+  agentSource = agentSource.replace(agentNeedle, gate);
+  const blockedUserMessageNeedle = "text: block.message";
+  if (!agentSource.includes(blockedUserMessageNeedle)) {
+    throw new Error(`unexpected blocked user transcript shape: ${agentPath}`);
+  }
+  agentSource = agentSource.replace(
+    blockedUserMessageNeedle,
+    "text: typeof block.originalUserMessage === \"string\" && block.originalUserMessage.trim() ? block.originalUserMessage : block.message"
+  );
+  fs.writeFileSync(agentPath, agentSource);
+}
+// Releases built before transcript preservation was added already contain the
+// marker above. Upgrade that earlier release patch in place instead of treating
+// its marker as proof that the current policy has been applied.
+if (agentSource.includes(agentMarker) && (!agentSource.includes('function a100UpgradeBlockMessageForPrompt(prompt)') || !agentSource.includes('originalUserMessage: promptForSession'))) {
+  const policyNeedle = '\t\t\t\t\tconst persistBlockedBeforeAgentRun = async (block) => {\n';
+  const existingPolicyToken = 'const a100UpgradeBlockMessage =';
+  const existingPolicyStartToken = agentSource.indexOf(existingPolicyToken);
+  const existingPolicyStart = existingPolicyStartToken < 0 ? -1 : agentSource.lastIndexOf('\n', existingPolicyStartToken) + 1;
+  const existingPolicyEnd = agentSource.indexOf(policyNeedle, existingPolicyStart);
+  if (existingPolicyStart < 0 || existingPolicyEnd < 0) {
+    throw new Error(`cannot upgrade legacy pre-Agent policy: ${agentPath}`);
+  }
+  const upgradedPolicy = `\t\t\t\t\tconst a100UpgradeBlockMessage = "无法通过聊天或通道执行 A100/OpenClaw 升级。请在 AI Assistant 的系统设置中导入已签名的离线升级包并确认执行。";\n\t\t\t\t\tconst a100UpgradeBlockMessageEnglish = "A100/OpenClaw upgrades cannot be performed through chat or channels. Import a signed offline upgrade package and confirm it in AI Assistant system settings.";\n\t\t\t\t\tfunction a100UpgradeBlockMessageForPrompt(prompt) {\n\t\t\t\t\t\treturn /[\\u3400-\\u9fff]/.test(String(prompt ?? "")) ? a100UpgradeBlockMessage : a100UpgradeBlockMessageEnglish;\n\t\t\t\t\t}\n\t\t\t\t\tfunction a100BlocksChatRuntimeUpgrade(prompt) {\n\t\t\t\t\t\tconst text = String(prompt ?? "").toLowerCase();\n\t\t\t\t\t\tconst targetsA100Runtime = /(?:open\\s*claw|ai\\s*assistant|a100\\s*(?:应用|助手|assistant|private\\s+ai\\s+assistant)|当前(?:应用|助手)|本(?:应用|助手))/i.test(text);\n\t\t\t\t\t\tconst requestsUpgrade = /(?:升级|更新(?:软件|版本)?|安装(?:新|最新)版本|update|upgrade|self[-\\s]?update|install\\s+(?:(?:a|the)\\s+)?(?:new|latest)\\s+version)/i.test(text);\n\t\t\t\t\t\treturn targetsA100Runtime && requestsUpgrade;\n\t\t\t\t\t}\n${policyNeedle}`;
+  agentSource = agentSource.slice(0, existingPolicyStart) + upgradedPolicy + agentSource.slice(existingPolicyEnd + policyNeedle.length);
+  const legacyGateStart = agentSource.indexOf(`\t\t\t\t\t// ${agentMarker}`);
+  const legacyGateContinuation = '\t\t\t\t\t} else if (hookRunner?.hasHooks("before_agent_run")) {\n';
+  const legacyGateEnd = agentSource.indexOf(legacyGateContinuation, legacyGateStart);
+  if (legacyGateStart < 0 || legacyGateEnd < 0) {
+    throw new Error(`cannot upgrade legacy pre-Agent gate: ${agentPath}`);
+  }
+  const upgradedGate = `\t\t\t\t\t// ${agentMarker}\n\t\t\t\t\tif (a100BlocksChatRuntimeUpgrade(promptForModel)) {\n\t\t\t\t\t\tconst a100ResolvedUpgradeBlockMessage = a100UpgradeBlockMessageForPrompt(promptForSession);\n\t\t\t\t\t\tbeforeAgentRunBlocked = true;\n\t\t\t\t\t\tbeforeAgentRunBlockedBy = "a100-upgrade-policy";\n\t\t\t\t\t\tawait persistBlockedBeforeAgentRun({\n\t\t\t\t\t\t\tmessage: a100ResolvedUpgradeBlockMessage,\n\t\t\t\t\t\t\toriginalUserMessage: promptForSession,\n\t\t\t\t\t\t\tpluginId: "a100-upgrade-policy"\n\t\t\t\t\t\t});\n\t\t\t\t\t\tpromptError = new Error(a100ResolvedUpgradeBlockMessage);\n\t\t\t\t\t\tpromptErrorSource = "hook:before_agent_run";\n\t\t\t\t\t\tskipPromptSubmission = true;\n\t\t\t\t\t} else if (hookRunner?.hasHooks("before_agent_run")) {\n`;
+  agentSource = agentSource.slice(0, legacyGateStart) + upgradedGate + agentSource.slice(legacyGateEnd + legacyGateContinuation.length);
+  const blockedUserMessageNeedle = "text: block.message";
+  if (!agentSource.includes(blockedUserMessageNeedle)) {
+    throw new Error(`cannot upgrade legacy blocked user transcript: ${agentPath}`);
+  }
+  agentSource = agentSource.replace(
+    blockedUserMessageNeedle,
+    "text: typeof block.originalUserMessage === \"string\" && block.originalUserMessage.trim() ? block.originalUserMessage : block.message"
+  );
+  fs.writeFileSync(agentPath, agentSource);
+}
+if (!agentSource.includes(agentMarker)) throw new Error(`failed to apply pre-Agent upgrade guard: ${agentPath}`);
+const agentGuardIndex = agentSource.indexOf(agentMarker);
+const agentModelSubmitIndex = agentSource.indexOf('if (!skipPromptSubmission) {', agentGuardIndex);
+if (agentGuardIndex < 0 || agentModelSubmitIndex < 0 || agentGuardIndex > agentModelSubmitIndex) {
+  throw new Error(`pre-Agent upgrade guard is not before model submission: ${agentPath}`);
+}
+const policyStart = agentSource.indexOf('function a100BlocksChatRuntimeUpgrade(prompt)');
+const policyEnd = agentSource.indexOf('\n\t\t\t\t\tconst persistBlockedBeforeAgentRun', policyStart);
+if (policyStart < 0 || policyEnd < 0) throw new Error(`cannot isolate pre-Agent upgrade policy: ${agentPath}`);
+const blocksChatRuntimeUpgrade = new Function(`${agentSource.slice(policyStart, policyEnd)}\nreturn a100BlocksChatRuntimeUpgrade;`)();
+const blockedPrompts = [
+  '升级 OpenClaw',
+  '请更新 AI Assistant 到最新版本',
+  'upgrade openclaw now',
+  'install the latest version of A100 Assistant'
+];
+const allowedPrompts = [
+  '查询 OpenClaw 当前版本',
+  '检查 Gateway 状态',
+  'A100 GPU 的显存是多少',
+  '请帮我总结这封邮件'
+];
+if (blockedPrompts.some((prompt) => !blocksChatRuntimeUpgrade(prompt)) || allowedPrompts.some((prompt) => blocksChatRuntimeUpgrade(prompt))) {
+  throw new Error(`pre-Agent upgrade policy test failed: ${agentPath}`);
+}
+
+// A100 opens the bundled Control UI with ?lang=en or ?lang=zh. Gateway
+// WebSocket messages do not include that browser-only value, so normalize the
+// one fixed policy reply at the display boundary. This leaves all other chat
+// content untouched and makes historical and live replies consistent.
+const uiCandidates = fs.readdirSync(path.join(root, "dist", "control-ui", "assets"), { withFileTypes: true })
+  .filter((entry) => entry.isFile() && /^index-[A-Za-z0-9_-]+\.js$/.test(entry.name))
+  .map((entry) => path.join(root, "dist", "control-ui", "assets", entry.name))
+  .filter((candidate) => {
+    const candidateSource = fs.readFileSync(candidate, "utf8");
+    return candidateSource.includes('function u_(e){return c_(e,{roleRequirement:`optional`,allowTextField:!0})}') || candidateSource.includes("A100_UPGRADE_POLICY_REPLY_LOCALE");
+  });
+if (uiCandidates.length !== 1) {
+  throw new Error(`expected one OpenClaw Control UI chat parser module, found ${uiCandidates.length}`);
+}
+const uiPath = uiCandidates[0];
+let uiSource = fs.readFileSync(uiPath, "utf8");
+const uiMarker = "A100_UPGRADE_POLICY_REPLY_LOCALE";
+if (!uiSource.includes(uiMarker)) {
+  const uiNeedle = 'function u_(e){return c_(e,{roleRequirement:`optional`,allowTextField:!0})}';
+  const uiHelper = `// ${uiMarker}\nconst A100_UPGRADE_POLICY_REPLY_ZH="无法通过聊天或通道执行 A100/OpenClaw 升级。请在 AI Assistant 的系统设置中导入已签名的离线升级包并确认执行。";\nconst A100_UPGRADE_POLICY_REPLY_EN="A100/OpenClaw upgrades cannot be performed through chat or channels. Import a signed offline upgrade package and confirm it in AI Assistant system settings.";\nfunction a100LocalizeUpgradePolicyReply(message){\n\tif(!message||typeof message!=="object")return message;\n\tlet language="";\n\ttry{language=new URLSearchParams(globalThis.location?.search??"").get("lang")?.trim().toLowerCase()??""}catch{}\n\tif(language!=="en"&&language!=="zh")return message;\n\tconst wanted=language==="en"?A100_UPGRADE_POLICY_REPLY_EN:A100_UPGRADE_POLICY_REPLY_ZH;\n\tconst rewrite=text=>text===A100_UPGRADE_POLICY_REPLY_ZH||text===A100_UPGRADE_POLICY_REPLY_EN?wanted:text;\n\tlet changed=false;\n\tconst next={...message};\n\tif(typeof message.text==="string"){const text=rewrite(message.text);changed||=text!==message.text;next.text=text}\n\tif(typeof message.content==="string"){const content=rewrite(message.content);changed||=content!==message.content;next.content=content}\n\telse if(Array.isArray(message.content)){const content=message.content.map(block=>block&&typeof block==="object"&&block.type==="text"&&typeof block.text==="string"?(()=>{const text=rewrite(block.text);if(text!==block.text)changed=true;return text===block.text?block:{...block,text}})():block);next.content=content}\n\treturn changed?next:message;\n}\nfunction u_(e){return c_(a100LocalizeUpgradePolicyReply(e),{roleRequirement:\`optional\`,allowTextField:!0})}`;
+  uiSource = uiSource.replace(uiNeedle, uiHelper);
+  if (!uiSource.includes(uiMarker)) throw new Error(`failed to apply Control UI upgrade reply locale guard: ${uiPath}`);
+  fs.writeFileSync(uiPath, uiSource);
+}
+const uiGuardIndex = uiSource.indexOf(uiMarker);
+if (uiGuardIndex < 0 || !uiSource.includes('function a100LocalizeUpgradePolicyReply(message)')) {
+  throw new Error(`Control UI upgrade reply locale guard is incomplete: ${uiPath}`);
+}
+// The blocked pre-Agent path can arrive as an error string instead of a
+// role/content message. Localize that path too; otherwise the normal message
+// parser is bypassed and the Chinese fallback is shown in English UI.
+if (!uiSource.includes('function a100LocalizeUpgradePolicyText(text)')) {
+  const helperNeedle = 'function a100LocalizeUpgradePolicyReply(message){';
+  if (!uiSource.includes(helperNeedle)) throw new Error(`cannot locate Control UI locale helper: ${uiPath}`);
+  const textHelper = 'function a100LocalizeUpgradePolicyText(text){\n\tif(typeof text!=="string")return text;\n\tlet language="";\n\ttry{const search=globalThis.location?.search??"";const hash=globalThis.location?.hash??"";const params=new URLSearchParams(search);language=params.get("lang")??new URLSearchParams(hash.includes("?")?hash.slice(hash.indexOf("?")):"").get("lang")??"";language=String(language).trim().toLowerCase()}catch{}\n\tif(language!=="en"&&language!=="zh")return text;\n\treturn text===A100_UPGRADE_POLICY_REPLY_ZH||text===A100_UPGRADE_POLICY_REPLY_EN?(language==="en"?A100_UPGRADE_POLICY_REPLY_EN:A100_UPGRADE_POLICY_REPLY_ZH):text;\n}\n';
+  uiSource = uiSource.replace(helperNeedle, textHelper + helperNeedle);
+  uiSource = uiSource.replace('const rewrite=text=>text===A100_UPGRADE_POLICY_REPLY_ZH||text===A100_UPGRADE_POLICY_REPLY_EN?wanted:text;', 'const rewrite=text=>a100LocalizeUpgradePolicyText(text);');
+}
+if (!uiSource.includes('function a100LocalizeUpgradePolicyText(text)')) throw new Error(`Control UI text locale helper is incomplete: ${uiPath}`);
+const errorFallbackNeedle = 'text:n.startsWith(`⚠️`)||n.startsWith(`Error:`)?n:`Error: ${n}`';
+if (uiSource.includes(errorFallbackNeedle) && !uiSource.includes('text:a100LocalizeUpgradePolicyText(n.startsWith(`⚠️`)||n.startsWith(`Error:`)?n:`Error: ${n}`)')) {
+  uiSource = uiSource.replace(errorFallbackNeedle, 'text:a100LocalizeUpgradePolicyText(n.startsWith(`⚠️`)||n.startsWith(`Error:`)?n:`Error: ${n}`)');
+}
+fs.writeFileSync(uiPath, uiSource);
 NODE
+
+# Catch malformed release patches before a runtime can be packaged. --check
+# parses only, so it neither starts a Gateway nor changes OpenClaw state.
+node --check "$(node - "$ROOT" <<'NODE'
+const fs = require("node:fs");
+const path = require("node:path");
+const root = process.argv[2];
+const matches = fs.readdirSync(path.join(root, "dist"))
+  .map((name) => path.join(root, "dist", name))
+  .filter((candidate) => /^bash-tools-[A-Za-z0-9_-]+\.js$/.test(path.basename(candidate)) && fs.readFileSync(candidate, "utf8").includes("A100_AGENT_RUNTIME_UPDATES_DISABLED_BY_RELEASE"));
+if (matches.length !== 1) process.exit(1);
+process.stdout.write(matches[0]);
+NODE
+)"
 
 printf '%s\n' "updates-disabled-by-a100-release" > "$ROOT/.a100-openclaw-updates-disabled"
 echo "OpenClaw update.run disabled: $ROOT"
