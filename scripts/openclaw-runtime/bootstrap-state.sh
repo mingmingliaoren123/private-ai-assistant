@@ -91,6 +91,17 @@ if (sta100Root) {
 }
 c.agents ??= {};
 c.agents.defaults ??= {};
+// ARM resource policy is kept in one generated configuration object so limits
+// can be changed without touching Agent/channel code.
+c.agents.defaults.subagents ??= {};
+const armPolicyPath=process.env.A100_SUBAGENT_POLICY_PATH;
+let armPolicy={};
+try { if (armPolicyPath) armPolicy=JSON.parse(fs.readFileSync(armPolicyPath,'utf8')); } catch (_) {}
+if (process.arch==='arm64' && armPolicy && armPolicy.enabled!==false) {
+  if (Number.isInteger(armPolicy.perAgentMaxChildren) && armPolicy.perAgentMaxChildren>0) c.agents.defaults.subagents.maxChildrenPerAgent=armPolicy.perAgentMaxChildren;
+  if (Number.isInteger(armPolicy.maxSpawnDepth) && armPolicy.maxSpawnDepth>=0) c.agents.defaults.subagents.maxSpawnDepth=armPolicy.maxSpawnDepth;
+  if (Number.isInteger(armPolicy.runTimeoutSeconds) && armPolicy.runTimeoutSeconds>0) c.agents.defaults.subagents.runTimeoutSeconds=armPolicy.runTimeoutSeconds;
+}
 const configuredWorkspace=c.agents.defaults.workspace;
 if (typeof configuredWorkspace==='string' && path.isAbsolute(configuredWorkspace) && !fs.existsSync(configuredWorkspace)) delete c.agents.defaults.workspace;
 if (typeof c.agents.defaults.workspace!=='string' || !c.agents.defaults.workspace.trim()) c.agents.defaults.workspace='~/.openclaw/workspace';

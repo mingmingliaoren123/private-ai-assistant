@@ -609,9 +609,9 @@ bootstrap_openclaw_state_unlocked() {
   a100_log_write openclaw-init INFO 'OpenClaw static initialization started' || echo 'A100 init log write failed' >&2
   if [[ -x "$ROOT/openclaw/scripts/bootstrap-state.sh" ]]; then
     if [[ -x "$ROOT/bin/a100-log" ]]; then
-      OPENCLAW_REPO="$ROOT/openclaw" "$ROOT/scripts/run-with-logs.sh" openclaw-init "$ROOT/openclaw/scripts/bootstrap-state.sh"
+      OPENCLAW_REPO="$ROOT/openclaw" A100_SUBAGENT_POLICY_PATH="$ROOT/runtime/arm-subagent-policy.json" "$ROOT/scripts/run-with-logs.sh" openclaw-init "$ROOT/openclaw/scripts/bootstrap-state.sh"
     else
-      OPENCLAW_REPO="$ROOT/openclaw" "$ROOT/openclaw/scripts/bootstrap-state.sh" >>"$OPENCLAW_INIT_LOG" 2>&1
+      OPENCLAW_REPO="$ROOT/openclaw" A100_SUBAGENT_POLICY_PATH="$ROOT/runtime/arm-subagent-policy.json" "$ROOT/openclaw/scripts/bootstrap-state.sh" >>"$OPENCLAW_INIT_LOG" 2>&1
     fi
   fi
   if [[ ! -f "$OPENCLAW_AGENT_MANIFEST" ]]; then
@@ -1196,6 +1196,7 @@ Environment=A100_RUNTIME_ROOT=$ROOT
 Environment=A100_RUNTIME_LAUNCHER=$RUNTIME_LAUNCHER
 Environment=A100_UPGRADE_HELPER=$UPGRADE_HELPER
 Environment=A100_UPGRADE_AUTHORIZER=$UPGRADE_AUTHORIZER
+Environment=A100_SUBAGENT_POLICY_PATH=$RELEASE_DIR/runtime/arm-subagent-policy.json
 Environment=NODE_COMPILE_CACHE=$NODE_COMPILE_CACHE
 Environment=PATH=$ROOT/bin:/usr/local/bin:/usr/bin:/bin
 PassEnvironment=A100_RESTORE_OWNER_PID
@@ -1491,6 +1492,7 @@ copy_runtime() {
   install -m 0755 "$ROOT/scripts/collect-upgrade-diagnostics.sh" "$RELEASE_DIR/scripts/collect-upgrade-diagnostics.sh"
   install -m 0644 "$ROOT/config/upgrade-trusted-keys.json" "$RELEASE_DIR/runtime/upgrade-trusted-keys.json"
   install -m 0644 "$ROOT/config/managed-agent-plugins.json" "$RELEASE_DIR/runtime/managed-agent-plugins.json"
+  install -m 0644 "$ROOT/config/arm-subagent-policy.json" "$RELEASE_DIR/runtime/arm-subagent-policy.json"
   local node_modules_source="${OPENCLAW_NODE_MODULES_DIR:-}"
   if [[ -z "$node_modules_source" ]]; then
     local prepared_node_modules="$ROOT/.deps/openclaw/linux-$GOARCH"
@@ -1511,6 +1513,8 @@ copy_runtime() {
   # policy, including amd64 and arm64 builds.
   require_file "$ROOT/scripts/patch-openclaw-no-update.sh"
   "$ROOT/scripts/patch-openclaw-no-update.sh" "$RELEASE_DIR/openclaw"
+  require_file "$ROOT/scripts/patch-openclaw-arm-subagent-policy.sh"
+  "$ROOT/scripts/patch-openclaw-arm-subagent-policy.sh" "$RELEASE_DIR/openclaw"
   "$ROOT/scripts/patch-openclaw-log-retention.sh" "$RELEASE_DIR/openclaw"
 
   # Only the requested external channels are materialized in the release.

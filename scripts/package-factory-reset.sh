@@ -60,7 +60,7 @@ components=(bin assets apps openclaw preinstalled-channel-plugins runtime script
 for component in "${components[@]}"; do
   [[ -d "$RELEASE_DIR/$component" && ! -L "$RELEASE_DIR/$component" ]] || { echo "release runtime directory is missing or unsafe: $component" >&2; exit 1; }
 done
-for required in bin/a100-web openclaw/bin/openclaw scripts/sta100.sh runtime/upgrade-trusted-keys.json runtime/managed-agent-plugins.json; do
+for required in bin/a100-web openclaw/bin/openclaw scripts/sta100.sh runtime/upgrade-trusted-keys.json runtime/managed-agent-plugins.json runtime/arm-subagent-policy.json; do
   [[ -f "$RELEASE_DIR/$required" && ! -L "$RELEASE_DIR/$required" ]] || { echo "release runtime file is missing or unsafe: $required" >&2; exit 1; }
 done
 if command -v file >/dev/null; then
