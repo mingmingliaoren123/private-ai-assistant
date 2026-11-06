@@ -300,6 +300,14 @@ grep -q '^TimeoutStartSec=300s$' "$SOURCE_ROOT/scripts/deploy-local-release.sh" 
 grep -q 'ExecStartPre=-\$RUNTIME_LAUNCHER recover' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "systemd does not use the stable runtime recovery entry"
 grep -q 'ExecStartPre=\$RUNTIME_LAUNCHER initialize' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "systemd does not use the stable OpenClaw initialization entry"
 grep -q 'RUNTIME_LAUNCHER=/usr/libexec/a100-private-ai-assistant/a100-runtime-launcher' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "Deb Gateway does not use the stable runtime launcher"
+grep -q '^Environment=A100_SUBAGENT_POLICY_PATH=\$ROOT/runtime/arm-subagent-policy.json$' "$SOURCE_ROOT/scripts/deploy-local-release.sh" || fail "Gateway subagent policy does not use the runtime root"
+if awk '
+  found && $0 == "EOF" { exit }
+  found { print }
+  /cat > "\$RELEASE_DIR\/scripts\/sta100\.sh"/ { found=1 }
+' "$SOURCE_ROOT/scripts/deploy-local-release.sh" | grep -q '\$RELEASE_DIR'; then
+  fail "generated runtime launcher references build-only RELEASE_DIR"
+fi
 if grep -q 'ExecStartPre=.*\$ROOT/scripts/sta100.sh' "$SOURCE_ROOT/scripts/deploy-local-release.sh"; then
   fail "Gateway recovery still depends on the replaceable runtime launcher"
 fi

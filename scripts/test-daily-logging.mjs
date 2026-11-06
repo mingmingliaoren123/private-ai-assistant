@@ -127,6 +127,13 @@ try {
   });
   execFileSync('systemd-analyze', ['verify', ...units], { stdio: 'pipe' });
   const packageSource = content(path.join(repo, 'scripts/package-deb.sh'));
+  const postinst = packageSource.match(/cat > "\$STAGE\/DEBIAN\/postinst" <<'EOF'\n([\s\S]*?)\nEOF/);
+  assert.ok(postinst, 'Deb postinst is missing');
+  execFileSync('sh', ['-n'], { input: postinst[1] });
+  assert.match(postinst[1], /\*'"status":"ok"'\*'"service":"a100-web"'\*\)/,
+    'Deb restart acceptance must use the existing health contract');
+  assert.doesNotMatch(postinst[1], /expected_version=.*dpkg-query/,
+    'Deb restart acceptance must not require a health version field that the API does not expose');
   const postrm = packageSource.match(/cat > "\$STAGE\/DEBIAN\/postrm" <<'EOF'\n([\s\S]*?)\nEOF/);
   assert.ok(postrm);
   execFileSync('sh', ['-n'], { input: postrm[1] });

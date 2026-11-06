@@ -1196,7 +1196,7 @@ Environment=A100_RUNTIME_ROOT=$ROOT
 Environment=A100_RUNTIME_LAUNCHER=$RUNTIME_LAUNCHER
 Environment=A100_UPGRADE_HELPER=$UPGRADE_HELPER
 Environment=A100_UPGRADE_AUTHORIZER=$UPGRADE_AUTHORIZER
-Environment=A100_SUBAGENT_POLICY_PATH=$RELEASE_DIR/runtime/arm-subagent-policy.json
+Environment=A100_SUBAGENT_POLICY_PATH=$ROOT/runtime/arm-subagent-policy.json
 Environment=NODE_COMPILE_CACHE=$NODE_COMPILE_CACHE
 Environment=PATH=$ROOT/bin:/usr/local/bin:/usr/bin:/bin
 PassEnvironment=A100_RESTORE_OWNER_PID
@@ -1483,6 +1483,9 @@ copy_runtime() {
   # Apply the health policy to cached OpenClaw packages as well as freshly
   # prepared dependencies, so an existing x86/ARM cache cannot bypass it.
   "$ROOT/scripts/patch-openclaw-optional-channel-health.sh" "$package_source"
+  if [[ "$GOARCH" == arm64 ]]; then
+    "$ROOT/scripts/patch-openclaw-arm-cli-startup.sh" "$package_source"
+  fi
   copy_tree_fast "$package_source" "$RELEASE_DIR/openclaw"
   mkdir -p "$RELEASE_DIR/openclaw/bin" "$RELEASE_DIR/openclaw/scripts"
   install -m 0755 "$ROOT/scripts/openclaw-runtime/openclaw" "$RELEASE_DIR/openclaw/bin/openclaw"

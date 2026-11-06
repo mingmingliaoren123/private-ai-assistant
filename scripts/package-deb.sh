@@ -309,11 +309,10 @@ restart_web_after_deb_install() {
     echo "warning: A100 Web was stopped for Deb installation and did not restart; launch A100 again after checking its log." >&2
     return 1
   fi
-  expected_version=$(dpkg-query -W -f='${Version}' a100-private-ai-assistant 2>/dev/null || true)
   for attempt in $(seq 1 30); do
     health=$(curl -fsS --max-time 2 http://127.0.0.1:18080/api/health 2>/dev/null || true)
     case "$health" in
-      *"\"version\":\"$expected_version\""*)
+      *'"status":"ok"'*'"service":"a100-web"'*)
         rm -f "$restart_marker"
         return 0
         ;;

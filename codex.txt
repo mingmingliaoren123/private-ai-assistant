@@ -64,6 +64,9 @@ sk-9f38561b18c97748ba9def03e6325b39d53106628670513ad006b114e658f05e
 ssh -i /home/soft/zl/server/AVWAINFO.pem root@43.164.128.239
 
 sk-cp-wnRFk35f7vsK5SY6bcwYcRUrMRKgdjjsNdTzeQSFQXqWN_O8O40ue2oewAXzxx_pa29ToCs8IcZH4mQLn9SMxjr1vIuxDfkDk5t-1yWC5QFFzRibIQDZgr8
+sk-cp-ghhQxs43gj0zsJdQQ6LwBBUWKUVjT0l_tgSBI4YkFJvL1_DYXPScOclDSPHVXhJOATjqrBw9aU1zPyBMX6-wxwll8dCH_q5OUuqGoftKM1pNIpytb4Z2fag
+
+
 
 sk-276651ab4e65492d9599c75b57925e0e
 
@@ -88,7 +91,7 @@ LHC3nDFGNbnfDaU1G17GlDk9m5IbaYRmVoA2ZK1XXv2
 botID
 aibJRwURUd8_1C-WLO4ab4lSFD4fEcKpcTH
 
-将文件/home/soft/周会/2026/10月/会议记录.xlsx 通过邮件附件发送，主题为2026-10-21早会
+将文件/home/soft/周会/2026/10月/会议记录.xlsx 通过邮件附件发送，主题为今天日期的周会，内容为今天周会内容的记录
 抄送给
 chenliangzhou@avwainfo.com
 发送给
@@ -96,7 +99,8 @@ chenyueyu@avwainfo.com
 fengjianming@avwainfo.com
 liubeiyuan@avwainfo.com
 
-不需要考虑历史版本，因为还未发布，都是重新部署打包的，现在打一个arm的deb和升级包（deb包版本为1.0.0，离线升级包版本为1.0.1，和`factory-reset` 离线升级1.0.0），之前的包可以删除掉
+
+不需要考虑历史版本，因为还未发布，都是重新部署打包的，现在打一个arm的安富华版本deb和升级包（deb包版本为1.0.0，离线升级包版本为1.0.1，和`factory-reset` 离线升级1.0.0），之前的包可以删除掉
 现在要测试，还打两个下方对应的arm包
 保留配置升级包 1.0.2
 恢复出厂包 1.0.1

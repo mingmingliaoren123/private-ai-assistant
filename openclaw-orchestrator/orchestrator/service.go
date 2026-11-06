@@ -3315,6 +3315,16 @@ func (s *Service) listConfiguredAgents() ([]Agent, error) {
 			Defaults struct {
 				Model json.RawMessage `json:"model"`
 			} `json:"defaults"`
+			List []struct {
+				ID       string          `json:"id"`
+				Name     string          `json:"name"`
+				Model    json.RawMessage `json:"model"`
+				Default  bool            `json:"default"`
+				Identity struct {
+					Name  string `json:"name"`
+					Emoji string `json:"emoji"`
+				} `json:"identity"`
+			} `json:"list"`
 			Entries map[string]struct {
 				Name     string          `json:"name"`
 				Model    json.RawMessage `json:"model"`
@@ -3328,18 +3338,71 @@ func (s *Service) listConfiguredAgents() ([]Agent, error) {
 	if err := json.Unmarshal(contents, &config); err != nil {
 		return nil, fmt.Errorf("parse openclaw config: %w", err)
 	}
-	if len(config.Agents.Entries) == 0 {
+	type configuredAgent struct {
+		ID            string
+		Name          string
+		Model         json.RawMessage
+		Default       bool
+		IdentityName  string
+		IdentityEmoji string
+	}
+	configuredAgents := make([]configuredAgent, 0, len(config.Agents.List)+len(config.Agents.Entries))
+	modernList := len(config.Agents.List) > 0
+	if modernList {
+		for _, agent := range config.Agents.List {
+			configuredAgents = append(configuredAgents, configuredAgent{
+				ID: agent.ID, Name: agent.Name, Model: agent.Model, Default: agent.Default,
+				IdentityName: agent.Identity.Name, IdentityEmoji: agent.Identity.Emoji,
+			})
+		}
+	} else {
+		ids := make([]string, 0, len(config.Agents.Entries))
+		for id := range config.Agents.Entries {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			agent := config.Agents.Entries[id]
+			configuredAgents = append(configuredAgents, configuredAgent{
+				ID: id, Name: agent.Name, Model: agent.Model,
+				IdentityName: agent.Identity.Name, IdentityEmoji: agent.Identity.Emoji,
+			})
+		}
+	}
+	if len(configuredAgents) == 0 {
 		return nil, errors.New("openclaw agent list is empty")
 	}
 	defaultModel := parseModelReference(config.Agents.Defaults.Model)
-	ids := make([]string, 0, len(config.Agents.Entries))
-	for id := range config.Agents.Entries {
-		ids = append(ids, id)
+	modernDefaultID := ""
+	if modernList {
+		for _, configured := range configuredAgents {
+			if configured.Default && strings.TrimSpace(configured.ID) != "" {
+				modernDefaultID = strings.TrimSpace(configured.ID)
+				break
+			}
+		}
+		if modernDefaultID == "" {
+			for _, configured := range configuredAgents {
+				if strings.TrimSpace(configured.ID) != "" {
+					modernDefaultID = strings.TrimSpace(configured.ID)
+					break
+				}
+			}
+		}
 	}
-	sort.Strings(ids)
-	agents := make([]Agent, 0, len(ids))
-	for index, id := range ids {
-		configured := config.Agents.Entries[id]
+	hasMain := false
+	for _, configured := range configuredAgents {
+		if strings.TrimSpace(configured.ID) == "main" {
+			hasMain = true
+			break
+		}
+	}
+	agents := make([]Agent, 0, len(configuredAgents))
+	for _, configured := range configuredAgents {
+		id := strings.TrimSpace(configured.ID)
+		if id == "" {
+			continue
+		}
 		model := parseModelReference(configured.Model)
 		if model == "" {
 			model = defaultModel
@@ -3347,11 +3410,14 @@ func (s *Service) listConfiguredAgents() ([]Agent, error) {
 		agents = append(agents, Agent{
 			ID:            id,
 			Name:          configured.Name,
-			IdentityName:  configured.Identity.Name,
-			IdentityEmoji: configured.Identity.Emoji,
+			IdentityName:  configured.IdentityName,
+			IdentityEmoji: configured.IdentityEmoji,
 			Model:         model,
-			IsDefault:     id == "main" || index == 0,
+			IsDefault:     modernList && id == modernDefaultID || !modernList && (id == "main" || !hasMain && len(agents) == 0),
 		})
+	}
+	if len(agents) == 0 {
+		return nil, errors.New("openclaw agent list is empty")
 	}
 	return agents, nil
 }
