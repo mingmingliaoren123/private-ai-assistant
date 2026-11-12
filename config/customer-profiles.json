@@ -16,5 +16,14 @@
     "logoAsset": "assets/huafu-logo.png",
     "supportEmail": "wangxl@dg-huafu.cn",
     "supportWebsite": ""
+  },
+  "dingtu": {
+    "label": "丁图",
+    "description": "Stratronix branding: custom logo, desktop icon, and support contact information.",
+    "logoSource": "info/dingtu/red_logo.png",
+    "desktopIconSource": "info/dingtu/dingtu-desktop-icon.png",
+    "logoAsset": "assets/dingtu-logo.png",
+    "supportEmail": "info@stratronix.ai",
+    "supportWebsite": "https://www.stratronix.ai"
   }
 }

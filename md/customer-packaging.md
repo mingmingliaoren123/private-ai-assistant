@@ -6,6 +6,7 @@
 | --- | --- | --- | --- | --- |
 | `anfu` | 默认安富华方式，Logo 与图标统一维护 | `info/anfu/安富华logo.png` | `support@avwainfo.com` | 显示 `https://www.avwainfo.com` |
 | `huafu` | 华富电子方式 | `info/huafu/华富电子logo.png` | `wangxl@dg-huafu.cn` | 不显示 |
+| `dingtu` | 丁图 / Stratronix 方式 | `info/dingtu/red_logo.png` | `info@stratronix.ai` | 显示 `https://www.stratronix.ai` |
 
 ## 打包
 
@@ -19,6 +20,12 @@
 
 ```bash
 ./scripts/package-profile.sh --profile huafu --format deb
+```
+
+丁图 / Stratronix Debian 包：
+
+```bash
+./scripts/package-profile.sh --profile dingtu --format deb
 ```
 
 默认安富华包沿用 `a100-private-ai-assistant_<版本>_<架构>.deb` 文件名；其他客户会在文件名中加入 profile，例如 `a100-private-ai-assistant-huafu_1.0.0_arm64.deb`。Debian 包内的 package 名保持一致，方便在目标设备上正常升级。

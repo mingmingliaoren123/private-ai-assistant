@@ -149,7 +149,8 @@
 :root[data-theme="dark"] .token-usage-button strong { color: var(--text); }
 :root[data-theme="dark"] .setup-progress,
 :root[data-theme="dark"] .hero-strip,
-:root[data-theme="dark"] .ai-disclaimer {
+:root[data-theme="dark"] .ai-disclaimer,
+:root[data-theme="dark"] .app-global-disclaimer {
   background: var(--surface-2);
   border-color: var(--line);
   color: var(--text);
@@ -323,7 +324,7 @@ svg { width: 18px; height: 18px; stroke-width: 1.8; flex: none; }
 .user-mini svg { color: var(--muted); width: 15px; }
 .avatar { width: 29px; height: 29px; display: grid; place-items: center; border-radius: 50%; background: #505761; color: #fff; font-size: 12.1px; font-weight: 700; }
 
-.workspace { grid-column: 2; min-width: 0; }
+.workspace { grid-column: 2; min-width: 0; min-height: 100vh; display: flex; flex-direction: column; }
 .topbar {
   height: 76px; position: sticky; top: 0; z-index: 30; display: flex; align-items: center; gap: 16px; padding: 0 24px;
   background: rgba(248, 250, 252, .92); border-bottom: 1px solid var(--line-soft); backdrop-filter: blur(14px);
@@ -379,7 +380,9 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .segmented button { height: 28px; min-width: 34px; padding: 0 8px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); font-size: 12.1px; }
 .segmented button.active { color: var(--cyan); background: var(--cyan-soft); box-shadow: 0 1px 2px rgba(32,33,36,.08); }
 
-#pageRoot { padding: 22px 24px 30px; max-width: 1680px; margin: 0 auto; }
+#pageRoot { width: 100%; box-sizing: border-box; flex: 1; padding: 22px 24px 30px; max-width: 1680px; margin: 0 auto; }
+.app-global-disclaimer { min-height: 32px; margin: 0 24px 16px; padding: 6px 14px; display: flex; align-items: center; justify-content: center; gap: 7px; border: 1px solid rgba(143,115,80,.18); border-radius: 6px; color: #5e5036; background: #f7f2e8; text-align: center; font-size: 13.2px; font-weight: 600; line-height: 1.5; }
+.app-global-disclaimer svg { width: 15px; height: 15px; color: var(--amber); }
 .page-stack { display: flex; flex-direction: column; gap: 20px; }
 .page-intro, .section-head, .toolbar, .spread, .inline-actions { display: flex; align-items: center; gap: 10px; }
 .page-intro, .section-head, .spread { justify-content: space-between; }
@@ -1398,6 +1401,7 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
   .ai-disclaimer { margin: 0 12px 12px; padding: 6px 10px; font-size: 12.1px; }
   .language-switch { display: none; }
   #pageRoot { padding: 14px 12px 30px; }
+  .app-global-disclaimer { margin: 0 12px 12px; padding: 6px 10px; font-size: 12.1px; }
   .hero-strip { grid-template-columns: 1fr; gap: 14px; }
   .hero-strip .subscribe-area { justify-content: space-between; }
   .subscribe-meta { text-align: left; }

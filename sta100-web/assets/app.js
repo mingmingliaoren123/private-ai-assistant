@@ -40,6 +40,14 @@ const state = {
   newsCategory: '全部',
   newsRefreshLoading: false,
   recommendRefreshLoading: false,
+  refreshActions: new Set(),
+  businessDataError: '',
+  tokenUsageError: '',
+  templatesError: '',
+  newsRefreshError: '',
+  recommendRefreshError: '',
+  telegramPairingRefreshError: '',
+  channelQRRefreshError: '',
   recommendationShowLimit: 5,
   newsFetchLimit: 5,
   newsShowLimit: 20,
@@ -164,7 +172,6 @@ const state = {
   mailAccountTestingID: '',
   mailAgentSetupDraft: null,
   mailAgentChatDraft: '',
-  mailAgentInternetSearch: localStorage.getItem('a100-mail-agent-internet-search') === 'true',
   tasksLoading: false,
   tasksLoaded: false,
   showApiKey: false,
@@ -491,7 +498,68 @@ function refreshCustomerCityOptions(country, selected='') {
 function icon(name) { return `<i data-lucide="${name}"></i>`; }
 function refreshButton(action, label, { busy = false, disabled = false, id = '' } = {}) {
   const accessibleLabel = escapeAttr(label);
-  return `<button type="button" class="icon-button" data-action="${escapeAttr(action)}"${id ? ` id="${escapeAttr(id)}"` : ''} title="${accessibleLabel}" aria-label="${accessibleLabel}" aria-busy="${busy}"${disabled ? ' disabled' : ''}>${icon(busy ? 'loader-circle' : 'refresh-cw')}</button>`;
+  const pending = Boolean(busy || state.refreshActions.has(action));
+  return `<button type="button" class="icon-button" data-action="${escapeAttr(action)}"${id ? ` id="${escapeAttr(id)}"` : ''} title="${accessibleLabel}" aria-label="${accessibleLabel}" aria-busy="${pending}"${disabled || pending ? ' disabled' : ''}>${icon(pending ? 'loader-circle' : 'refresh-cw')}</button>`;
+}
+function syncRefreshButtons(action, pending) {
+  document.querySelectorAll(`[data-action="${CSS.escape(action)}"]`).forEach(button => {
+    if (pending) {
+      button.dataset.refreshWasDisabled = button.disabled ? 'true' : 'false';
+      button.disabled = true;
+      button.setAttribute('aria-busy', 'true');
+      button.innerHTML = icon('loader-circle');
+      return;
+    }
+    button.disabled = button.dataset.refreshWasDisabled === 'true';
+    delete button.dataset.refreshWasDisabled;
+    button.setAttribute('aria-busy', 'false');
+    button.innerHTML = icon('refresh-cw');
+  });
+  applyIcons();
+}
+async function runRefreshAction(action, handler) {
+  if (state.refreshActions.has(action)) return;
+  state.refreshActions.add(action);
+  syncRefreshButtons(action, true);
+  try {
+    await handler();
+    const error = refreshActionError(action);
+    if (error) {
+      toast(text('刷新失败', 'Refresh failed'), localizeRefreshError(error), 'warning');
+    } else {
+      toast(text('刷新成功', 'Refresh successful'), text('最新信息已更新。', 'The latest information has been updated.'), 'success');
+    }
+  } catch (error) {
+    toast(text('刷新失败', 'Refresh failed'), localizeRefreshError(error?.message || error), 'warning');
+  } finally {
+    state.refreshActions.delete(action);
+    syncRefreshButtons(action, false);
+  }
+}
+function refreshActionError(action) {
+  const errors = {
+    refresh: state.businessDataError || state.tokenUsageError,
+    'refresh-token-usage': state.tokenUsageError,
+    'refresh-recommendations': state.recommendRefreshError,
+    'refresh-news': state.newsRefreshError,
+    'refresh-openclaw-models': state.openClawModels?.error,
+    'refresh-openclaw-channels': state.openClawChannelsError,
+    'refresh-openclaw-skills': state.openClawSkillsError,
+    'refresh-openclaw-jobs': state.openClawJobsError,
+    'refresh-mail-app': state.mailAppError || state.emailDiagnostics?.warning,
+    'refresh-mailboxes': state.emailDiagnostics?.warning,
+    'refresh-email-settings': state.emailSettingsError,
+    'refresh-templates': state.templatesError,
+    'refresh-openclaw-system': state.systemHealth?.error || state.openClawStatus?.error,
+    'refresh-telegram-pairing': state.telegramPairingRefreshError,
+    'refresh-channel-qr': state.channelQRRefreshError,
+  };
+  return errors[action] || '';
+}
+function localizeRefreshError(error) {
+  const message = String(error || '').trim();
+  if (!message) return text('未能获取最新信息。', 'Could not retrieve the latest information.');
+  return state.lang === 'en' ? localizeEnglishValue(message) : message;
 }
 function emojiIcon(emoji, fallbackIcon = 'circle') {
   return `<span class="emoji-stack" aria-hidden="true"><span class="emoji-char">${escapeHTML(emoji)}</span><i class="emoji-fallback-icon" data-lucide="${escapeAttr(fallbackIcon)}"></i></span>`;
@@ -698,6 +766,11 @@ function applyTranslations() {
   syncNavigationLabels();
   syncPageHeading();
   syncThemeToggle();
+  const disclaimer = document.getElementById('appGlobalDisclaimer');
+  if (disclaimer) {
+    disclaimer.innerHTML = `${icon('triangle-alert')}<span>${text('当前应用内容由 AI 生成，请仔细甄别。', 'Some content in this application is AI-generated. Please review it carefully.')}</span>`;
+    applyIcons();
+  }
 }
 
 function applyTheme() {
@@ -1115,6 +1188,7 @@ async function loadNewsMediaCatalog() {
 
 async function loadBusinessData(force = false) {
   if (state.businessDataLoaded && !force) return;
+  state.businessDataError = '';
   try {
     const data = await apiFetch('/api/v1/bootstrap');
     replaceRecords(customers, data.customers);
@@ -1142,7 +1216,8 @@ async function loadBusinessData(force = false) {
     state.businessDataLoaded = true;
     renderPage();
   } catch (error) {
-    toast('业务数据读取失败', error.message, 'warning');
+    state.businessDataError = error.message || text('业务数据读取失败', 'Failed to load business data');
+    if (!state.refreshActions.has('refresh')) toast(text('业务数据读取失败', 'Failed to load business data'), error.message, 'warning');
   }
 }
 
@@ -1198,8 +1273,7 @@ async function savePreferences() {
 }
 
 async function refreshBusinessData() {
-  try { await Promise.all([loadBusinessData(true), loadTokenUsage()]); toast('刷新完成','页面已从本地业务数据库重新读取。'); }
-  catch(error) { toast('刷新失败',error.message,'warning'); }
+  await Promise.all([loadBusinessData(true), loadTokenUsage()]);
 }
 
 function formatTokenCount(value) {
@@ -1213,11 +1287,13 @@ function applyTokenUsage(usage) {
 }
 
 async function loadTokenUsage() {
+  state.tokenUsageError = '';
   try {
     applyTokenUsage(await apiFetch('/api/v1/agent-token-usage'));
   } catch (error) {
+    state.tokenUsageError = error.message || text('Token 统计读取失败', 'Failed to load token usage');
     applyTokenUsage(null);
-    toast('Token 统计读取失败', error.message, 'warning');
+    if (!state.refreshActions.has('refresh-token-usage')) toast('Token 统计读取失败', error.message, 'warning');
   }
 }
 
@@ -1484,7 +1560,7 @@ async function loadOpenClawModels(force = false) {
   if (state.openClawModelsPromise) return state.openClawModelsPromise;
   if (state.openClawModelsLoading || (state.openClawModels && !force)) return state.openClawModels;
   state.openClawModelsLoading = true;
-  if (isSettingsPage('model')) renderPage();
+  if (isSettingsPage('model') || state.page === 'apps') renderPage();
   state.openClawModelsPromise = (async () => {
     try {
       state.openClawModels = await apiFetch('/api/v1/settings/model');
@@ -1495,7 +1571,10 @@ async function loadOpenClawModels(force = false) {
     } finally {
       state.openClawModelsLoading = false;
       state.openClawModelsPromise = null;
-      if (isSettingsPage('model') || isSettingsPage('channels')) renderPage();
+      // The Applications page displays the default-model capability of Email
+      // Agent. Re-render it when the asynchronous model check completes so a
+      // browser refresh cannot leave its initial placeholder on screen.
+      if (isSettingsPage('model') || isSettingsPage('channels') || state.page === 'apps') renderPage();
       syncOpenClawTopbarEntry();
       syncOpenClawGatePrompt();
     }
@@ -1567,7 +1646,7 @@ async function loadOpenClawChannels(force = false) {
   } catch (error) {
     state.openClawChannels = [];
     state.openClawChannelsError = error.message || '未知错误';
-    if (isSettingsPage('channels')) toast(text('OpenClaw 通道读取失败', 'OpenClaw channels failed to load'), error.message, 'warning');
+    if (isSettingsPage('channels') && !state.refreshActions.has('refresh-openclaw-channels')) toast(text('OpenClaw 通道读取失败', 'OpenClaw channels failed to load'), error.message, 'warning');
   } finally {
     state.openClawChannelsLoading = false;
     if (isSettingsPage('channels')) renderPage();
@@ -1620,7 +1699,7 @@ async function loadOpenClawSkills(force = false) {
   } catch (e) {
     state.openClawSkills = null;
     state.openClawSkillsError = e.message || 'Skill 列表读取失败';
-    if (isSettingsPage('skills')) toast(text('Skill 列表读取失败', 'Failed to load skills'), e.message, 'warning');
+    if (isSettingsPage('skills') && !state.refreshActions.has('refresh-openclaw-skills')) toast(text('Skill 列表读取失败', 'Failed to load skills'), e.message, 'warning');
   } finally {
     state.openClawSkillsLoading = false;
     if (isSettingsPage('skills') || isSettingsPage('memory')) renderPage();
@@ -1707,7 +1786,7 @@ async function loadOpenClawJobs(force = false) {
   } catch (error) {
     state.openClawJobs = [];
     state.openClawJobsError = error.message || '未知错误';
-    if (isSettingsPage('scheduler')) toast('定时任务读取失败', error.message, 'warning');
+    if (isSettingsPage('scheduler') && !state.refreshActions.has('refresh-openclaw-jobs')) toast('定时任务读取失败', error.message, 'warning');
   } finally {
     state.openClawJobsLoading = false;
     if (state.page === 'overview' || isSettingsPage('scheduler')) renderPage();
@@ -1795,6 +1874,7 @@ function loadPageOpenClawData() {
   if (activeTab === 'upgrade') void loadSystemHealth();
   if (activeTab === 'email') void loadEmailSettings();
   if (state.page === 'apps') {
+    void loadOpenClawModels();
     void loadMailApp();
     void loadEmailDiagnostics();
   }
@@ -3109,7 +3189,7 @@ function renderSettingsContent(tab) {
 function renderChannelSettings() {
   const channels = state.openClawChannels || [];
   if (state.openClawChannelsLoading && !channels.length) return `<section class="panel"><div class="empty-state">${icon('loader-circle')}<div><h3>${text('正在读取 OpenClaw 通道目录', 'Loading OpenClaw channel catalog')}</h3><p>${text('读取当前固定版本支持的聊天通道和账号状态。', 'Reading supported chat channels and account status from the pinned OpenClaw version.')}</p></div></div></section>`;
-  if (state.openClawChannelsError && !channels.length) return `<section class="panel"><header class="panel-head"><div><h3>💬 ${text('通道绑定', 'Channel Binding')}</h3><p>${text('OpenClaw 通道目录未能加载。', 'OpenClaw channel catalog could not be loaded.')}</p></div><button class="icon-button" data-action="refresh-openclaw-channels" title="${text('重试读取通道', 'Retry channels')}" aria-label="${text('重试读取通道', 'Retry channels')}">${icon('refresh-cw')}</button></header><div class="model-warning error"><span>${icon('triangle-alert')} ${text('通道读取失败', 'Channel load failed')}：${escapeHTML(state.openClawChannelsError)}</span></div><div class="empty-state"><p>${text('请重试；如果仍失败，请检查 OpenClaw CLI 和服务状态。', 'Retry; if it still fails, check OpenClaw CLI and service status.')}</p></div></section>`;
+  if (state.openClawChannelsError && !channels.length) return `<section class="panel"><header class="panel-head"><div><h3>💬 ${text('通道绑定', 'Channel Binding')}</h3><p>${text('OpenClaw 通道目录未能加载。', 'OpenClaw channel catalog could not be loaded.')}</p></div>${refreshButton('refresh-openclaw-channels', text('重试读取通道', 'Retry channels'))}</header><div class="model-warning error"><span>${icon('triangle-alert')} ${text('通道读取失败', 'Channel load failed')}：${escapeHTML(state.openClawChannelsError)}</span></div><div class="empty-state"><p>${text('请重试；如果仍失败，请检查 OpenClaw CLI 和服务状态。', 'Retry; if it still fails, check OpenClaw CLI and service status.')}</p></div></section>`;
   const { visibleChannels } = channelSearchResults();
   return `<section class="panel"><header class="panel-head"><div><h3>💬 ${text('通道绑定', 'Channel Binding')}</h3></div><div class="inline-actions">${refreshButton('refresh-openclaw-channels',text('刷新通道','Refresh channels'))}</div></header><div class="model-warning model-warning-inline"><span>${icon('info')}</span><span>${text('若需要更多的通道绑定，请进入 OpenClaw 界面进行通道下载和绑定。', 'For additional channels, open the OpenClaw interface to download and bind them.')}</span></div><div class="settings-filter-row"><label class="field-search">${icon('search')}<input id="channelSearch" value="${escapeAttr(state.channelSearch)}" placeholder="${text('搜索通道', 'Search channels')}"></label><span id="channelSearchResultCount" class="result-count">${channelSearchResultCount(visibleChannels.length, channels.length)}</span></div><div id="channelSearchResults" class="settings-subsection">${renderChannelSearchRows(visibleChannels)}</div></section>`;
 }
@@ -3217,10 +3297,13 @@ async function loadMailApp() {
 }
 function renderAppsPage() {
   const a = state.mailApp || {};
-  const status = state.mailAppLoading ? text('正在读取状态','Loading status') : state.mailAppError || (state.modelConfigured ? text('可用','Ready') : text('请先配置模型','Model required'));
+  // `openClawModels` is populated asynchronously after a browser refresh.
+  // Until that check is complete, this is unknown rather than "not configured".
+  const modelStatusLoading = state.openClawModelsLoading || !state.openClawModels;
+  const status = state.mailAppLoading ? text('正在读取状态','Loading status') : state.mailAppError || (modelStatusLoading ? text('正在检查模型状态','Checking model status') : state.modelConfigured ? text('可用','Ready') : text('请先配置模型','Model required'));
   const refreshing=Boolean(state.mailAppLoading);
   return `<section class="panel application-list-panel"><header class="panel-head"><div><h2>${text('应用','Application')}</h2><p>${text('使用 A100 内置智能体处理本地邮箱。','Use the built-in A100 agent to work with local mail accounts.')}</p></div>${refreshButton('refresh-mail-app',refreshing?text('刷新中','Refreshing'):text('刷新','Refresh'),{busy:refreshing,disabled:refreshing})}</header>
-  <article class="app-card setting-row"><span class="setting-icon application-icon">${icon('mail')}</span><div class="setting-copy"><div class="application-title-line"><strong>${text('邮箱智能体','Email Agent')}</strong><span class="badge ${state.modelConfigured ? 'green' : 'amber'}">${escapeHTML(status)}</span></div><span>${text('通过邮箱智能体查看、搜索、总结和发送多账号邮件。','Use Email Agent to read, search, summarize, and send mail across accounts.')}</span><small>${text(`已配置 ${state.mailAccounts.length} 个邮箱账号`,`${state.mailAccounts.length} mail account(s) configured`)}</small><small id="mailAgentModelHint" class="model-inline-hint" ${state.modelConfigured?'hidden':''}>${text('请先配置并测试可用模型，然后即可使用邮箱智能体。','Configure and test an available model before using Email Agent.')}</small></div><div class="inline-actions application-list-actions"><button class="button" data-action="manage-mail-accounts">${icon('settings-2')}${text('邮箱账号','Mail accounts')}</button><button class="button primary" data-action="open-mail-agent">${icon('message-circle')}${text('打开邮箱智能体','Open Email Agent')}</button></div></article></section>`;
+  <article class="app-card setting-row"><span class="setting-icon application-icon">${icon('mail')}</span><div class="setting-copy"><div class="application-title-line"><strong>${text('邮箱智能体','Email Agent')}</strong><span class="badge ${modelStatusLoading ? 'blue' : state.modelConfigured ? 'green' : 'amber'}">${escapeHTML(status)}</span></div><span>${text('通过邮箱智能体查看、搜索、总结和发送多账号邮件。','Use Email Agent to read, search, summarize, and send mail across accounts.')}</span><small>${text(`已配置 ${state.mailAccounts.length} 个邮箱账号`,`${state.mailAccounts.length} mail account(s) configured`)}</small><small id="mailAgentModelHint" class="model-inline-hint" ${state.modelConfigured?'hidden':''}>${text('请先配置并测试可用模型，然后即可使用邮箱智能体。','Configure and test an available model before using Email Agent.')}</small></div><div class="inline-actions application-list-actions"><button class="button" data-action="manage-mail-accounts">${icon('settings-2')}${text('邮箱账号','Mail accounts')}</button><button class="button primary" data-action="open-mail-agent">${icon('message-circle')}${text('打开邮箱智能体','Open Email Agent')}</button></div></article></section>`;
 }
 
 function openMailAgent() { if(!state.modelConfigured){const hint=document.getElementById('mailAgentModelHint');if(hint)hint.hidden=false;toast(text('请先配置模型','Configure a model first'),text('邮箱智能体需要可用模型；邮箱账号仍可管理。','Email Agent needs an available model. Mail accounts can still be managed.'),'warning');return}state.activeAgentChatID='mail_reader';openModal({title:text('邮箱智能体','Email Agent'),eyebrow:'',wide:true,dismissOnBackdrop:false,context:{kind:'mail-agent',token:`mail-agent-${Date.now()}-${Math.random().toString(16).slice(2)}`},body:renderMailAgentChatBody(),footer:`<div class="ai-disclaimer">${icon('triangle-alert')}<span>${text('当前应用内容由 AI 生成，请仔细甄别。','Some content in this application is AI-generated. Please review it carefully.')}</span></div>`});wireMailAgentChat();void loadMailAgentHistory();void loadOpenClawOperationState();if(!state.openClawModels&&!state.openClawModelsLoading)void loadOpenClawModels(true).then(refreshMailAgentChat)}
@@ -4608,7 +4691,7 @@ function suggestedChannelAccount(channel, info) {
   return account;
 }
 
-function openChannelBinding(channel) {
+function openChannelBinding(channel, options = {}) {
   if (blockChannelOperation(channel)) return;
   const info = (state.openClawChannels||[]).find(item=>item.id===channel);
   const installed = info ? (Boolean(info.installed) || String(info.origin || '') === 'bundled') : true;
@@ -4670,7 +4753,11 @@ function openChannelBinding(channel) {
     renderTelegramAccountControl(configuredAccounts.length ? 'existing' : 'new', account);
     syncTelegramPairingAccounts(account);
   }
-  if (isQR && installed && !((isWhatsApp || isWeixin) && alreadyBound)) setTimeout(()=>void saveChannelBinding(channel), 0);
+  if (isQR && installed && !((isWhatsApp || isWeixin) && alreadyBound)) {
+    const start = () => saveChannelBinding(channel, {silent: Boolean(options.silent), feedback: Boolean(options.feedback)});
+    if (options.silent) return start();
+    setTimeout(()=>void start(), 0);
+  }
   if (isTelegram && installed && configuredAccounts.length) setTimeout(()=>startTelegramPairingPoll(account), 0);
 }
 
@@ -4763,6 +4850,9 @@ async function pollChannelQRCode(channel, sessionID, modalToken) {
 
 async function saveChannelBinding(channel, options = {}) {
   if (blockChannelOperation(channel)) return;
+  const silent = Boolean(options.silent);
+  const feedback = Boolean(options.feedback);
+  if (feedback) state.channelQRRefreshError = '';
   const modalToken = state.modalContext?.kind === 'channel-qr' && state.modalContext.channel === channel
     ? state.modalContext.token
     : '';
@@ -4802,12 +4892,12 @@ async function saveChannelBinding(channel, options = {}) {
     state.channelQR=data;
     renderChannelQRPanel(data);
     if (data.status === 'success') {
-      toast(text('通道已绑定','Channel already bound'),channelLocalizedMessage(data.message, '当前通道连接保持不变。', 'The existing channel connection is retained.'),'success');
+      if (!silent) toast(text('通道已绑定','Channel already bound'),channelLocalizedMessage(data.message, '当前通道连接保持不变。', 'The existing channel connection is retained.'),'success');
       await loadOpenClawChannels(true).catch(()=>null);
       await refreshChannelStatus(channel).catch(()=>null);
       return;
     }
-    toast(text('二维码已生成','QR code generated'), isWeixin
+    if (!silent) toast(text('二维码已生成','QR code generated'), isWeixin
       ? text('请使用微信扫描并确认登录。','Scan with WeChat and confirm the login.')
       : isWhatsApp ? text('请在 WhatsApp 的“已关联设备”中扫描。','Scan it from WhatsApp Linked Devices.')
       : text('请使用飞书移动端扫描并确认授权。','Use the Feishu mobile app to scan and confirm authorization.'));
@@ -4815,8 +4905,9 @@ async function saveChannelBinding(channel, options = {}) {
     state.channelQRPollTimer=setTimeout(()=>void pollChannelQRCode(channel,data.sessionId,modalToken),Math.max(Number(data.interval||5),minimumInterval)*1000);
   } catch(error) {
     if (!channelQRModalActive(channel, modalToken)) return;
+    if (feedback) state.channelQRRefreshError = error.message || text('二维码生成失败。', 'Failed to generate QR code.');
     state.channelQR = { channel, status: 'error', message: error.message };
-    toast(text('通道绑定失败','Channel binding failed'),channelLocalizedMessage(error.message),'warning');
+    if (!silent) toast(text('通道绑定失败','Channel binding failed'),channelLocalizedMessage(error.message),'warning');
     const target=document.getElementById('channelQRPanel');
     if(target)target.innerHTML=`<div class="channel-qr-result error">${icon('triangle-alert')}<span>${text('二维码生成失败：','QR generation failed:')}${escapeHTML(channelLocalizedMessage(error.message))}</span></div>`;
     applyIcons();
@@ -5153,8 +5244,14 @@ function renderTelegramPairingUnavailable(message) {
 
 async function refreshTelegramPairing(options={}) {
   const silent = Boolean(options.silent);
-  if (!telegramAccountModalActive() || state.telegramPairingPollInFlight || (!silent && isChannelActionLoading('telegram', 'pairing-list'))) return null;
+  const feedback = Boolean(options.feedback);
+  if (feedback) state.telegramPairingRefreshError = '';
+  if (!telegramAccountModalActive() || state.telegramPairingPollInFlight || (!silent && isChannelActionLoading('telegram', 'pairing-list'))) {
+    if (feedback) state.telegramPairingRefreshError = text('无法读取 Telegram 配对状态。', 'Unable to read Telegram pairing status.');
+    return null;
+  }
   if (state.modalContext.telegramAccountMode === 'new' && !state.modalContext.accounts?.includes(formText('channelAccount'))) {
+    if (feedback) state.telegramPairingRefreshError = text('请先保存账号。', 'Save the account first.');
     if (!silent) toast(text('请先保存账号','Save the account first'),text('新 Telegram 账号保存并连接后才能检查私聊配对请求。','Save and connect the new Telegram account before checking direct-message pairing requests.'),'warning');
     return null;
   }
@@ -5169,12 +5266,14 @@ async function refreshTelegramPairing(options={}) {
     if (options.generation && options.generation !== state.telegramPairingPollGeneration) return null;
     const status = data.status || {};
     if (data.status && !status.connected && !status.running) {
+      if (feedback) state.telegramPairingRefreshError = status.lastError || status.message || text('Telegram Bot 尚未连接。', 'The Telegram bot is not connected.');
       renderTelegramPairingUnavailable(status.lastError || status.message);
       return null;
     }
     renderTelegramPairingRequests(requests, {approved: Array.isArray(data.approved)?data.approved:[], watching: Boolean(state.telegramPairingPollDeadline && Date.now() < state.telegramPairingPollDeadline)});
     return requests;
   } catch (error) {
+    if (feedback) state.telegramPairingRefreshError = error.message || text('读取 Telegram 配对状态失败。', 'Failed to read Telegram pairing status.');
     if (!silent && panel && telegramAccountModalActive()) panel.innerHTML = `<div class="channel-inline-status error">${icon('triangle-alert')}<span>${escapeHTML(channelLocalizedMessage(error.message))}</span></div>`;
     applyIcons();
     return null;
@@ -5463,7 +5562,7 @@ function renderSystemSettings() {
   const websiteRow = website ? `<div class="support-contact" title="${escapeAttr(hoverHint)}"><span>${text('网站','Website')}：</span><a href="${escapeAttr(website)}" target="_blank" rel="noopener">${escapeHTML(website)}</a><button class="table-icon support-copy" data-action="copy-support-contact" data-value="${escapeAttr(website)}" data-label="${text('网站','Website')}" title="${escapeAttr(copyTitle)}" aria-label="${escapeAttr(copyTitle)}">${icon('copy')}</button></div>` : '';
   const emailRow = email ? `<div class="support-contact" title="${escapeAttr(hoverHint)}"><span>${text('邮箱','Email')}：</span><span>${escapeHTML(email)}</span><button class="table-icon support-copy" data-action="copy-support-contact" data-value="${escapeAttr(email)}" data-label="${text('邮箱','Email')}" title="${escapeAttr(copyTitle)}" aria-label="${escapeAttr(copyTitle)}">${icon('copy')}</button></div>` : '';
   const contactRows = `${websiteRow}${emailRow}`;
-  return `<section class="panel"><header class="panel-head"><div><h3>⚙️ ${text('系统信息', 'System Info')}</h3><p>${text('查看运行环境信息。', 'View runtime information.')}</p></div>${refreshButton('refresh-openclaw-system',text('刷新','Refresh'))}</header>${renderedRows}<div class="setting-row"><span class="setting-icon">${icon('phone')}</span><div class="setting-copy"><strong>${text('联系我们','Contact us')}</strong>${contactRows}</div></div><div class="ai-disclaimer">${icon('triangle-alert')}<span>${text('当前应用内容由 AI 生成，请仔细甄别。','Some content in this application is AI-generated. Please review it carefully.')}</span></div></section>`;
+  return `<section class="panel"><header class="panel-head"><div><h3>⚙️ ${text('系统信息', 'System Info')}</h3><p>${text('查看运行环境信息。', 'View runtime information.')}</p></div>${refreshButton('refresh-openclaw-system',text('刷新','Refresh'))}</header>${renderedRows}<div class="setting-row"><span class="setting-icon">${icon('phone')}</span><div class="setting-copy"><strong>${text('联系我们','Contact us')}</strong>${contactRows}</div></div></section>`;
 }
 
 function wirePageSpecific() {
@@ -6082,7 +6181,7 @@ function renderAgentChatBody(index) {
 
 function renderMailMessage(message) { const user=message.role==='user'; return `<div class="message-row ${user?'user':''}"><div class="message ${user?'user':message.error?'error':''}">${escapeHTML(message.text||'').replace(/\n/g,'<br>')}${renderMessageAttachments(message)}<time>${escapeHTML(message.time||'')}</time></div></div>`; }
 function renderMailAgentChatBody() {
-  const id='mail_reader', messages=state.agentChats[id]||[], busy=Boolean(state.agentChatPending[id]), historyLoading=Boolean(state.agentChatHistoryLoading[id]), internetSearch=Boolean(state.mailAgentInternetSearch), selected=agentSelectedModel(id), defaultModel=currentDefaultModelKey();
+  const id='mail_reader', messages=state.agentChats[id]||[], busy=Boolean(state.agentChatPending[id]), historyLoading=Boolean(state.agentChatHistoryLoading[id]), selected=agentSelectedModel(id), defaultModel=currentDefaultModelKey();
   const interactionsDisabled=historyLoading ? ' disabled' : '';
   const attachments=(state.chatAttachmentsByAgent?.[id]||[]).map((attachment,index)=>`<span class="composer-attachment-item">${isImageAttachment(attachment)&&attachment.previewUrl?`<img src="${escapeAttr(attachment.previewUrl)}" alt="${escapeAttr(attachment.name||'image')}">`:icon('paperclip')}<strong>${escapeHTML(attachment.name||'attachment')}</strong><small>${escapeHTML(attachment.status||text('待发送','Ready to send'))}</small><button class="table-icon" data-action="remove-mail-chat-attachment" data-index="${index}" title="${text('移除附件','Remove attachment')}">${icon('x')}</button></span>`).join('');
   const options=chatModelOptions(defaultModel).map(m=>`<option value="${escapeAttr(m.key)}" ${selected===m.key?'selected':''}>${escapeHTML(m.name)} · ${escapeHTML(m.key)}</option>`).join('');
@@ -6091,10 +6190,10 @@ function renderMailAgentChatBody() {
   const status=historyLoading
     ? text('正在读取历史消息…','Loading message history…')
     : busy ? text('正在处理邮件请求…','Processing mail request…') : '';
-  return `<section class="chat-main mail-agent-chat"><header class="chat-head"><span class="mail-agent-session-label">${text('当前会话','Current session')}</span><label class="mail-agent-internet-toggle" title="${text('允许当前消息使用 OpenClaw 配置的联网查询工具。','Allow this message to use the configured OpenClaw web search tools.')}" ><input class="checkbox" id="mailAgentInternetSearch" type="checkbox" ${internetSearch?'checked':''}${interactionsDisabled}><span>${text('联网查询','Search the web')}</span></label></header><div class="chat-messages" id="mailChatMessages"><div class="message-row"><div class="message">${text('已连接邮箱智能体，可以开始处理邮件。','Email Agent is connected and ready to process mail.')}<time>${text('当前会话','Current session')}</time></div></div>${historyLoading?`<div class="chat-history-loading">${icon('loader-circle')}${text('正在读取历史消息…','Loading message history…')}</div>`:''}${messages.map(renderMailMessage).join('')}</div><div class="chat-status" aria-live="polite">${status}</div><div class="chat-composer"><div id="mailChatAttachmentList" class="chat-attachments composer-attachments">${attachments}</div><div class="chat-compose-tools"><div class="chat-attachment-tools"><button class="icon-button" data-action="choose-mail-chat-image" title="${text('上传图片','Upload image')}" aria-label="${text('上传图片','Upload image')}"${interactionsDisabled}>${icon('image-up')}</button><button class="icon-button" data-action="choose-mail-chat-file" title="${text('上传文件','Upload file')}" aria-label="${text('上传文件','Upload file')}"${interactionsDisabled}>${icon('file-up')}</button></div><span class="chat-compose-spacer"></span><label class="chat-model-picker"><span>${text('模型','Model')}</span><select class="select" id="mailChatModelSelect"${interactionsDisabled}><option value="">${text('使用默认模型','Use default model')}${defaultModel?`（${escapeHTML(defaultModel)}）`:''}</option>${options}</select></label><input id="mailChatImageInput" type="file" accept="image/*" hidden><input id="mailChatFileInput" type="file" hidden></div>${hint}<div class="chat-input-row"><textarea class="textarea" id="mailChatInput" maxlength="32768" rows="2"${interactionsDisabled} placeholder="${text('向邮箱智能体发送消息，开始使用相关功能','Message Email Agent to get started')}">${escapeHTML(state.mailAgentChatDraft||'')}</textarea><button class="icon-button chat-send ${busy?'chat-stop':''}" data-action="${busy?'stop-mail-chat':'send-mail-chat'}" title="${busy?text('停止当前请求','Stop request'):text('发送消息','Send message')}" aria-label="${busy?text('停止当前请求','Stop request'):text('发送消息','Send message')}"${historyLoading&&!busy?' disabled':''}>${icon(busy?'square':'send')}</button></div><div class="chat-quick-prompts inline">${quick}</div></div></section>`;
+  return `<section class="chat-main mail-agent-chat"><header class="chat-head"><span class="mail-agent-session-label">${text('当前会话','Current session')}</span></header><div class="chat-messages" id="mailChatMessages"><div class="message-row"><div class="message">${text('已连接邮箱智能体，可以开始处理邮件。','Email Agent is connected and ready to process mail.')}<time>${text('当前会话','Current session')}</time></div></div>${historyLoading?`<div class="chat-history-loading">${icon('loader-circle')}${text('正在读取历史消息…','Loading message history…')}</div>`:''}${messages.map(renderMailMessage).join('')}</div><div class="chat-status" aria-live="polite">${status}</div><div class="chat-composer"><div id="mailChatAttachmentList" class="chat-attachments composer-attachments">${attachments}</div><div class="chat-compose-tools"><div class="chat-attachment-tools"><button class="icon-button" data-action="choose-mail-chat-image" title="${text('上传图片','Upload image')}" aria-label="${text('上传图片','Upload image')}"${interactionsDisabled}>${icon('image-up')}</button><button class="icon-button" data-action="choose-mail-chat-file" title="${text('上传文件','Upload file')}" aria-label="${text('上传文件','Upload file')}"${interactionsDisabled}>${icon('file-up')}</button></div><span class="chat-compose-spacer"></span><label class="chat-model-picker"><span>${text('模型','Model')}</span><select class="select" id="mailChatModelSelect"${interactionsDisabled}><option value="">${text('使用默认模型','Use default model')}${defaultModel?`（${escapeHTML(defaultModel)}）`:''}</option>${options}</select></label><input id="mailChatImageInput" type="file" accept="image/*" hidden><input id="mailChatFileInput" type="file" hidden></div>${hint}<div class="chat-input-row"><textarea class="textarea" id="mailChatInput" maxlength="32768" rows="2"${interactionsDisabled} placeholder="${text('向邮箱智能体发送消息，开始使用相关功能','Message Email Agent to get started')}">${escapeHTML(state.mailAgentChatDraft||'')}</textarea><button class="icon-button chat-send ${busy?'chat-stop':''}" data-action="${busy?'stop-mail-chat':'send-mail-chat'}" title="${busy?text('停止当前请求','Stop request'):text('发送消息','Send message')}" aria-label="${busy?text('停止当前请求','Stop request'):text('发送消息','Send message')}"${historyLoading&&!busy?' disabled':''}>${icon(busy?'square':'send')}</button></div><div class="chat-quick-prompts inline">${quick}</div></div></section>`;
 }
 function latestMailAgentUserMessage(){const history=state.agentChats.mail_reader||[];for(let index=history.length-1;index>=0;index--){const message=history[index];if(message?.role==='user'&&String(message.text||'').trim())return message.text}return ''}
-function wireMailAgentChat(){const input=document.getElementById('mailChatInput');input?.addEventListener('input',()=>{state.mailAgentChatDraft=input.value});input?.addEventListener('keydown',e=>{if(e.key==='ArrowUp'&&!e.shiftKey&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!input.value&&input.selectionStart===0&&input.selectionEnd===0){const previous=latestMailAgentUserMessage();if(previous){e.preventDefault();state.mailAgentChatDraft=previous;input.value=previous;input.setSelectionRange(previous.length,previous.length)}return}if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();void sendMailAgentMessage()}});input?.addEventListener('paste',e=>{const items=[...(e.clipboardData?.items||[])];const imageItem=items.find(item=>item.kind==='file'&&item.type.startsWith('image/'));const image=imageItem?.getAsFile()||[...(e.clipboardData?.files||[])].find(file=>file.type.startsWith('image/'));if(image){e.preventDefault();void uploadMailChatAttachment(image)}});document.getElementById('mailChatModelSelect')?.addEventListener('change',e=>{const v=normalizeAgentMessageModel(e.target.value);if(v)state.agentModelSelections.mail_reader=v;else delete state.agentModelSelections.mail_reader;void savePreferences()});document.getElementById('mailAgentInternetSearch')?.addEventListener('change',e=>{state.mailAgentInternetSearch=Boolean(e.target.checked);localStorage.setItem('a100-mail-agent-internet-search',String(state.mailAgentInternetSearch))});document.getElementById('mailChatImageInput')?.addEventListener('change',e=>void uploadMailChatAttachment(e.target.files?.[0]));document.getElementById('mailChatFileInput')?.addEventListener('change',e=>void uploadMailChatAttachment(e.target.files?.[0]));input?.focus();const box=document.getElementById('mailChatMessages');if(box)box.scrollTop=box.scrollHeight}
+function wireMailAgentChat(){const input=document.getElementById('mailChatInput');input?.addEventListener('input',()=>{state.mailAgentChatDraft=input.value});input?.addEventListener('keydown',e=>{if(e.key==='ArrowUp'&&!e.shiftKey&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!input.value&&input.selectionStart===0&&input.selectionEnd===0){const previous=latestMailAgentUserMessage();if(previous){e.preventDefault();state.mailAgentChatDraft=previous;input.value=previous;input.setSelectionRange(previous.length,previous.length)}return}if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();void sendMailAgentMessage()}});input?.addEventListener('paste',e=>{const items=[...(e.clipboardData?.items||[])];const imageItem=items.find(item=>item.kind==='file'&&item.type.startsWith('image/'));const image=imageItem?.getAsFile()||[...(e.clipboardData?.files||[])].find(file=>file.type.startsWith('image/'));if(image){e.preventDefault();void uploadMailChatAttachment(image)}});document.getElementById('mailChatModelSelect')?.addEventListener('change',e=>{const v=normalizeAgentMessageModel(e.target.value);if(v)state.agentModelSelections.mail_reader=v;else delete state.agentModelSelections.mail_reader;void savePreferences()});document.getElementById('mailChatImageInput')?.addEventListener('change',e=>void uploadMailChatAttachment(e.target.files?.[0]));document.getElementById('mailChatFileInput')?.addEventListener('change',e=>void uploadMailChatAttachment(e.target.files?.[0]));input?.focus();const box=document.getElementById('mailChatMessages');if(box)box.scrollTop=box.scrollHeight}
 async function uploadMailChatAttachment(file){if(!file)return;if(file.size>25*1024*1024){toast(text('附件过大','Attachment too large'),text('单个附件不能超过 25 MB。','Each attachment must be 25 MB or smaller.'),'warning');return}const form=new FormData();form.append('file',file);try{const data=await apiFetch('/api/v1/assistant/attachments',{method:'POST',body:form}),attachment=data.attachment||{};attachment.localId=`att-${Date.now()}-${Math.random().toString(16).slice(2)}`;attachment.previewUrl=file.type.startsWith('image/')?URL.createObjectURL(file):'';attachment.status=text('已上传到 A100，待随消息发送','Uploaded to A100, ready to send');if(!state.chatAttachmentsByAgent.mail_reader)state.chatAttachmentsByAgent.mail_reader=[];state.chatAttachmentsByAgent.mail_reader.push(attachment);refreshMailAgentChat()}catch(error){toast(text('附件上传失败','Attachment upload failed'),error.message,'warning')}}
 function refreshMailAgentChat(){const modalContext=state.modalContext;if(document.getElementById('modalBackdrop')?.hidden||modalContext?.kind!=='mail-agent')return;const input=document.getElementById('mailChatInput');if(input)state.mailAgentChatDraft=input.value;const body=document.getElementById('modalBody');if(!body)return;body.innerHTML=renderMailAgentChatBody();applyIcons();wireMailAgentChat()}
 async function loadMailAgentHistory(){
@@ -6144,7 +6243,9 @@ async function sendMailAgentMessage(provided=''){
   const c=new AbortController();state.agentChatControllers[id]=c;state.agentChatPending[id]=true;refreshMailAgentChat();
   try{
     const model=normalizeAgentMessageModel(agentSelectedModel(id));
-    const body={message:safeMessage,attachments:payloadAttachments,sessionKey:'a100-mail-reader',lang:state.lang,internetSearch:Boolean(state.mailAgentInternetSearch)};
+    // Email Agent always permits the already configured web-query capability.
+    // The UI no longer exposes this as a per-message setting.
+    const body={message:safeMessage,attachments:payloadAttachments,sessionKey:'a100-mail-reader',lang:state.lang,internetSearch:true};
     if(state.mailAgentSetupDraft?.id)body.accountDraft={...state.mailAgentSetupDraft};
     if(model)body.model=model;
     const result=await apiFetch('/api/v1/mail-agent/chat',{method:'POST',signal:c.signal,body:JSON.stringify(body)});
@@ -7089,11 +7190,13 @@ async function convertQuoteToOrder(id) {
 async function loadTemplates(kind=state.templateKind, force=false) {
   if (state.templatesLoading && !force) return;
   state.templatesLoading = true;
+  state.templatesError = '';
   try {
     const data = await apiFetch(`/api/v1/templates?kind=${encodeURIComponent(kind)}`);
     state.templates = Array.isArray(data.items) ? data.items : [];
   } catch (error) {
-    toast('模板读取失败', error.message, 'warning');
+    state.templatesError = error.message || text('模板读取失败', 'Failed to load templates');
+    if (!state.refreshActions.has('refresh-templates')) toast(text('模板读取失败', 'Failed to load templates'), error.message, 'warning');
     state.templates = [];
   } finally {
     state.templatesLoading = false;
@@ -8003,6 +8106,7 @@ function newsDetail(title) {
 async function refreshNews() {
   if (state.newsRefreshLoading) return;
   state.newsRefreshLoading = true;
+  state.newsRefreshError = '';
   renderPage();
   try {
     const result = await apiFetch('/api/v1/news/refresh',{method:'POST',body:'{}'});
@@ -8010,9 +8114,8 @@ async function refreshNews() {
     if (result.automation) state.overviewAutomation = result.automation;
     if (result.job) upsertRecord(scheduledJobs, result.job);
     renderPage();
-    toast(result.completed === false ? '新闻刷新已提交' : '新闻刷新完成', result.message || '已同步 OpenClaw 行业新闻 Agent 返回内容。', result.completed === false ? 'warning' : 'success');
-  } catch(error) {
-    toast('新闻刷新失败', error.message, 'warning');
+  } catch (error) {
+    state.newsRefreshError = error.message || text('新闻刷新失败', 'Failed to refresh news');
   } finally {
     state.newsRefreshLoading = false;
     renderPage();
@@ -8022,6 +8125,7 @@ async function refreshNews() {
 async function refreshRecommendations() {
   if (state.recommendRefreshLoading) return;
   state.recommendRefreshLoading = true;
+  state.recommendRefreshError = '';
   renderPage();
   try {
     const result = await apiFetch('/api/v1/overview/recommendations/refresh', { method:'POST', body:'{}' });
@@ -8029,9 +8133,8 @@ async function refreshRecommendations() {
     if (result.automation) state.overviewAutomation = result.automation;
     if (result.job) upsertRecord(scheduledJobs, result.job);
     renderPage();
-    toast(result.completed === false ? '推荐刷新已提交' : '推荐刷新完成', result.message || '已同步 OpenClaw 推荐 Agent 返回内容。', result.completed === false ? 'warning' : 'success');
-  } catch(error) {
-    toast('推荐刷新失败', error.message, 'warning');
+  } catch (error) {
+    state.recommendRefreshError = error.message || text('推荐刷新失败', 'Failed to refresh recommendations');
   } finally {
     state.recommendRefreshLoading = false;
     renderPage();
@@ -8744,7 +8847,7 @@ document.addEventListener('click', e => {
     'open-sidebar':()=>document.getElementById('sidebar').classList.add('open'),
     'close-sidebar':()=>document.getElementById('sidebar').classList.remove('open'),
     'sort-table':()=>toggleTableSort(el.dataset.module,el.dataset.field),
-    'refresh':()=>void refreshBusinessData(),'pagination-current':()=>toast('当前已是第 1 页','当前数据量只有一页。'),
+    'refresh':()=>refreshBusinessData(),'pagination-current':()=>toast('当前已是第 1 页','当前数据量只有一页。'),
     'notifications':openNotifications,
     'token-usage':openTokenUsage,
     'refresh-token-usage':async()=>{await loadTokenUsage();openTokenUsage();},
@@ -8756,7 +8859,7 @@ document.addEventListener('click', e => {
     'open-overview-news':()=>setPage('news'),
     'recommend-detail':()=>recommendationDetail(el.dataset.id),'recommend-source-link':()=>openRecommendationSource(el.dataset.id),
     'recommend-settings':openRecommendationSettings,
-    'refresh-recommendations':()=>void refreshRecommendations(),
+    'refresh-recommendations':()=>refreshRecommendations(),
     'oem-preset':()=>{state.oemQuery=el.dataset.value;const input=document.getElementById('oemQuery');if(input)input.value=state.oemQuery;renderPage();},
     'oem-category':()=>{state.oemCategory=el.dataset.value||'全部';renderPage();},
     'oem-run':()=>void runOEMMatch(),
@@ -8780,14 +8883,14 @@ document.addEventListener('click', e => {
     'new-quote':()=>void newQuoteForm(null,el.dataset.customer||''),'quote-detail':()=>quoteDetail(el.dataset.id),'edit-quote':()=>void newQuoteForm(quotes.find(q=>q.id===el.dataset.id)),'delete-quote':()=>void deleteQuote(el.dataset.id),'download-quote':()=>void downloadQuote(el.dataset.id),'convert-order':()=>void convertQuoteToOrder(el.dataset.id),'send-quote-email':()=>openBusinessEmail('quote',el.dataset.id),
     'quote-metric-filter':()=>{state.quoteStatus=el.dataset.status||'all';renderPage();},
     'new-order':()=>newOrderForm(),'edit-order':()=>newOrderForm(orders.find(o=>o.id===el.dataset.id)),'delete-order':()=>deleteOrder(el.dataset.id),'order-detail':()=>orderDetail(el.dataset.id),'download-order':()=>void downloadOrder(el.dataset.id),'send-order-email':()=>openBusinessEmail('order',el.dataset.id),
-    'open-smtp-settings':()=>openSMTPSettings(),'save-smtp-settings':()=>void saveSMTPSettings(el),'refresh-email-settings':()=>void loadEmailSettings(true),'test-email-settings':()=>void testEmailSettings(el),'send-email-message':()=>void sendEmailMessage(el),'confirm-business-email':()=>void submitBusinessEmail(el.dataset.kind,el.dataset.id,el),
-    'refresh-mail-app':()=>void Promise.all([loadMailApp(),loadEmailDiagnostics(true)]),'open-mail-agent':()=>openMailAgent(),'manage-mail-accounts':()=>openMailAccountsModal(),'new-mail-account':()=>openMailAccountForm(),'edit-mail-account':()=>void prepareMailAccountChange(el.dataset.id,'edit'),'toggle-mail-secret':()=>toggleSecretVisibility(el,el.dataset.target),'toggle-channel-secret':()=>toggleSecretVisibility(el,el.dataset.target),'save-mail-account':()=>void saveMailAccount(),'test-save-mail-account':()=>void testAndSaveMailAccount(),'save-mail-account-anyway':()=>void saveMailAccountAnyway(),'test-mail-account':()=>void testMailAccount(el.dataset.id,el),'delete-mail-account':()=>void prepareMailAccountChange(el.dataset.id,'delete'),'open-app-detail':()=>{state.applicationDetail=el.dataset.app||'';renderPage();},'back-app-list':()=>{state.applicationDetail='';renderPage();},
-    'refresh-mailboxes':()=>void loadEmailDiagnostics(true),
+    'open-smtp-settings':()=>openSMTPSettings(),'save-smtp-settings':()=>void saveSMTPSettings(el),'refresh-email-settings':()=>loadEmailSettings(true),'test-email-settings':()=>void testEmailSettings(el),'send-email-message':()=>void sendEmailMessage(el),'confirm-business-email':()=>void submitBusinessEmail(el.dataset.kind,el.dataset.id,el),
+    'refresh-mail-app':()=>Promise.all([loadMailApp(),loadEmailDiagnostics(true)]),'open-mail-agent':()=>openMailAgent(),'manage-mail-accounts':()=>openMailAccountsModal(),'new-mail-account':()=>openMailAccountForm(),'edit-mail-account':()=>void prepareMailAccountChange(el.dataset.id,'edit'),'toggle-mail-secret':()=>toggleSecretVisibility(el,el.dataset.target),'toggle-channel-secret':()=>toggleSecretVisibility(el,el.dataset.target),'save-mail-account':()=>void saveMailAccount(),'test-save-mail-account':()=>void testAndSaveMailAccount(),'save-mail-account-anyway':()=>void saveMailAccountAnyway(),'test-mail-account':()=>void testMailAccount(el.dataset.id,el),'delete-mail-account':()=>void prepareMailAccountChange(el.dataset.id,'delete'),'open-app-detail':()=>{state.applicationDetail=el.dataset.app||'';renderPage();},'back-app-list':()=>{state.applicationDetail='';renderPage();},
+    'refresh-mailboxes':()=>loadEmailDiagnostics(true),
     'generate-docs':()=>generateDocs(el.dataset.id),'new-document':()=>generateDocs(''),'edit-document':()=>generateDocs('',documents.find(d=>d.id===el.dataset.id)),'delete-document':()=>deleteDocument(el.dataset.id),'download-document':()=>void downloadDocument(el.dataset.id),'download-document-format':()=>void downloadDocument(el.dataset.id,el.dataset.format),'template-center':()=>void templateCenter(el.dataset.kind),'document-detail':()=>documentDetail(el.dataset.id),
     'clear-document-filters':()=>{state.documentSearch='';state.documentType='all';state.documentStatus='all';renderPage();},
     'upload-template-image':()=>document.getElementById('templateImageInput')?.click(),
     'upload-template-file':()=>document.getElementById('templateFileInput')?.click(),
-    'refresh-templates':()=>void templateCenter(state.templateKind),
+    'refresh-templates':()=>templateCenter(state.templateKind),
     'new-product':()=>newProductForm(),'edit-product':()=>newProductForm(products.find(p=>p.id===el.dataset.id)),'product-detail':()=>productDetail(el.dataset.id),'delete-product':()=>deleteProduct(el.dataset.id),'save-product':saveProduct,'import-products':productImportModal,'choose-product-import':()=>document.getElementById('productImportInput')?.click(),'toggle-product-sort':()=>{state.productSort=state.productSort==='stockAsc'?'stockDesc':'stockAsc';renderPage();},
     'new-supplier':()=>newSupplierForm(),'edit-supplier':()=>newSupplierForm(suppliers.find(s=>s.id===el.dataset.id)),'supplier-detail':()=>supplierDetail(el.dataset.id),'delete-supplier':()=>deleteSupplier(el.dataset.id),'export-suppliers':()=>window.location.assign('/api/v1/suppliers/export'),'supplier-tab':()=>{supplierDetail(el.dataset.supplierId,el.dataset.supplierTab);},'new-supplier-communication':()=>supplierCommunicationForm(el.dataset.id),'save-supplier-communication':()=>void saveSupplierCommunication(el.dataset.id),'cancel-supplier-communication':()=>{closeModal();void supplierDetail(el.dataset.id,'activity');},
     'upload-file':uploadFileModal,'choose-file':()=>document.getElementById('privateFileInput')?.click(),'upload-private-file':()=>void uploadPrivateFile(),'save-file-metadata':()=>void saveFileMetadata(),'file-preview':()=>filePreview(el.dataset.id),'file-download':()=>fileDownload(el.dataset.id),'file-edit':()=>fileEdit(el.dataset.id),'file-summary':()=>void fileSummary(el.dataset.id),'file-more':()=>openModal({title:'文件更多操作',eyebrow:'数据库 / 文件操作',body:`<div class="filter-row"><button class="button" data-action="file-summary" data-id="${escapeAttr(el.dataset.id)}">${icon('sparkles')}摘要状态</button><button class="button" data-action="file-download" data-id="${escapeAttr(el.dataset.id)}">${icon('download')}下载文件</button><button class="button" data-action="file-reindex" data-id="${escapeAttr(el.dataset.id)}">${icon('refresh-cw')}重新索引</button><button class="button danger" data-action="file-archive" data-id="${escapeAttr(el.dataset.id)}">${icon('trash-2')}删除文件</button></div>`,footer:`<button class="button" data-action="close-modal">关闭</button>`}),'file-archive':()=>void archivePrivateFile(el.dataset.id),'file-reindex':()=>void reindexPrivateFile(el.dataset.id),
@@ -8796,7 +8899,7 @@ document.addEventListener('click', e => {
     'tag-manage':()=>openModal({title:'当前文件标签',eyebrow:'数据库',body:`<div class="filter-row">${[...new Set(files.flatMap(file=>file.tags||[]))].map(v=>`<span class="filter-chip active">${escapeHTML(v)}</span>`).join('')||'<span class="secondary-text">暂无标签</span>'}</div><p class="secondary-text" style="margin-top:14px">标签通过每个文件的“编辑信息”维护，修改后立即保存到本机数据库。</p>`,footer:`<button class="button" data-action="close-modal">关闭</button>`}),
     'news-detail':()=>newsDetail(el.dataset.title),'toggle-news':()=>{state.newsExpanded=!state.newsExpanded;renderPage();},'news-filter':()=>{state.newsCategory=el.dataset.category||'全部';state.newsExpanded=false;renderPage();},
     'news-source-link':()=>openNewsSource(el.dataset.title),'news-todo':()=>void createNewsTodo(el.dataset.title),
-    'refresh-news':()=>void refreshNews(),
+    'refresh-news':()=>refreshNews(),
     'news-sources':openNewsSettings,'save-recommendation-settings':()=>void saveRecommendationSettings(),
     'save-news-settings':()=>void saveNewsSettings(),
     'account-settings':openAccountSettings,
@@ -8811,21 +8914,21 @@ document.addEventListener('click', e => {
     'select-default-model':()=>void selectDefaultModel(el.dataset.model),
     'save-account-settings':()=>void saveAccountSettings(),
     'toggle-api-key-input':()=>toggleSecretVisibility(el,'modelAPIKey'),
-    'refresh-openclaw-models':async()=>{await Promise.all([loadOpenClawModels(true), loadOpenClawStatus(true).catch(()=>null)]);toast(text('模型信息已刷新', 'Model information refreshed'),state.openClawModels?.error||text(`当前默认模型：${state.openClawModels?.resolvedDefault||'未配置'}`, `Current default model: ${state.openClawModels?.resolvedDefault||'not configured'}`),state.openClawModels?.error?'warning':'success');},
-    'refresh-openclaw-channels':async()=>{await loadOpenClawChannels(true);toast(text('通道清单已刷新', 'Channel catalog refreshed'),text(`当前支持 ${state.openClawChannels?.length||0} 个 OpenClaw 通道。`, `Currently ${state.openClawChannels?.length||0} OpenClaw channels.`));},
-    'refresh-channel-skill':async()=>{await loadChannelSkillData(true);toast(text('通道 Skill 已刷新', 'Channel skill data refreshed'),text('已读取最新路由和会话状态。', 'Latest routes and sessions have been loaded.'),'success');},
+    'refresh-openclaw-models':async()=>{await Promise.all([loadOpenClawModels(true), loadOpenClawStatus(true).catch(()=>null)]);},
+    'refresh-openclaw-channels':async()=>{await loadOpenClawChannels(true);},
+    'refresh-channel-skill':async()=>{await loadChannelSkillData(true);},
     'new-channel-skill-route':()=>channelSkillRouteForm(),
     'edit-channel-skill-route':()=>channelSkillRouteForm(state.channelSkillRoutes.find(item=>item.id===el.dataset.id)),
     'save-channel-skill-route':()=>void saveChannelSkillRoute(el.dataset.id),
     'toggle-channel-skill-route':()=>void toggleChannelSkillRoute(el.dataset.id,el.dataset.enabled==='true'),
     'delete-channel-skill-route':()=>void deleteChannelSkillRoute(el.dataset.id),
-    'refresh-openclaw-system':async()=>{await Promise.all([loadOpenClawStatus(true),loadSystemHealth(true)]);toast(text('系统状态已刷新', 'System status refreshed'),state.systemHealth?.status==='ok'?text('运行环境与 OpenClaw 状态已更新。','Runtime and OpenClaw status have been updated.'):text('部分组件需要检查。','Some components need attention.'),state.systemHealth?.status==='ok'?'success':'warning');},
+    'refresh-openclaw-system':async()=>{await Promise.all([loadOpenClawStatus(true),loadSystemHealth(true)]);},
     'gateway-open-system':()=>{setPage('system');},
     'restart-openclaw':()=>void restartOpenClaw(),
     'restore-openclaw':()=>void restoreOpenClawConfiguration(),
     'toggle-memory-plugin':()=>void toggleMemoryPlugin(Boolean(el.checked)),
     'copy-support-contact':()=>void copySupportContact(el.dataset.value, el.dataset.label),
-    'refresh-channel-qr':()=>{const channel=state.channelQR?.channel||'feishu'; closeModal(); setTimeout(()=>openChannelBinding(channel),0);},
+    'refresh-channel-qr':()=>{const channel=state.channelQR?.channel||'feishu'; closeModal(); return openChannelBinding(channel,{silent:true,feedback:true});},
     'open-channel-binding':()=>openChannelBinding(el.dataset.channel),
 	    'save-channel-binding':()=>void saveChannelBinding(el.dataset.channel),
 	    'rebind-whatsapp-account':()=>void rebindWhatsAppAccount(),
@@ -8834,7 +8937,7 @@ document.addEventListener('click', e => {
 	    'save-channel-account':()=>void saveChannelAccount(el.dataset.channel),
 	    'start-telegram-new-account':()=>startTelegramNewAccount(),
 	    'cancel-telegram-new-account':()=>cancelTelegramNewAccount(),
-	    'refresh-telegram-pairing':()=>void refreshTelegramPairing(),
+    'refresh-telegram-pairing':()=>refreshTelegramPairing({silent:true,feedback:true}),
 	    'reconnect-telegram':()=>void reconnectTelegram(),
 	    'approve-telegram-pairing':()=>void approveTelegramPairing(),
 	    'login-channel':()=>void loginChannel(el.dataset.channel),
@@ -8843,7 +8946,7 @@ document.addEventListener('click', e => {
 	    'uninstall-channel':()=>void uninstallChannel(el.dataset.channel),
 	    'toggle-channel-enabled':()=>void toggleChannelEnabled(el.dataset.channel),
     'delete-channel-binding':()=>void deleteChannelBinding(el.dataset.channel, el.dataset.account),
-    'new-schedule':()=>schedulerForm(),'edit-schedule':()=>schedulerForm(el.dataset.id),'save-schedule':()=>void saveSchedule(),'delete-schedule':()=>void deleteSchedule(el.dataset.id),'toggle-schedule':()=>void toggleSchedule(el.dataset.id,el.dataset.enabled==='true'),'run-schedule':()=>void runSchedule(el.dataset.id),'schedule-runs':()=>void showScheduleRuns(el.dataset.id),'refresh-openclaw-jobs':()=>void loadOpenClawJobs(true),'choose-backup':()=>toast('备份目录待部署确认','浏览器不能直接授权后端写入任意外置路径；需确定盒子挂载点和目录白名单。','warning'),
+    'new-schedule':()=>schedulerForm(),'edit-schedule':()=>schedulerForm(el.dataset.id),'save-schedule':()=>void saveSchedule(),'delete-schedule':()=>void deleteSchedule(el.dataset.id),'toggle-schedule':()=>void toggleSchedule(el.dataset.id,el.dataset.enabled==='true'),'run-schedule':()=>void runSchedule(el.dataset.id),'schedule-runs':()=>void showScheduleRuns(el.dataset.id),'refresh-openclaw-jobs':()=>loadOpenClawJobs(true),'choose-backup':()=>toast('备份目录待部署确认','浏览器不能直接授权后端写入任意外置路径；需确定盒子挂载点和目录白名单。','warning'),
     'offline-upgrade':offlineUpgradeModal,'choose-upgrade-package':()=>document.getElementById('upgradeFileInput')?.click(),'import-upgrade-package':()=>void importOfflineUpgrade(),'cancel-imported-upgrade':()=>void cancelImportedOfflineUpgrade(),'confirm-offline-upgrade':()=>void confirmOfflineUpgrade(),
     'upgrade-history':()=>void showUpgradeHistory(),
     'relation-select':()=>{const input=document.getElementById(el.dataset.target);if(input){input.value=el.dataset.value;const options=document.getElementById(`${el.dataset.target}Options`);if(options){options.innerHTML='';options.hidden=true;}if(el.dataset.target==='orderQuote')syncOrderFromQuote(el.dataset.value);if(el.dataset.target==='quoteCustomer')syncQuoteTemplateCustomerFields(el.dataset.value);}},
@@ -8874,7 +8977,13 @@ document.addEventListener('click', e => {
     'save-agent-allowlist':()=>void saveAgentAllowlist(Number(el.dataset.agent)),
     'mock-ocr':customerOCRModal,'choose-customer-ocr':()=>document.getElementById('customerOCRInput')?.click(),
   };
-  if(actions[action])actions[action]();
+  const handler = actions[action];
+  if (!handler) return;
+  if (action === 'refresh' || action.startsWith('refresh-')) {
+    void runRefreshAction(action, handler);
+    return;
+  }
+  handler();
 });
 
 // Keep primary navigation responsive even when another component stops
