@@ -8618,7 +8618,7 @@ async function restartOpenClaw() {
 		toast(text('OpenClaw 正在处理操作', 'OpenClaw operation in progress'), text('已有 OpenClaw 操作正在处理，请等待完成后再重启。', 'An OpenClaw operation is in progress. Wait for it to finish before restarting.'), 'warning');
 		return;
 	}
-  if (!window.confirm(text('确定要重启 OpenClaw 吗？请先确认已等待 1–2 分钟且仍无法进入。','Restart OpenClaw? Confirm that it remains inaccessible after waiting 1–2 minutes.'))) return;
+  if (!window.confirm(text('确定要重启 OpenClaw 吗？', 'Restart OpenClaw?'))) return;
   state.openClawRestart = {
     phase: 'restarting',
     message: text('正在重启 OpenClaw，请等待网关恢复。', 'Restarting OpenClaw. Waiting for the gateway to recover.'),

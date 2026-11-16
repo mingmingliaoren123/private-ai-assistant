@@ -15,6 +15,7 @@ if [[ ! -f "$CONFIG_PATH" ]]; then
 {
   "gateway": {"mode": "local", "port": 18789, "bind": "loopback", "auth": {"mode": "none"}},
   "agents": {"defaults": {"workspace": "~/.openclaw/workspace"}, "list": [{"id": "main", "identity": {"name": "AI Assistant"}}, {"id": "mail_reader", "workspace": "~/.openclaw/workspace-mail-reader", "name": "mail_reader", "identity": {"name": "Mail Reader", "emoji": "mail"}}]},
+  "tools": {"profile": "coding"},
   "channels": {},
   "plugins": {},
   "update": {"checkOnStart": false, "auto": {"enabled": false}}
@@ -33,6 +34,10 @@ c.gateway.auth ??={mode:'none'};
 c.update ??= {};
 c.update.checkOnStart=false;
 c.update.auto={...(c.update.auto||{}), enabled:false};
+// Align A100 fresh deployments with OpenClaw's local onboarding default while
+// preserving an operator's explicit profile choice.
+c.tools ??= {};
+if (c.tools.profile == null) c.tools.profile='coding';
 const stateDir=path.resolve(process.argv[3]);
 const openclawRepo=process.env.OPENCLAW_REPO;
 const sta100Root=openclawRepo?path.resolve(path.dirname(openclawRepo)):'';
@@ -117,7 +122,16 @@ for (const agent of c.agents.list) {
     if (typeof identity.name!=='string' || !identity.name.trim() || identity.name==='A100 助手' || identity.name==='A100 Assistant') identity.name='AI Assistant';
     agent.identity=identity;
   }
-  if (agent && agent.id==='mail_reader') delete agent.tools;
+  if (agent && agent.id==='mail_reader') {
+    // The mail adapter is a managed native plugin, not a bundle MCP tool.
+    // Keep it available under the restrictive coding baseline.
+    const tools=agent.tools && typeof agent.tools==='object' && !Array.isArray(agent.tools) ? agent.tools : {};
+    const alsoAllow=Array.isArray(tools.alsoAllow) ? tools.alsoAllow.filter(value=>typeof value==='string' && value.trim()) : [];
+    if (!alsoAllow.includes('a100_mail')) alsoAllow.push('a100_mail');
+    delete tools.profile;
+    delete tools.allow;
+    agent.tools={...tools,alsoAllow};
+  }
 }
 for (const agent of c.agents.list) if (agent && agent.id==='main') delete agent.model;
 delete c.agents.entries;
