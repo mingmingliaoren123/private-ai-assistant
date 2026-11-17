@@ -202,6 +202,103 @@ if (agentSource.includes(agentMarker) && (!agentSource.includes('function a100Up
   );
   fs.writeFileSync(agentPath, agentSource);
 }
+
+// Keep blocked turns transcript-complete. OpenClaw repairs an orphaned trailing
+// user message by merging it with the next inbound message; without an
+// assistant reply, one blocked upgrade request would poison every later turn.
+const blockedReplyMarker = "A100_BLOCKED_ASSISTANT_REPLY_PERSISTED";
+if (!agentSource.includes(blockedReplyMarker)) {
+  const appendNeedle = "\t\t\t\t\t\t\tactiveSessionManager.appendMessage(redactedUserMessage);\n\t\t\t\t\t\t\tflushSessionManagerFile(activeSessionManager);";
+  const appendReplacement = `\t\t\t\t\t\t\tactiveSessionManager.appendMessage(redactedUserMessage);
+\t\t\t\t\t\t\tactiveSessionManager.appendMessage({
+\t\t\t\t\t\t\t\trole: "assistant",
+\t\t\t\t\t\t\t\tcontent: [{ type: "text", text: block.message }],
+\t\t\t\t\t\t\t\ttimestamp: nowMs,
+\t\t\t\t\t\t\t\tidempotencyKey: \`hook-block:before_agent_run:assistant:\${params.runId}\`,
+\t\t\t\t\t\t\t\t__openclaw: { beforeAgentRunBlockedReply: { blockedBy: block.pluginId, blockedAt: nowMs } }
+\t\t\t\t\t\t\t});
+\t\t\t\t\t\t\tflushSessionManagerFile(activeSessionManager); // ${blockedReplyMarker}`;
+  if (!agentSource.includes(appendNeedle)) throw new Error(`blocked transcript append point not found: ${agentPath}`);
+  agentSource = agentSource.replace(appendNeedle, appendReplacement);
+}
+
+// Repair a blocked user turn already present in a session before OpenClaw's
+// orphan-user merge runs. This is idempotent and only targets A100's own
+// blocked-turn marker; normal user messages are untouched.
+const repairMarker = "A100_BLOCKED_ORPHAN_REPAIR_V2";
+if (!agentSource.includes(repairMarker)) {
+  const mergeNeedle = '\t\t\t\tif (leafEntry?.type === "message" && leafEntry.message.role === "user") {\n';
+  const repair = `\t\t\t\tconst a100RepairBlockedTrailingUserV2 = () => {
+\t\t\t\t\tconst blocked = leafEntry?.type === "message" && leafEntry.message.role === "user" ? leafEntry.message.__openclaw?.beforeAgentRunBlocked : void 0;
+\t\t\t\t\tif (!blocked) return false;
+\t\t\t\t\tconst idempotencyKey = \`hook-block:before_agent_run:assistant:repair:\${leafEntry.message.idempotencyKey || params.sessionId}\`;
+\t\t\t\t\tif (sessionMessagesContainIdempotencyKey(activeSession.messages, idempotencyKey)) return true;
+\t\t\t\t\ttry {
+\t\t\t\t\t\tactiveSessionManager.appendMessage({
+\t\t\t\t\t\t\trole: "assistant",
+\t\t\t\t\t\t\tcontent: [{ type: "text", text: "无法通过聊天或通道执行 A100/OpenClaw 升级。请在 AI Assistant 的系统设置中导入已签名的离线升级包并确认执行。" }],
+\t\t\t\t\t\t\ttimestamp: Date.now(),
+\t\t\t\t\t\t\tidempotencyKey,
+\t\t\t\t\t\t\t__openclaw: { beforeAgentRunBlockedReply: { blockedBy: blocked.blockedBy || "a100-upgrade-policy", repairedAt: Date.now() } }
+\t\t\t\t\t\t});
+\t\t\t\t\t\tflushSessionManagerFile(activeSessionManager);
+\t\t\t\t\t\tactiveSession.agent.state.messages = activeSessionManager.buildSessionContext().messages;
+\t\t\t\t\t\treturn true;
+\t\t\t\t\t} catch (err) {
+\t\t\t\t\t\tlog$2.warn(\`A100 blocked orphan repair failed: \${err?.message ?? String(err)}\`);
+\t\t\t\t\t\treturn false;
+\t\t\t\t\t}
+\t\t\t\t};
+\t\t\t\tconst a100BlockedOrphanRepaired = a100RepairBlockedTrailingUserV2(); // ${repairMarker}
+\t\t\t\tif (!a100BlockedOrphanRepaired && leafEntry?.type === "message" && leafEntry.message.role === "user") {
+`;
+  if (!agentSource.includes(mergeNeedle)) throw new Error(`blocked orphan repair point not found: ${agentPath}`);
+  agentSource = agentSource.replace(mergeNeedle, repair);
+}
+
+// Chat/channel messages must not mutate the A100-managed WeChat account. The
+// supported lifecycle is the Channels page, which also removes bindings and
+// waits for Gateway state consistently.
+const weixinPolicyMarker = "A100_MANAGED_WEIXIN_REMOVAL_DISABLED";
+if (!agentSource.includes(weixinPolicyMarker)) {
+  const policyNeedle = '\t\t\t\t\tfunction a100BlocksChatRuntimeUpgrade(prompt) {\n';
+  const weixinPolicy = `\t\t\t\t\t// ${weixinPolicyMarker}
+\t\t\t\t\tfunction a100BlocksManagedWeixinRemoval(prompt) {
+\t\t\t\t\t\tconst text = String(prompt ?? "").toLowerCase();
+\t\t\t\t\t\tconst target = /(?:微信|weixin|wechat|openclaw[-_ ]?weixin)/i.test(text);
+\t\t\t\t\t\tconst action = /(?:删除|移除|解绑|注销|退出登录|delete|remove|unbind|logout|disconnect)/i.test(text);
+\t\t\t\t\t\tconst accountScope = /(?:绑定|账号|账户|通道|account|channel|binding)/i.test(text) || /openclaw[-_ ]?weixin/i.test(text);
+\t\t\t\t\t\tconst contextualBindingRemoval = /(?:删除|移除|解绑|注销|退出登录|delete|remove|unbind|logout|disconnect)[\\s:：]*(?:该|这个|当前|已|the|this|current)?[\\s:：]*(?:绑定|通道|binding|bound|linked|channel)/i.test(text);
+\t\t\t\t\t\treturn action && accountScope && (target || contextualBindingRemoval);
+\t\t\t\t\t}
+${policyNeedle}`;
+  if (!agentSource.includes(policyNeedle)) throw new Error(`upgrade policy function point not found: ${agentPath}`);
+  agentSource = agentSource.replace(policyNeedle, weixinPolicy);
+  const gateNeedle = `\t\t\t\t\tif (a100BlocksChatRuntimeUpgrade(promptForModel)) {`;
+  const gateReplacement = `\t\t\t\t\tif (a100BlocksManagedWeixinRemoval(promptForModel)) {
+\t\t\t\t\t\tconst a100ResolvedWeixinBlockMessage = /[\\u3400-\\u9fff]/.test(String(promptForSession ?? ""))
+\t\t\t\t\t\t\t? "微信绑定由 AI Assistant 通道页面管理，不能通过聊天或通道直接删除。请在通道页面执行解绑。"
+\t\t\t\t\t\t\t: "The WeChat binding is managed by the AI Assistant Channels page. Chat and channel messages cannot delete it; use the Channels page to unbind it.";
+\t\t\t\t\t\tbeforeAgentRunBlocked = true;
+\t\t\t\t\t\tbeforeAgentRunBlockedBy = "a100-weixin-policy";
+\t\t\t\t\t\tawait persistBlockedBeforeAgentRun({ message: a100ResolvedWeixinBlockMessage, originalUserMessage: promptForSession, pluginId: "a100-weixin-policy" });
+\t\t\t\t\t\tpromptError = new Error(a100ResolvedWeixinBlockMessage);
+\t\t\t\t\t\tpromptErrorSource = "hook:before_agent_run";
+\t\t\t\t\t\tskipPromptSubmission = true;
+\t\t\t\t\t} else if (a100BlocksChatRuntimeUpgrade(promptForModel)) {`;
+  if (!agentSource.includes(gateNeedle)) throw new Error(`chat policy gate point not found: ${agentPath}`);
+  agentSource = agentSource.replace(gateNeedle, gateReplacement);
+}
+const legacyWeixinReturn = '\t\t\t\t\t\treturn target && action && accountScope;';
+const priorWeixinReturn = '\t\t\t\t\t\tconst contextualBindingRemoval = /(?:删除|移除|解绑|注销|退出登录|delete|remove|unbind|logout|disconnect)[\\s:：]*(?:该|这个|当前|已|the|this|current)?[\\s:：]*(?:绑定|通道|binding|channel)/i.test(text);\n\t\t\t\t\t\treturn action && accountScope && (target || contextualBindingRemoval);';
+const currentWeixinReturn = '\t\t\t\t\t\tconst contextualBindingRemoval = /(?:删除|移除|解绑|注销|退出登录|delete|remove|unbind|logout|disconnect)[\\s:：]*(?:该|这个|当前|已|the|this|current)?[\\s:：]*(?:绑定|通道|binding|bound|linked|channel)/i.test(text);\n\t\t\t\t\t\treturn action && accountScope && (target || contextualBindingRemoval);';
+if (agentSource.includes(legacyWeixinReturn)) agentSource = agentSource.replace(legacyWeixinReturn, currentWeixinReturn);
+if (agentSource.includes(priorWeixinReturn)) agentSource = agentSource.replace(priorWeixinReturn, currentWeixinReturn);
+if (!agentSource.includes(blockedReplyMarker) || !agentSource.includes(repairMarker) || !agentSource.includes(weixinPolicyMarker)) {
+  throw new Error(`A100 chat policy patch is incomplete: ${agentPath}`);
+}
+fs.writeFileSync(agentPath, agentSource);
+
 if (!agentSource.includes(agentMarker)) throw new Error(`failed to apply pre-Agent upgrade guard: ${agentPath}`);
 const agentGuardIndex = agentSource.indexOf(agentMarker);
 const agentModelSubmitIndex = agentSource.indexOf('if (!skipPromptSubmission) {', agentGuardIndex);

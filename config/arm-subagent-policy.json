@@ -5,6 +5,7 @@
   "maxSpawnDepth": 1,
   "runTimeoutSeconds": 1200,
   "queueLimit": 3,
+  "queueTimeoutSeconds": 600,
   "memoryPausePercent": 75,
   "memoryRejectPercent": 85,
   "minimumAvailableBytes": 314572800,
