@@ -39,6 +39,7 @@ test('fresh initialization gives the main Agent the AI Assistant identity', t =>
   const main = result.config.agents.list.find(agent => agent.id === 'main');
   assert.equal(main.identity.name, 'AI Assistant');
   assert.equal(result.config.agents.defaults.workspace, '~/.openclaw/workspace');
+	assert.equal(result.config.session.dmScope, 'per-account-channel-peer');
   assert.match(result.identity, /\*\*Name:\*\* AI Assistant/);
   assert.match(result.identity, /不要使用内部 Profile、目录或技术代号/);
 });
@@ -48,6 +49,7 @@ test('migration fills blank main identity without changing unrelated configurati
     gateway: { mode: 'local' },
     agents: { defaults: { maxConcurrent: 2 }, list: [{ id: 'main', identity: {} }, { id: 'other', identity: { name: 'Other' } }] },
     channels: { telegram: { enabled: false } },
+		session: { idleMinutes: 30 },
     custom: { keep: true },
   }, '# IDENTITY.md - Who Am I?\n\n- **Name:**\n  _(pick something you like)_\n');
   assert.equal(result.config.agents.list.find(agent => agent.id === 'main').identity.name, 'AI Assistant');
@@ -55,6 +57,8 @@ test('migration fills blank main identity without changing unrelated configurati
   assert.equal(result.config.agents.defaults.workspace, '~/.openclaw/workspace');
   assert.equal(result.config.agents.defaults.maxConcurrent, 2);
   assert.equal(result.config.channels.telegram.enabled, false);
+	assert.equal(result.config.session.dmScope, 'per-account-channel-peer');
+	assert.equal(result.config.session.idleMinutes, 30);
   assert.deepEqual(result.config.custom, { keep: true });
   assert.match(result.identity, /\*\*Name:\*\* AI Assistant/);
 });

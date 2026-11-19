@@ -28,6 +28,12 @@ type channelLoginSession struct {
 const (
 	weixinQRSessionLifetime = 8 * time.Minute
 	weixinInitialQRTimeout  = 60 * time.Second
+	// A clean ARM installation can need tens of seconds to copy the packaged
+	// extension, reload configuration and register the channel with Gateway.
+	// This wait belongs only to first QR preparation; an already-loaded channel
+	// returns from its first status probe without delay.
+	weixinGatewayRegistrationWait = 2 * time.Minute
+	weixinGatewayMissingChecks    = 3
 )
 
 var errWeixinChannelDisabled = errors.New("Weixin channel was disabled while login was in progress")
@@ -112,6 +118,14 @@ func (s *Service) StartWeixinQR(ctx context.Context, account string) (map[string
 	}); err != nil {
 		return nil, fmt.Errorf("准备微信 Agent 路由失败: %w", err)
 	}
+	// The QR bridge can operate directly from the packaged plugin, whereas
+	// message delivery is handled by Gateway's separately loaded profile
+	// extension. Confirm that Gateway has registered the channel before showing
+	// a QR code; otherwise a successful scan can only fail later at account
+	// startup with an opaque "unknown channel" response.
+	if err := s.ensureWeixinGatewayRegistered(ctx); err != nil {
+		return nil, err
+	}
 	id, err := randomSessionID()
 	if err != nil {
 		return nil, err
@@ -149,6 +163,129 @@ func (s *Service) StartWeixinQR(ctx context.Context, account string) (map[string
 	response := s.weixinLoginResponse(sess)
 	go s.runWeixinLogin(id, bridge)
 	return response, nil
+}
+
+// ensureWeixinGatewayRegistered waits through an expected config-reload
+// window, then performs at most one release-owned restart. The restart causes
+// bootstrap-state.sh to verify and atomically restore the writable Weixin
+// plugin copy before Gateway loads extensions again.
+func (s *Service) ensureWeixinGatewayRegistered(ctx context.Context) error {
+	if err := s.requireWeixinChannelEnabled(); err != nil {
+		return err
+	}
+	err := s.waitForWeixinGatewayRegistration(ctx, weixinGatewayRegistrationWait)
+	if err == nil {
+		return nil
+	}
+	if !channelPluginMissingFromGateway(err) {
+		if weixinGatewayRegistrationPending(err) {
+			return fmt.Errorf("微信插件正在初始化: %w", err)
+		}
+		return fmt.Errorf("微信通道 Gateway 注册状态无法确认: %w", err)
+	}
+	// Do not restart while the first extension scan may still be converging.
+	// Only a live RPC plane plus repeated missing-channel responses justifies
+	// the one release-owned restart below.
+	if err := s.WaitForGatewayRPC(ctx); err != nil {
+		return fmt.Errorf("微信插件正在初始化，Gateway 控制连接尚未恢复: %w", err)
+	}
+	missing, err := s.confirmWeixinGatewayPluginMissing(ctx)
+	if err != nil {
+		return fmt.Errorf("微信通道 Gateway 注册状态无法确认: %w", err)
+	}
+	if !missing {
+		return nil
+	}
+	if err := s.restartGatewayAfterWeixinConfig(ctx); err != nil {
+		return err
+	}
+	if err := s.WaitForGatewayRPC(ctx); err != nil {
+		return err
+	}
+	if err := s.waitForWeixinGatewayRegistration(ctx, weixinGatewayRegistrationWait); err != nil {
+		if channelPluginMissingFromGateway(err) {
+			return fmt.Errorf("微信通道插件加载失败：Gateway 重启后仍未注册 openclaw-weixin；请检查 OpenClaw 插件加载日志: %w", err)
+		}
+		return fmt.Errorf("微信通道 Gateway 注册状态无法确认: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) waitForWeixinGatewayRegistration(ctx context.Context, wait time.Duration) error {
+	deadline := time.NewTimer(wait)
+	defer deadline.Stop()
+	var lastErr error
+	for {
+		statusCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_, err := s.gatewayChannelStatus(statusCtx, "openclaw-weixin")
+		cancel()
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if !weixinGatewayRegistrationPending(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("等待微信通道注册超时: %w", ctx.Err())
+		case <-deadline.C:
+			return lastErr
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// confirmWeixinGatewayPluginMissing distinguishes a real missing extension
+// from a registry that is still converging. It is called only once Gateway's
+// RPC control plane has recovered, so repeated missing results are required
+// before QR preparation is allowed to restart Gateway.
+func (s *Service) confirmWeixinGatewayPluginMissing(ctx context.Context) (bool, error) {
+	for attempt := 0; attempt < weixinGatewayMissingChecks; attempt++ {
+		statusCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_, err := s.gatewayChannelStatus(statusCtx, "openclaw-weixin")
+		cancel()
+		if err == nil {
+			return false, nil
+		}
+		if !channelPluginMissingFromGateway(err) {
+			if weixinGatewayRegistrationPending(err) {
+				return false, fmt.Errorf("微信插件正在初始化: %w", err)
+			}
+			return false, err
+		}
+		if attempt+1 < weixinGatewayMissingChecks {
+			select {
+			case <-ctx.Done():
+				return false, ctx.Err()
+			case <-time.After(time.Second):
+			}
+		}
+	}
+	return true, nil
+}
+
+// weixinGatewayRegistrationPending accepts only local, transient states from
+// the registration probe. Authentication and plugin configuration errors keep
+// their previous fail-fast behavior.
+func weixinGatewayRegistrationPending(err error) bool {
+	if err == nil {
+		return false
+	}
+	if channelPluginMissingFromGateway(err) || channelGatewayRestarting(err) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	lower := strings.ToLower(strings.TrimSpace(err.Error()))
+	// OpenClaw explicitly marks this response retryable while its listening
+	// socket is already available but internal channel registration is still
+	// starting. It is common on slower ARM hosts immediately after deploy.
+	if strings.Contains(lower, "openclaw gateway unavailable: gateway starting; retry shortly") {
+		return true
+	}
+	if strings.Contains(lower, "openclaw gateway websocket connection failed") {
+		return !strings.Contains(lower, "http 401") && !strings.Contains(lower, "http 403")
+	}
+	return strings.Contains(lower, "gateway response failed") && strings.Contains(lower, "i/o timeout")
 }
 
 func (s *Service) runWeixinLogin(id string, bridge *weixinQRBridge) {

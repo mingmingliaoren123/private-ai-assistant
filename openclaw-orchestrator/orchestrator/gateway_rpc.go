@@ -120,6 +120,9 @@ func (s *Service) gatewayCall(ctx context.Context, method string, params any) (j
 // Gateway. In particular, this preserves activity timestamps that prove a
 // channel is already handling messages without starting another Node.js CLI.
 func (s *Service) gatewayChannelStatus(ctx context.Context, channel string) (map[string]any, error) {
+	if s.channelStatusGatewayCall != nil {
+		return s.channelStatusGatewayCall(ctx, channel)
+	}
 	raw, err := s.gatewayCall(ctx, "channels.status", map[string]any{
 		"channel":   channel,
 		"probe":     false,

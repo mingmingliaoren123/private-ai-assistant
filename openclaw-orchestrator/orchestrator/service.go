@@ -42,6 +42,11 @@ var (
 	ErrChannelAuth      = errors.New("channel authentication failed")
 	ErrChannelConflict  = errors.New("channel connection is owned by another instance")
 	ErrInvalidPairing   = errors.New("invalid or expired pairing request")
+	// Provider-capacity errors are deliberately distinct from Gateway and
+	// configuration errors. The web layer turns these sentinels into fixed,
+	// actionable messages instead of exposing a raw provider diagnostic.
+	ErrProviderTokenPlanLimit = errors.New("provider token plan usage limit reached")
+	ErrProviderQuotaExceeded  = errors.New("provider quota exceeded")
 )
 
 var (
@@ -84,6 +89,7 @@ type Service struct {
 	modelSyncStatus   ModelSyncStatus
 	modelSyncTarget   string
 	modelGatewayCall  func(context.Context, string, any) (json.RawMessage, error)
+	channelStatusGatewayCall func(context.Context, string) (map[string]any, error)
 	gatewayIdentity   func() string
 	pluginMu          sync.Mutex
 	pluginCache       []pluginInventoryEntry
@@ -394,6 +400,15 @@ func (e *commandError) Error() string {
 }
 
 func (e *commandError) Unwrap() error { return e.err }
+
+// providerCapacityError intentionally does not retain the upstream text. A
+// provider response can contain account-specific diagnostics; A100 exposes
+// only a stable category and keeps the detailed provider output out of the
+// application error path.
+type providerCapacityError struct{ kind error }
+
+func (e *providerCapacityError) Error() string { return e.kind.Error() }
+func (e *providerCapacityError) Unwrap() error { return e.kind }
 
 func New(config Config) *Service {
 	config.BinaryPath = strings.TrimSpace(config.BinaryPath)
@@ -3451,7 +3466,7 @@ func (s *Service) run(ctx context.Context, stdin io.Reader, args ...string) ([]b
 	command.Stdout = &stdout
 	command.Stderr = &stderr
 	if err := command.Start(); err != nil {
-		return nil, &commandError{args: append([]string(nil), args...), stderr: tail(stderr.String(), 800), err: err}
+		return nil, classifyCommandFailure(args, stdout.String(), stderr.String(), err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- command.Wait() }()
@@ -3470,9 +3485,41 @@ func (s *Service) run(ctx context.Context, stdin io.Reader, args ...string) ([]b
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, &commandError{args: append([]string(nil), args...), stderr: tail(stderr.String(), 800), err: err}
+		return nil, classifyCommandFailure(args, stdout.String(), stderr.String(), err)
 	}
 	return stdout.Bytes(), nil
+}
+
+// classifyCommandFailure keeps provider output private while preserving the
+// few capacity conditions for which the UI can give a safe, useful action.
+// Some OpenClaw providers print JSON failures to stdout and others use stderr,
+// so both streams are considered only in-process. No raw diagnostic becomes
+// part of the public API response.
+func classifyCommandFailure(args []string, stdout, stderr string, err error) error {
+	commandErr := &commandError{
+		args:   append([]string(nil), args...),
+		stderr: tail(stderr, 800),
+		err:    err,
+	}
+	if !isAgentMessageCommand(args) {
+		return commandErr
+	}
+	diagnostic := strings.ToLower(stdout + "\n" + stderr)
+	if strings.Contains(diagnostic, "token plan") && strings.Contains(diagnostic, "2056") {
+		return &providerCapacityError{kind: ErrProviderTokenPlanLimit}
+	}
+	for _, marker := range []string{
+		"quota exceeded", "quota_exceeded", "insufficient quota", "insufficient balance", "insufficient_balance", "余额不足", "额度不足",
+	} {
+		if strings.Contains(diagnostic, marker) {
+			return &providerCapacityError{kind: ErrProviderQuotaExceeded}
+		}
+	}
+	return commandErr
+}
+
+func isAgentMessageCommand(args []string) bool {
+	return len(args) > 0 && strings.TrimSpace(strings.ToLower(args[0])) == "agent"
 }
 
 func (s *Service) commandEnv() []string {

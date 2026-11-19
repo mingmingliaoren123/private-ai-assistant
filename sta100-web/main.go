@@ -1080,7 +1080,7 @@ func (s *openClawService) channelHandler(w http.ResponseWriter, r *http.Request)
 				return operationErr
 			})
 			if err != nil {
-				writeOpenClawError(w, err)
+				writeWeixinQRError(w, err)
 				return
 			}
 			writeJSON(w, http.StatusOK, result)
@@ -1428,6 +1428,10 @@ func allowMutation(w http.ResponseWriter, r *http.Request, method string) bool {
 
 func writeOpenClawError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, orchestrator.ErrProviderTokenPlanLimit):
+		writeAPIError(w, http.StatusTooManyRequests, "MODEL_TOKEN_PLAN_LIMIT", "已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。 (2056)")
+	case errors.Is(err, orchestrator.ErrProviderQuotaExceeded):
+		writeAPIError(w, http.StatusTooManyRequests, "MODEL_QUOTA_EXHAUSTED", "模型提供商账户余额或额度不足，请充值或更换有额度的凭据")
 	case errors.Is(err, orchestrator.ErrGatewayRestarting):
 		w.Header().Set("Retry-After", "3")
 		writeAPIError(w, http.StatusServiceUnavailable, "OPENCLAW_RESTARTING", "OpenClaw 正在重启，请等待重启完成后再操作")
@@ -1509,6 +1513,40 @@ func writeWhatsAppQRError(w http.ResponseWriter, err error) {
 		message = "WhatsApp 二维码服务未返回具体错误"
 	}
 	writeAPIError(w, http.StatusBadGateway, "WHATSAPP_QR_FAILED", "WhatsApp 二维码生成失败："+whatsAppQRFailureMessage(message))
+}
+
+// Weixin QR preparation has a short, expected first-installation lifecycle
+// while its packaged plugin is registered. Keep that distinct from generic
+// OpenClaw/model command errors and leave all other endpoints unchanged.
+func writeWeixinQRError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, orchestrator.ErrGatewayRestarting),
+		errors.Is(err, orchestrator.ErrGatewayStarting),
+		errors.Is(err, orchestrator.ErrGatewayFailed),
+		errors.Is(err, orchestrator.ErrChannelOperationBusy):
+		writeOpenClawError(w, err)
+		return
+	case errors.Is(err, context.DeadlineExceeded):
+		writeAPIError(w, http.StatusGatewayTimeout, "WEIXIN_QR_INITIALIZATION_TIMEOUT", "微信插件初始化超时，请检查 Gateway 和微信插件日志后重试")
+		return
+	case errors.Is(err, orchestrator.ErrUnavailable):
+		writeAPIError(w, http.StatusServiceUnavailable, "WEIXIN_QR_UNAVAILABLE", "微信二维码服务不可用，请检查 OpenClaw 微信插件和安装包")
+		return
+	}
+	message := strings.TrimSpace(err.Error())
+	lower := strings.ToLower(message)
+	if strings.Contains(message, "微信通道插件加载失败") {
+		writeAPIError(w, http.StatusBadGateway, "WEIXIN_QR_PLUGIN_UNAVAILABLE", "微信插件未能加载，请检查 OpenClaw 微信插件日志和安装包后重试")
+		return
+	}
+	if strings.Contains(message, "正在初始化") || strings.Contains(lower, "unknown channel") || strings.Contains(lower, "plugin is not loaded") {
+		writeAPIError(w, http.StatusServiceUnavailable, "WEIXIN_QR_INITIALIZING", "微信插件正在首次加载，请稍候后重试；若持续未完成，请检查 Gateway 和微信插件日志")
+		return
+	}
+	if message == "" {
+		message = "微信二维码服务未返回具体错误"
+	}
+	writeAPIError(w, http.StatusBadGateway, "WEIXIN_QR_FAILED", "微信二维码生成失败："+message)
 }
 
 func whatsAppQRFailureMessage(message string) string {

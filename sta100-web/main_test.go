@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -132,6 +133,21 @@ func TestWhatsAppQRFailureMessageExplainsNetworkFailure(t *testing.T) {
 	}
 }
 
+func TestWeixinQRFailureIsNotReportedAsModelQuotaFailure(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	writeWeixinQRError(recorder, errors.New("微信通道 Gateway 注册状态无法确认: OpenClaw Gateway INVALID_REQUEST: unknown channel: openclaw-weixin"))
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusServiceUnavailable)
+	}
+	body := recorder.Body.String()
+	if !strings.Contains(body, "WEIXIN_QR_INITIALIZING") || !strings.Contains(body, "微信插件正在首次加载") {
+		t.Fatalf("Weixin QR initialization response = %s", body)
+	}
+	if strings.Contains(body, "模型配置或账户额度") {
+		t.Fatalf("Weixin QR initialization was misreported as a model failure: %s", body)
+	}
+}
+
 func TestChannelAuthenticationErrorIsNotReportedAsModelQuotaFailure(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	writeOpenClawError(recorder, fmt.Errorf("%w: invalid bot credentials", orchestrator.ErrChannelAuth))
@@ -144,6 +160,33 @@ func TestChannelAuthenticationErrorIsNotReportedAsModelQuotaFailure(t *testing.T
 	}
 	if strings.Contains(body, "模型配置或账户额度") {
 		t.Fatalf("channel authentication was misreported as a model failure: %s", body)
+	}
+}
+
+func TestProviderTokenPlanLimitIsReportedExplicitly(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	writeOpenClawError(recorder, fmt.Errorf("%w: provider diagnostic", orchestrator.ErrProviderTokenPlanLimit))
+	if recorder.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusTooManyRequests)
+	}
+	body := recorder.Body.String()
+	if !strings.Contains(body, "MODEL_TOKEN_PLAN_LIMIT") || !strings.Contains(body, "已达到 Token Plan 用量上限") || !strings.Contains(body, "2056") {
+		t.Fatalf("Token Plan limit response = %s", body)
+	}
+	if strings.Contains(body, "provider diagnostic") {
+		t.Fatalf("raw provider diagnostic leaked in response: %s", body)
+	}
+}
+
+func TestProviderQuotaErrorIsReportedExplicitly(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	writeOpenClawError(recorder, fmt.Errorf("%w: provider diagnostic", orchestrator.ErrProviderQuotaExceeded))
+	if recorder.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusTooManyRequests)
+	}
+	body := recorder.Body.String()
+	if !strings.Contains(body, "MODEL_QUOTA_EXHAUSTED") || !strings.Contains(body, "余额或额度不足") {
+		t.Fatalf("provider quota response = %s", body)
 	}
 }
 

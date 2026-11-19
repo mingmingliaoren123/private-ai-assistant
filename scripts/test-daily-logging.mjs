@@ -107,6 +107,7 @@ try {
   for (const key of ['level', 'consoleLevel', 'redactSensitive']) assert.equal(initialized.logging[key], existing.logging[key]);
   assert.deepEqual(initialized.models, existing.models);
   assert.equal(initialized.channels.telegram.enabled, false);
+	assert.equal(initialized.session.dmScope, 'per-account-channel-peer');
   // Direct Node channel bridges inherit the same retention scope from web.
   const launcher = content(path.join(repo, 'scripts/deploy-local-release.sh'));
   assert.ok(launcher.includes('export A100_OPENCLAW_LOG_DIR="$LOG_DIR/openclaw"'));

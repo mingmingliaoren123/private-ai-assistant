@@ -245,6 +245,99 @@ func TestWeixinChannelEnabledRequiresBothConfigSignals(t *testing.T) {
 	}
 }
 
+func TestWaitForWeixinGatewayRegistrationWaitsForReload(t *testing.T) {
+	service := New(Config{})
+	attempts := 0
+	service.channelStatusGatewayCall = func(context.Context, string) (map[string]any, error) {
+		attempts++
+		if attempts == 1 {
+			return nil, errors.New("OpenClaw Gateway INVALID_REQUEST: unknown channel: openclaw-weixin")
+		}
+		return map[string]any{}, nil
+	}
+	if err := service.waitForWeixinGatewayRegistration(t.Context(), 2*time.Second); err != nil {
+		t.Fatalf("registration wait = %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("registration attempts = %d, want 2", attempts)
+	}
+}
+
+func TestWaitForWeixinGatewayRegistrationWaitsForColdLocalGateway(t *testing.T) {
+	service := New(Config{})
+	attempts := 0
+	service.channelStatusGatewayCall = func(context.Context, string) (map[string]any, error) {
+		attempts++
+		if attempts == 1 {
+			return nil, errors.New("OpenClaw Gateway WebSocket connection failed: dial tcp 127.0.0.1:18789: connect: connection refused")
+		}
+		return map[string]any{}, nil
+	}
+	if err := service.waitForWeixinGatewayRegistration(t.Context(), 2*time.Second); err != nil {
+		t.Fatalf("registration wait = %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("registration attempts = %d, want 2", attempts)
+	}
+}
+
+func TestWaitForWeixinGatewayRegistrationWaitsForGatewayInternalStartup(t *testing.T) {
+	service := New(Config{})
+	attempts := 0
+	service.channelStatusGatewayCall = func(context.Context, string) (map[string]any, error) {
+		attempts++
+		if attempts == 1 {
+			return nil, errors.New("OpenClaw Gateway UNAVAILABLE: gateway starting; retry shortly")
+		}
+		return map[string]any{}, nil
+	}
+	if err := service.waitForWeixinGatewayRegistration(t.Context(), 2*time.Second); err != nil {
+		t.Fatalf("registration wait = %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("registration attempts = %d, want 2", attempts)
+	}
+}
+
+func TestWeixinGatewayRegistrationDoesNotRetryUnrelatedUnavailableError(t *testing.T) {
+	if weixinGatewayRegistrationPending(errors.New("OpenClaw Gateway UNAVAILABLE: invalid plugin configuration")) {
+		t.Fatal("unrelated Gateway unavailable response was treated as a startup retry")
+	}
+}
+
+func TestConfirmWeixinGatewayPluginMissingDoesNotRestartAfterRegistration(t *testing.T) {
+	service := New(Config{})
+	attempts := 0
+	service.channelStatusGatewayCall = func(context.Context, string) (map[string]any, error) {
+		attempts++
+		if attempts < weixinGatewayMissingChecks {
+			return nil, errors.New("OpenClaw Gateway INVALID_REQUEST: unknown channel: openclaw-weixin")
+		}
+		return map[string]any{}, nil
+	}
+	missing, err := service.confirmWeixinGatewayPluginMissing(t.Context())
+	if err != nil {
+		t.Fatalf("missing confirmation = %v", err)
+	}
+	if missing {
+		t.Fatal("plugin was treated as missing after registration recovered")
+	}
+	if attempts != weixinGatewayMissingChecks {
+		t.Fatalf("registration attempts = %d, want %d", attempts, weixinGatewayMissingChecks)
+	}
+}
+
+func TestWaitForWeixinGatewayRegistrationReturnsUnexpectedFailure(t *testing.T) {
+	service := New(Config{})
+	service.channelStatusGatewayCall = func(context.Context, string) (map[string]any, error) {
+		return nil, errors.New("OpenClaw Gateway authentication failed")
+	}
+	err := service.waitForWeixinGatewayRegistration(t.Context(), time.Second)
+	if err == nil || !strings.Contains(err.Error(), "authentication failed") {
+		t.Fatalf("registration wait error = %v", err)
+	}
+}
+
 func TestWeixinQRBridgeUsesStructuredPluginAPI(t *testing.T) {
 	service := newWeixinBridgeTestService(t, `
 export const weixinPlugin = { gateway: {
@@ -381,5 +474,11 @@ func newWeixinBridgeTestService(t *testing.T, channelModule string) *Service {
 	if err := os.WriteFile(configPath, []byte(`{"gateway":{"port":1}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return New(Config{BinaryPath: bin, ConfigPath: configPath, StateDir: stateDir})
+	service := New(Config{BinaryPath: bin, ConfigPath: configPath, StateDir: stateDir})
+	// QR bridge tests exercise local plugin behavior. Gateway registration is
+	// covered independently and does not need a live WebSocket server here.
+	service.channelStatusGatewayCall = func(context.Context, string) (map[string]any, error) {
+		return map[string]any{}, nil
+	}
+	return service
 }

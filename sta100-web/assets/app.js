@@ -120,6 +120,8 @@ const state = {
   modelDraftFamilyKey: '',
   modelDraftKey: '',
   modelDraftOriginalKey: '',
+  modelDraftAPIKey: '',
+  modelDraftAPIKeyProvider: '',
   channelSearch: '',
   channelSkillRoutes: [],
   channelSkillDefinitions: [],
@@ -1116,7 +1118,9 @@ async function apiFetch(path, options = {}) {
         UPGRADE_SUDO_NOT_AUTHORIZED: 'The installation user is not authorized for offline upgrades. Reinstall the full Deb package and try again.',
         UPGRADE_AUTH_CANCELLED: 'Administrator authorization was cancelled. The upgrade did not start; you can confirm again.',
         UPGRADE_AUTH_UNAVAILABLE: 'The upgrade authorization tool is unavailable. Check the full Deb installation and sudo configuration.',
-        UPGRADE_UNAVAILABLE: 'Offline upgrade service is unavailable. Check the A100 installation and upgrade log.',
+		UPGRADE_UNAVAILABLE: 'Offline upgrade service is unavailable. Check the A100 installation and upgrade log.',
+		MODEL_TOKEN_PLAN_LIMIT: 'Token Plan usage limit reached. Upgrade your Token Plan or purchase credits to continue. (2056)',
+		MODEL_QUOTA_EXHAUSTED: 'The provider account has insufficient balance or quota. Top up or use another credential.',
       };
       message = translations[message] || upgradeMessagesByCode[data?.error?.code] || localizeEnglishValue(message);
     }
@@ -4242,6 +4246,7 @@ function shortModelTestMessage(message) {
       ['模型提供商鉴权失败，请重新检查并更新 API Key', 'Model provider authentication failed. Check and update the API key.'],
       ['该模型提供商没有可用 API Key，请先输入 API Key 后再测试', 'No API key is available for this provider. Enter an API key and try again.'],
       ['模型提供商账户余额或额度不足，请充值或更换有额度的凭据', 'The provider account has insufficient balance or quota. Top up or use another credential.'],
+      ['模型提供商当前触发限流，请稍后重试或检查账户并发限制', 'The model provider is rate-limiting requests. Try again later or check the account concurrency limit.'],
       ['无法连接模型提供商，请检查设备网络、DNS 和联网策略', 'Could not connect to the model provider. Check the network, DNS, and access policy.'],
       ['真实模型调用超时，请检查网络、提供商服务或模型响应状态', 'Real model call timed out. Check the network, provider service, or model response status.'],
     ];
@@ -4362,11 +4367,41 @@ function channelLocalizedMessage(message, fallbackZh = '', fallbackEn = '') {
     ['微信已绑定，OpenClaw 配置已更新', 'WeChat is bound and the OpenClaw configuration was updated'],
     ['微信已绑定，OpenClaw 配置和网关已更新', 'WeChat is bound and the OpenClaw configuration and gateway were updated'],
     ['微信已绑定，OpenClaw 账号连接已就绪', 'WeChat is bound and the OpenClaw account connection is ready'],
+    ['二维码已更新，请扫描最新二维码', 'The QR code has been updated. Please scan the latest code.'],
+    ['该微信绑定会话已被新的绑定操作替换', 'This WeChat binding session was replaced by a newer binding request.'],
+    ['准备微信 Agent 路由失败:', 'Failed to prepare the WeChat Agent routing:'],
+    ['微信插件正在首次加载，请稍候后重试；若持续未完成，请检查 Gateway 和微信插件日志', 'The WeChat plugin is loading for the first time. Please retry shortly; if it does not complete, check the Gateway and WeChat plugin logs.'],
+    ['微信插件正在初始化，Gateway 控制连接尚未恢复:', 'The WeChat plugin is initializing; the Gateway control connection has not recovered:'],
+    ['微信插件正在初始化:', 'The WeChat plugin is initializing:'],
+    ['微信通道 Gateway 注册状态无法确认:', 'The WeChat channel Gateway registration could not be confirmed:'],
+    ['微信通道插件加载失败：Gateway 重启后仍未注册 openclaw-weixin；请检查 OpenClaw 插件加载日志:', 'The WeChat channel plugin did not register as openclaw-weixin after the Gateway restart. Check the OpenClaw plugin logs:'],
+    ['等待微信通道注册超时:', 'Timed out waiting for WeChat channel registration:'],
+    ['微信插件二维码接口不可用:', 'The WeChat plugin QR-code interface is unavailable:'],
+    ['启动微信二维码服务失败:', 'Failed to start the WeChat QR-code service:'],
+    ['生成微信二维码超时，请检查设备资源和网络后重试', 'Timed out generating the WeChat QR code. Check device resources and network, then retry.'],
+    ['微信插件未返回可扫描二维码', 'The WeChat plugin did not return a scannable QR code.'],
+    ['准备微信插件运行依赖失败:', 'Failed to prepare WeChat plugin runtime dependencies:'],
+    ['微信二维码服务意外退出', 'The WeChat QR-code service stopped unexpectedly.'],
+    ['解析微信二维码服务响应失败:', 'Failed to parse the WeChat QR-code service response:'],
+    ['微信扫码已确认，正在验证微信登录', 'WeChat scan confirmed. Verifying the WeChat login.'],
+    ['登录流程异常，请重试。', 'The login flow encountered an error. Please try again.'],
+    ['登录未完成，请重新扫码。', 'The login was not completed. Please scan the QR code again.'],
+    ['微信登录失败：登录已完成但未读取到微信账号，请重试。', 'WeChat login completed, but no WeChat account was found. Please try again.'],
+    ['微信登录失败：', 'WeChat login failed: '],
     ['微信登录失败：OpenClaw 网关重启失败', 'WeChat login failed: OpenClaw gateway restart failed'],
     ['微信登录失败：exit status 1', 'WeChat login failed: the login process exited before authorization completed. Check the network/DNS connection and try again.'],
     ['微信登录失败', 'WeChat login failed'],
+    ['微信通道已停用，本次绑定收尾已取消', 'The WeChat channel was disabled, so this binding finalization was cancelled.'],
+    ['微信通道已停用或绑定会话已取消', 'The WeChat channel was disabled or the binding session was cancelled.'],
+    ['微信授权和配置已保存，但账号在等待时限内未连接就绪，请检查 Gateway 和通道日志后重试', 'WeChat authorization and configuration were saved, but the account did not become ready within the wait limit. Check the Gateway and channel logs, then retry.'],
+    ['微信授权和配置已保存，但账号连接未就绪，请检查 Gateway 和通道日志后重试:', 'WeChat authorization and configuration were saved, but the account connection is not ready. Check the Gateway and channel logs, then retry:'],
+    ['微信账号已连接，正在同步 OpenClaw Agent 路由', 'The WeChat account is connected. Synchronizing the OpenClaw Agent routing.'],
+    ['微信登录会话不存在或已失效', 'The WeChat login session does not exist or has expired.'],
+    ['微信绑定会话已取消', 'The WeChat binding session was cancelled.'],
+    ['微信通道已停用，本次绑定会话已取消', 'The WeChat channel was disabled, so this binding session was cancelled.'],
     ['飞书已绑定，OpenClaw 配置和网关已更新', 'Feishu is bound and the OpenClaw configuration and gateway were updated'],
     ['飞书已绑定，OpenClaw 账号连接已就绪', 'Feishu is bound and the OpenClaw account connection is ready'],
+    ['当前仅支持飞书扫码绑定', 'Only Feishu QR-code binding is supported.'],
     ['WhatsApp 已绑定，OpenClaw 账号连接已就绪', 'WhatsApp is bound and the OpenClaw account connection is ready'],
     ['WhatsApp 二维码服务不可用，请检查 OpenClaw WhatsApp 插件和安装包', 'The WhatsApp QR service is unavailable. Check the OpenClaw WhatsApp plugin and package.'],
     ['WhatsApp 二维码服务未返回具体错误', 'The WhatsApp QR service returned no error details'],
@@ -4377,12 +4412,22 @@ function channelLocalizedMessage(message, fallbackZh = '', fallbackEn = '') {
     ['飞书二维码生成失败', 'Failed to generate the Feishu QR code'],
     ['飞书扫码环境检查失败', 'Feishu QR environment check failed'],
     ['飞书未返回 device_code 或二维码地址', 'Feishu did not return a device code or QR URL'],
+    ['飞书返回无效 JSON', 'Feishu returned invalid JSON'],
+    ['当前飞书环境不支持 client_secret 扫码注册', 'The current Feishu environment does not support client_secret QR-code registration.'],
     ['二维码已过期，请重新生成', 'The QR code expired. Generate a new one.'],
     ['用户拒绝了飞书授权', 'The user denied Feishu authorization'],
     ['暂时无法连接飞书授权服务，将自动重试', 'Unable to reach the Feishu authorization service. Retrying automatically'],
     ['已识别为 Lark，正在切换授权区域', 'Lark was detected. Switching authorization region'],
     ['授权服务要求降低轮询频率，正在继续等待', 'The authorization service requested a slower polling interval. Waiting'],
     ['飞书授权失败', 'Feishu authorization failed'],
+    ['飞书授权已确认，正在等待 OpenClaw 网关就绪后继续', 'Feishu authorization is confirmed. Waiting for the OpenClaw Gateway before continuing automatically'],
+    ['授权成功，但写入 OpenClaw 配置或启动通道账号失败:', 'Authorization succeeded, but writing the OpenClaw configuration or starting the channel account failed:'],
+    ['飞书授权和配置已保存，但账号在等待时限内未连接就绪，请检查 Gateway 和通道日志后重试', 'Feishu authorization and configuration were saved, but the account did not become ready within the wait limit. Check the Gateway and channel logs, then retry.'],
+    ['通道账号就绪校验缺少通道或账号标识', 'The channel-account readiness check is missing a channel or account identifier.'],
+    ['网关已启动，但通道账号尚未就绪（最后状态：', 'The Gateway started, but the channel account is not ready yet (last status: '],
+    ['网关已启动，但通道账号尚未就绪:', 'The Gateway started, but the channel account is not ready yet:'],
+    ['微信通道插件未在已就绪的 Gateway 中加载（连续确认 3 次）:', 'The WeChat channel plugin was not loaded in the ready Gateway after 3 consecutive checks:'],
+    ['飞书请求失败', 'Feishu request failed'],
     ['无法连接 WhatsApp 服务，请确认系统代理或 VPN 已开启，并确保 A100/OpenClaw 进程可访问 web.whatsapp.com 和 mmg.whatsapp.net。技术信息：', 'Cannot reach WhatsApp. Make sure the system proxy or VPN is enabled and available to the A100/OpenClaw processes. Technical details: '],
     ['请使用飞书移动端扫描并确认授权。', 'Use the Feishu mobile app to scan and confirm authorization.'],
     ['请使用飞书移动端扫描', 'Use the Feishu mobile app to scan'],
@@ -4504,6 +4549,27 @@ function modelModalBusy() {
   return Boolean(state.modelModalOperation) || Boolean(state.modelTestLoading);
 }
 
+// Keep an unsaved credential only for the lifetime of this model dialog.
+// Modal refreshes rebuild the password input while a test is running.
+function clearModelDraftAPIKey() {
+  state.modelDraftAPIKey = '';
+  state.modelDraftAPIKeyProvider = '';
+}
+
+function preserveModelDraftAPIKey() {
+  const input = document.getElementById('modelAPIKey');
+  if (!input) return;
+  state.modelDraftAPIKey = input.value;
+  state.modelDraftAPIKeyProvider = document.getElementById('modelProviderSelect')?.value || state.modelProviderSelection || '';
+}
+
+function restoreModelDraftAPIKey() {
+  const input = document.getElementById('modelAPIKey');
+  const provider = document.getElementById('modelProviderSelect')?.value || state.modelProviderSelection || '';
+  if (!input || !state.modelDraftAPIKey || state.modelDraftAPIKeyProvider !== provider) return;
+  input.value = state.modelDraftAPIKey;
+}
+
 function beginModelModalOperation(operation) {
   if (modelModalBusy()) return false;
   state.modelModalOperation = operation;
@@ -4555,6 +4621,7 @@ function renderModelConfigurationForm() {
 }
 
 function openModelConfigurationForm(mode='create', model='') {
+  clearModelDraftAPIKey();
   state.modelDraftMode = mode === 'edit' ? 'edit' : 'create';
   state.modelDraftOriginalKey = state.modelDraftMode === 'edit' ? model : '';
   state.modelDraftKey = state.modelDraftMode === 'edit' ? model : '';
@@ -4585,7 +4652,9 @@ function refreshModelConfigurationModal() {
   const body = document.getElementById('modalBody');
   const footer = document.getElementById('modalFooter');
   if (!body || !footer || !document.getElementById('modelVersionSelect')) return;
+  preserveModelDraftAPIKey();
   body.innerHTML = renderModelConfigurationForm();
+  restoreModelDraftAPIKey();
   footer.innerHTML = `<button class="button" data-action="close-modal">${text('取消','Cancel')}</button><button class="button primary" data-action="validate-model-config" ${modelModalBusy()?'disabled':''}>${icon(state.modelModalOperation==='validating'?'loader-circle':'shield-check')}${state.modelModalOperation==='validating'?text('验证中','Validating'):text('验证并保存','Validate')}</button><button class="button" data-action="test-model-config" ${modelModalBusy()?'disabled':''}>${icon(state.modelModalOperation==='testing'?'loader-circle':'play')}${state.modelModalOperation==='testing'?text('测试中','Testing'):text('测试','Test')}</button><button class="button" data-action="save-model-config" ${modelModalBusy()?'disabled':''}>${icon(state.modelModalOperation==='saving'?'loader-circle':'save')}${state.modelModalOperation==='saving'?text('保存中','Saving'):text('保存','Save')}</button>`;
   applyIcons();
 }
@@ -4635,6 +4704,7 @@ function updateModelSelection() {
 
 function updateModelFamilySelection() {
   const provider = document.getElementById('modelProviderSelect')?.value || '';
+  if (provider !== state.modelProviderSelection) clearModelDraftAPIKey();
   state.modelProviderSelection = provider;
   state.modelDraftKey = '';
   state.modelTestResult = null;
@@ -4737,7 +4807,7 @@ function openChannelBinding(channel, options = {}) {
         ${!isQR&&!isLogin?credentialFields:''}
       </div>
       ${channel==='wecom'?`<div id="channelAccountSaveStatus" class="channel-account-save-status" role="status" aria-live="polite" hidden></div>`:''}
-      ${isQR?`<section class="channel-qr-section"><div class="channel-section-title"><strong>${text('二维码','QR code')}</strong><span>${(isWhatsApp||isWeixin)&&alreadyBound?text('等待选择','Waiting for action'):text('自动生成','Auto-generated')}</span></div><div class="channel-qr-panel" id="channelQRPanel"><div class="channel-qr-empty">${icon('qrcode')}<strong>${(isWhatsApp||isWeixin)&&alreadyBound?text('请选择绑定操作','Choose a binding action'):text('正在生成二维码...','Generating QR code...')}</strong><span>${isWhatsApp&&alreadyBound?text('绑定不同手机号请点击“绑定新账号”；更换已有账号请点击对应的“重新绑定”。','Choose “Bind new account” for a different phone number, or use “Rebind” to replace an existing account.'):isWeixin&&alreadyBound?text('当前微信连接保持不变；只有点击“重新绑定”才会生成新二维码。','The current WeChat connection remains unchanged. A new QR code is generated only after you click “Rebind”.'):isWhatsApp?text('请在 WhatsApp 的“已关联设备”中扫描。二维码会自动刷新。','Scan it from WhatsApp Linked Devices. The code refreshes automatically.') : text('二维码只在本次绑定会话内有效。','The QR code is only valid for this binding session.')}</span></div></div></section>`:''}
+      ${isQR?`<section class="channel-qr-section"><div class="channel-section-title"><strong>${text('二维码','QR code')}</strong><span>${(isWhatsApp||isWeixin)&&alreadyBound?text('等待选择','Waiting for action'):text('自动生成','Auto-generated')}</span></div><div class="channel-qr-panel" id="channelQRPanel"><div class="channel-qr-empty">${icon('qrcode')}<strong>${(isWhatsApp||isWeixin)&&alreadyBound?text('请选择绑定操作','Choose a binding action'):isWeixin?text('正在准备微信插件和二维码，请稍候...','Preparing the WeChat plugin and QR code. Please wait...'):text('正在生成二维码...','Generating QR code...')}</strong><span>${isWhatsApp&&alreadyBound?text('绑定不同手机号请点击“绑定新账号”；更换已有账号请点击对应的“重新绑定”。','Choose “Bind new account” for a different phone number, or use “Rebind” to replace an existing account.'):isWeixin&&alreadyBound?text('当前微信连接保持不变；只有点击“重新绑定”才会生成新二维码。','The current WeChat connection remains unchanged. A new QR code is generated only after you click “Rebind”.'):isWeixin?text('首次加载可能需要一分钟，完成后会直接显示二维码。','The first load can take up to one minute. The QR code will appear automatically.'):isWhatsApp?text('请在 WhatsApp 的“已关联设备”中扫描。二维码会自动刷新。','Scan it from WhatsApp Linked Devices. The code refreshes automatically.') : text('二维码只在本次绑定会话内有效。','The QR code is only valid for this binding session.')}</span></div></div></section>`:''}
       ${isLogin?`<section class="channel-qr-section"><div class="channel-section-title"><strong>${text('登录绑定','Login binding')}</strong><span>${alreadyBound?text('可重新绑定','Can rebind'):text('等待操作','Waiting')}</span></div><div class="channel-qr-panel" id="channelLoginPanel"><div class="channel-qr-empty">${icon('log-in')}<strong>${alreadyBound?text('当前已有绑定账号','Binding already exists'):text('点击下方登录绑定','Click login binding below')}</strong><span>${alreadyBound?text('如需更换账号，点击重新绑定后按 OpenClaw 返回提示操作。','To change the account, click rebind and follow the OpenClaw prompt.'):text('未绑定账号时不会先报错，点击登录绑定后再读取 OpenClaw 返回的扫码或网页登录提示。','No error appears before binding. Click login binding, then follow the QR or web prompt returned by OpenClaw.')}</span></div></div></section>`:''}
       ${channel==='telegram'?`<section class="channel-status-section"><div class="channel-section-title"><strong>${text('2. 连接状态','2. Connection status')}</strong><span id="telegramConnectionLabel">${info?.connected?text('已连接','Connected'):info?.configured?text('已配置','Configured'):text('等待保存','Waiting to save')}</span><button type="button" class="button small" id="telegramReconnect" data-action="reconnect-telegram" ${configuredAccounts.length?'':'disabled'}>${icon('refresh-cw')}${text('重新连接','Reconnect')}</button></div><div id="telegramConnectionPanel" class="channel-inline-status">${info?.connected?`${icon('check-circle-2')}<span>${text('Telegram Bot 已连接，可以继续完成私聊配对。','The Telegram bot is connected. Continue with direct-message pairing.')}</span>`:`${icon('info')}<span>${text('保存后会自动等待并复核 long polling 连接。','After saving, the long-polling connection is checked automatically.')}</span>`}</div></section><section class="channel-status-section"><div class="channel-section-title"><strong>${text('3. 私聊配对','3. Direct-message pairing')}</strong>${refreshButton("refresh-telegram-pairing",text("立即检查","Check now"),{id:"telegramPairingRefresh"})}</div><p class="channel-section-note">${text('连接成功后，请在 Telegram 中打开 Bot 并发送 /start（或任意私聊消息）。系统会自动发现 8 位配对请求；确认用户后点击批准。','After the connection succeeds, open the bot in Telegram and send /start (or any direct message). The app will detect the 8-character pairing request; verify the user and approve it.')}</p><label class="channel-pairing-account"><span>${text('配对账号','Pairing account')}</span><select class="select" id="telegramPairingAccount"></select></label><div id="telegramPairingPanel" class="telegram-pairing-panel"><span class="secondary-text">${configuredAccounts.length?text('正在等待私聊配对请求...','Waiting for a direct-message pairing request...'):text('请先保存 Bot Token。','Save the Bot Token first.')}</span></div></section>`:''}
     </div>`,
@@ -5846,6 +5916,7 @@ function closeModal() {
   state.channelQRStartedAt = 0;
   state.activeAgentChatID='';
   state.mailAgentSetupDraft=null;
+  clearModelDraftAPIKey();
   document.getElementById('modalBackdrop').hidden = true;
   syncOverlayScroll();
   cancelPendingChannelQR('openclaw-weixin', pendingWeixinQR);
@@ -6261,7 +6332,8 @@ async function sendMailAgentMessage(provided=''){
     const visibleUser=current.find(item=>item?.mailRequestID===requestID);
     if(visibleUser&&displayAttachments.length)visibleUser.attachmentStatus=text('发送失败','Failed');
     else if(!visibleUser)current.push(userMessage);
-    current.push({role:'agent',text:`${text('调用失败','Request failed')}: ${e.message}`,error:true,time:formatLocalizedTime(new Date().toISOString())});
+    const providerCapacityError=e?.code==='MODEL_TOKEN_PLAN_LIMIT'||e?.code==='MODEL_QUOTA_EXHAUSTED';
+    current.push({role:'agent',text:providerCapacityError?e.message:`${text('调用失败','Request failed')}: ${e.message}`,error:true,time:formatLocalizedTime(new Date().toISOString())});
   }finally{
     const visibleUser=(state.agentChats[id]||[]).find(item=>item?.mailRequestID===requestID);
     if(visibleUser)delete visibleUser.mailRequestID;

@@ -218,6 +218,27 @@ func TestCredentialVisibilityButtonsMatchTheCurrentState(t *testing.T) {
 	}
 }
 
+func TestModelTestRefreshKeepsOnlyTheCurrentDialogCredential(t *testing.T) {
+	raw, err := os.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatalf("read frontend source: %v", err)
+	}
+	source := string(raw)
+	checks := []string{
+		"modelDraftAPIKey: ''",
+		"function preserveModelDraftAPIKey()",
+		"function restoreModelDraftAPIKey()",
+		"preserveModelDraftAPIKey();\n  body.innerHTML = renderModelConfigurationForm();\n  restoreModelDraftAPIKey();",
+		"if (provider !== state.modelProviderSelection) clearModelDraftAPIKey();",
+		"state.mailAgentSetupDraft=null;\n  clearModelDraftAPIKey();",
+	}
+	for _, check := range checks {
+		if !strings.Contains(source, check) {
+			t.Errorf("model credential refresh protection is missing %q", check)
+		}
+	}
+}
+
 func TestChannelBindingFeedbackStylesKeepIconAndCopyAligned(t *testing.T) {
 	raw, err := os.ReadFile("assets/styles.css")
 	if err != nil {
@@ -273,6 +294,78 @@ func TestWhatsAppBindingMessagesAreLocalized(t *testing.T) {
 		if !strings.Contains(js, check) {
 			t.Errorf("frontend WhatsApp localization is missing %q", check)
 		}
+	}
+}
+
+func TestWeixinAccountReadFailureIsLocalizedForEnglishUI(t *testing.T) {
+	source, err := os.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatalf("read frontend source: %v", err)
+	}
+	check := "['微信登录失败：登录已完成但未读取到微信账号，请重试。', 'WeChat login completed, but no WeChat account was found. Please try again.']"
+	if !strings.Contains(string(source), check) {
+		t.Errorf("frontend Weixin account-read failure localization is missing %q", check)
+	}
+}
+
+func TestWeixinPluginInitializationFailureIsLocalizedForEnglishUI(t *testing.T) {
+	source, err := os.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatalf("read frontend source: %v", err)
+	}
+	check := "['微信插件正在首次加载，请稍候后重试；若持续未完成，请检查 Gateway 和微信插件日志', 'The WeChat plugin is loading for the first time. Please retry shortly; if it does not complete, check the Gateway and WeChat plugin logs.']"
+	if !strings.Contains(string(source), check) {
+		t.Errorf("frontend Weixin plugin-initialization localization is missing %q", check)
+	}
+}
+
+func TestChannelQRCodeStatusMessagesAreLocalizedForEnglishUI(t *testing.T) {
+	source, err := os.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatalf("read frontend source: %v", err)
+	}
+	js := string(source)
+	checks := []string{
+		"['二维码已更新，请扫描最新二维码', 'The QR code has been updated. Please scan the latest code.']",
+		"['微信通道 Gateway 注册状态无法确认:', 'The WeChat channel Gateway registration could not be confirmed:']",
+		"['微信插件二维码接口不可用:', 'The WeChat plugin QR-code interface is unavailable:']",
+		"['微信绑定会话已取消', 'The WeChat binding session was cancelled.']",
+		"['授权成功，但写入 OpenClaw 配置或启动通道账号失败:', 'Authorization succeeded, but writing the OpenClaw configuration or starting the channel account failed:']",
+		"['飞书授权和配置已保存，但账号在等待时限内未连接就绪，请检查 Gateway 和通道日志后重试', 'Feishu authorization and configuration were saved, but the account did not become ready within the wait limit. Check the Gateway and channel logs, then retry.']",
+	}
+	for _, check := range checks {
+		if !strings.Contains(js, check) {
+			t.Errorf("frontend channel QR localization is missing %q", check)
+		}
+	}
+}
+
+func TestProviderQuotaErrorsAreLocalizedForEnglishUI(t *testing.T) {
+	source, err := os.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatalf("read frontend source: %v", err)
+	}
+	js := string(source)
+	for _, check := range []string{
+		"MODEL_TOKEN_PLAN_LIMIT: 'Token Plan usage limit reached. Upgrade your Token Plan or purchase credits to continue. (2056)'",
+		"MODEL_QUOTA_EXHAUSTED: 'The provider account has insufficient balance or quota. Top up or use another credential.'",
+		"const providerCapacityError=e?.code==='MODEL_TOKEN_PLAN_LIMIT'||e?.code==='MODEL_QUOTA_EXHAUSTED';",
+		"text:providerCapacityError?e.message:`${text('调用失败','Request failed')}: ${e.message}`",
+	} {
+		if !strings.Contains(js, check) {
+			t.Errorf("frontend provider quota localization is missing %q", check)
+		}
+	}
+}
+
+func TestModelRateLimitMessageIsLocalizedForEnglishUI(t *testing.T) {
+	source, err := os.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatalf("read frontend source: %v", err)
+	}
+	check := "['模型提供商当前触发限流，请稍后重试或检查账户并发限制', 'The model provider is rate-limiting requests. Try again later or check the account concurrency limit.']"
+	if !strings.Contains(string(source), check) {
+		t.Errorf("frontend model rate-limit localization is missing %q", check)
 	}
 }
 

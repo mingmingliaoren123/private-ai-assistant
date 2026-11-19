@@ -16,6 +16,7 @@ if [[ ! -f "$CONFIG_PATH" ]]; then
   "gateway": {"mode": "local", "port": 18789, "bind": "loopback", "auth": {"mode": "none"}},
   "agents": {"defaults": {"workspace": "~/.openclaw/workspace"}, "list": [{"id": "main", "identity": {"name": "AI Assistant"}}, {"id": "mail_reader", "workspace": "~/.openclaw/workspace-mail-reader", "name": "mail_reader", "identity": {"name": "Mail Reader", "emoji": "mail"}}]},
   "tools": {"profile": "coding"},
+	"session": {"dmScope": "per-account-channel-peer"},
   "channels": {},
   "plugins": {},
   "update": {"checkOnStart": false, "auto": {"enabled": false}}
@@ -34,6 +35,11 @@ c.gateway.auth ??={mode:'none'};
 c.update ??= {};
 c.update.checkOnStart=false;
 c.update.auto={...(c.update.auto||{}), enabled:false};
+// Keep inbound direct-message context isolated by channel account and sender.
+// The same main Agent remains available to every channel, but a WeChat DM can
+// never inherit a Feishu DM transcript (or another account's transcript).
+c.session=c.session && typeof c.session==='object' && !Array.isArray(c.session) ? c.session : {};
+c.session.dmScope='per-account-channel-peer';
 // Align A100 fresh deployments with OpenClaw's local onboarding default while
 // preserving an operator's explicit profile choice.
 c.tools ??= {};
@@ -225,6 +231,21 @@ if [[ -n "${OPENCLAW_REPO:-}" ]]; then
   STA100_ROOT="$(cd "$(dirname "$OPENCLAW_REPO")" && pwd)"
   changed=0
   registry_fingerprint=""
+
+  # The QR bridge reads the immutable packaged Weixin plugin, while Gateway
+  # loads the writable profile copy below STATE_DIR.  A manifest plus a copied
+  # fingerprint file is not sufficient evidence that an interrupted copy left
+  # the runtime complete.  Verify the complete file tree for this one QR
+  # channel before reusing it.  This runs only during Gateway initialization.
+  plugin_tree_fingerprint() (
+    cd "$1"
+    find . -type f ! -name '.sta100-package-fingerprint' -print0 \
+      | LC_ALL=C sort -z \
+      | xargs -0 sha256sum \
+      | sha256sum \
+      | awk '{print $1}'
+  )
+
   for plugin_id in feishu openclaw-weixin wecom-openclaw-plugin a100-mail; do
     source_dir="$STA100_ROOT/preinstalled-channel-plugins/$plugin_id"
     target_dir="$STATE_DIR/extensions/$plugin_id"
@@ -232,7 +253,16 @@ if [[ -n "${OPENCLAW_REPO:-}" ]]; then
     source_fingerprint="$(cat "$source_dir/.sta100-package-fingerprint" 2>/dev/null || true)"
     registry_fingerprint="${registry_fingerprint}${plugin_id}:${source_fingerprint};"
     target_fingerprint="$(cat "$target_dir/.sta100-package-fingerprint" 2>/dev/null || true)"
-    if [[ -n "$source_fingerprint" && "$source_fingerprint" == "$target_fingerprint" && -f "$target_dir/openclaw.plugin.json" ]]; then
+    runtime_complete=0
+    if [[ "$plugin_id" == "openclaw-weixin" && -n "$source_fingerprint" && "$source_fingerprint" == "$target_fingerprint" && -f "$target_dir/openclaw.plugin.json" && -f "$target_dir/dist/index.js" && -d "$target_dir/node_modules" ]]; then
+      target_tree_fingerprint="$(plugin_tree_fingerprint "$target_dir" 2>/dev/null || true)"
+      [[ "$target_tree_fingerprint" == "$source_fingerprint" ]] && runtime_complete=1
+    fi
+    reuse_plugin=1
+    if [[ "$plugin_id" == "openclaw-weixin" && "$runtime_complete" != 1 ]]; then
+      reuse_plugin=0
+    fi
+    if [[ -n "$source_fingerprint" && "$source_fingerprint" == "$target_fingerprint" && -f "$target_dir/openclaw.plugin.json" && "$reuse_plugin" == 1 ]]; then
       continue
     fi
     mkdir -p "$STATE_DIR/extensions"
@@ -240,6 +270,14 @@ if [[ -n "${OPENCLAW_REPO:-}" ]]; then
     rm -rf "$temp_dir"
     mkdir -p "$temp_dir"
     cp -a "$source_dir/." "$temp_dir/"
+    if [[ "$plugin_id" == "openclaw-weixin" ]]; then
+      copied_tree_fingerprint="$(plugin_tree_fingerprint "$temp_dir" 2>/dev/null || true)"
+      if [[ -z "$source_fingerprint" || "$copied_tree_fingerprint" != "$source_fingerprint" || ! -f "$temp_dir/openclaw.plugin.json" || ! -f "$temp_dir/dist/index.js" || ! -d "$temp_dir/node_modules" ]]; then
+        rm -rf "$temp_dir"
+        echo "OpenClaw Weixin runtime plugin copy failed integrity verification" >&2
+        exit 1
+      fi
+    fi
     rm -rf "$target_dir"
     mv "$temp_dir" "$target_dir"
     chmod -R u+rwX "$target_dir"
