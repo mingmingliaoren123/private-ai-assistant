@@ -33,6 +33,21 @@ func TestPollWhatsAppQRIsReadOnlyWhilePending(t *testing.T) {
 	}
 }
 
+func TestWhatsAppQRBridgeStartTimeoutBudget(t *testing.T) {
+	if whatsAppQRBridgeStartTimeout != 60*time.Second {
+		t.Fatalf("WhatsApp QR bridge start timeout = %s, want 60s", whatsAppQRBridgeStartTimeout)
+	}
+	if whatsAppQRBridgeTimeoutGrace != 30*time.Second {
+		t.Fatalf("WhatsApp QR bridge response grace = %s, want 30s", whatsAppQRBridgeTimeoutGrace)
+	}
+	if got := whatsAppQRBridgeRequestTimeout(map[string]any{}); got != 90*time.Second {
+		t.Fatalf("default WhatsApp QR bridge request timeout = %s, want 90s", got)
+	}
+	if got := whatsAppQRBridgeRequestTimeout(map[string]any{"timeoutMs": 60000}); got != 90*time.Second {
+		t.Fatalf("configured WhatsApp QR bridge request timeout = %s, want 90s", got)
+	}
+}
+
 func TestMonitorWhatsAppQRExpiresWithoutBrowserPolling(t *testing.T) {
 	service := New(Config{})
 	requestReader, requestWriter := io.Pipe()

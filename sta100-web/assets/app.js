@@ -4899,6 +4899,27 @@ function setWeixinRebindButtonLoading(loading) {
   applyIcons();
 }
 
+// WhatsApp QR creation is asynchronous. Keep the two explicit account
+// actions mutually exclusive while the initial request is in flight, while
+// leaving the normal QR scan and expiry behaviour unchanged afterwards.
+function setWhatsAppBindingButtonLoading(loading, action = '') {
+  const buttons = [
+    ['start-whatsapp-new-binding', '新账号绑定中', 'Binding new account'],
+    ['rebind-whatsapp-account', '正在重新绑定', 'Rebinding'],
+  ];
+  for (const [name, zh, en] of buttons) {
+    const button = document.querySelector(`[data-action="${name}"]`);
+    if (!button) continue;
+    const active = Boolean(loading) && name === action;
+    button.disabled = Boolean(loading);
+    button.setAttribute('aria-busy', active ? 'true' : 'false');
+    if (active) button.innerHTML = `${icon('loader-circle')}${text(zh, en)}`;
+    else if (name === 'start-whatsapp-new-binding') button.innerHTML = `${icon('plus')}${text('绑定新账号','Bind new account')}`;
+    else button.innerHTML = `${icon('refresh-cw')}${text('重新绑定','Rebind')}`;
+  }
+  applyIcons();
+}
+
 async function pollChannelQRCode(channel, sessionID, modalToken) {
   if (!channelQRModalActive(channel, modalToken)) return;
   try {
@@ -4947,6 +4968,7 @@ async function saveChannelBinding(channel, options = {}) {
 	const isWeixin = channel === 'openclaw-weixin';
 	const isWhatsApp = channel === 'whatsapp';
 	let weixinRebindButtonLoading = false;
+	let whatsAppBindingButtonLoading = false;
   if (feedback) state.channelQRRefreshError = '';
   const modalToken = state.modalContext?.kind === 'channel-qr' && state.modalContext.channel === channel
     ? state.modalContext.token
@@ -4958,6 +4980,10 @@ async function saveChannelBinding(channel, options = {}) {
 		if (isWeixin) {
 			setWeixinRebindButtonLoading(true);
 			weixinRebindButtonLoading = true;
+		}
+		if (isWhatsApp) {
+			setWhatsAppBindingButtonLoading(true, options.force ? 'rebind-whatsapp-account' : 'start-whatsapp-new-binding');
+			whatsAppBindingButtonLoading = true;
 		}
     if (isWeixin && state.weixinQRCancelPromise) await state.weixinQRCancelPromise;
     if (isWhatsApp && state.whatsappQRStartPromise) await state.whatsappQRStartPromise.catch(()=>null);
@@ -5010,6 +5036,7 @@ async function saveChannelBinding(channel, options = {}) {
     applyIcons();
 	} finally {
 		if (weixinRebindButtonLoading) setWeixinRebindButtonLoading(false);
+		if (whatsAppBindingButtonLoading) setWhatsAppBindingButtonLoading(false);
   }
 }
 

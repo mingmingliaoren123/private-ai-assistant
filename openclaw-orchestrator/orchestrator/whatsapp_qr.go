@@ -23,8 +23,12 @@ const (
 	whatsAppQRSessionLifetime     = 8 * time.Minute
 	whatsAppQRWaitTimeout         = 3 * time.Second
 	whatsAppCredentialSaveTimeout = 15 * time.Second
-	whatsAppQRBridgeTimeoutGrace  = 15 * time.Second
-	whatsAppQRBridgeFramePrefix   = "A100_WHATSAPP_BRIDGE:"
+	// Starting a fresh WhatsApp QR bridge can take longer on resource-limited
+	// ARM devices because the plugin and WhatsApp Web protocol must initialize.
+	// Keep this separate from the eight-minute user pairing window.
+	whatsAppQRBridgeStartTimeout = 60 * time.Second
+	whatsAppQRBridgeTimeoutGrace = 30 * time.Second
+	whatsAppQRBridgeFramePrefix  = "A100_WHATSAPP_BRIDGE:"
 )
 
 //go:embed whatsapp_qr_bridge.mjs
@@ -127,7 +131,7 @@ func (s *Service) StartWhatsAppQR(ctx context.Context, account string, force boo
 	}
 	reply, err := bridge.request(map[string]any{
 		"id": id, "action": "start", "account": account,
-		"timeoutMs": 30000, "force": force,
+		"timeoutMs": int(whatsAppQRBridgeStartTimeout.Milliseconds()), "force": force,
 	})
 	if err != nil {
 		bridge.close()
@@ -792,7 +796,7 @@ func (b *whatsAppQRBridge) scanLine(timeout time.Duration) ([]byte, error) {
 }
 
 func whatsAppQRBridgeRequestTimeout(request map[string]any) time.Duration {
-	timeout := 30 * time.Second
+	timeout := whatsAppQRBridgeStartTimeout
 	switch value := request["timeoutMs"].(type) {
 	case int:
 		if value > 0 {
