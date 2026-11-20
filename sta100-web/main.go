@@ -768,6 +768,13 @@ func (s *openClawService) channelHandler(w http.ResponseWriter, r *http.Request)
 		if err := decodeJSONBody(w, r, &request); err != nil {
 			return
 		}
+		// Keep the server-side authorization aligned with the disabled channel
+		// control so a stale page or replayed request cannot change a channel
+		// before a model has been configured.
+		if !channelToggleModelConfigured(s.service.ModelSnapshot()) {
+			writeAPIError(w, http.StatusConflict, "MODEL_CONFIGURATION_REQUIRED", "请先添加并测试可用模型，再操作通道")
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 		defer cancel()
 		if err := s.service.WithChannelOperation(ctx, "set-enabled", parts[0], func() error {
@@ -1151,6 +1158,10 @@ func (s *openClawService) channelHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+func channelToggleModelConfigured(models orchestrator.Models) bool {
+	return models.Configured && len(models.ConfiguredModels) > 0
 }
 
 func normalizeChannelStatusResponse(channel string, raw map[string]any) map[string]any {
@@ -1541,6 +1552,14 @@ func writeWeixinQRError(w http.ResponseWriter, err error) {
 	}
 	if strings.Contains(message, "正在初始化") || strings.Contains(lower, "unknown channel") || strings.Contains(lower, "plugin is not loaded") {
 		writeAPIError(w, http.StatusServiceUnavailable, "WEIXIN_QR_INITIALIZING", "微信插件正在首次加载，请稍候后重试；若持续未完成，请检查 Gateway 和微信插件日志")
+		return
+	}
+	if strings.Contains(lower, "failed to start login") && strings.Contains(lower, "fetch failed") {
+		// The official Weixin plugin emits this when its initial QR-service
+		// request cannot reach the remote endpoint. Keep the HTTP failure and
+		// binding behavior unchanged, while returning a user-actionable message
+		// instead of exposing a Node.js implementation detail.
+		writeAPIError(w, http.StatusBadGateway, "WEIXIN_QR_NETWORK_FAILED", "微信二维码服务连接失败，请检查设备网络、DNS 或代理设置后重试")
 		return
 	}
 	if message == "" {

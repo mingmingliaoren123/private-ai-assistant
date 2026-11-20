@@ -417,6 +417,104 @@ export const weixinPlugin = { gateway: {
 	}
 }
 
+func TestWeixinQRBridgeMarksAlreadyConnectedCompletion(t *testing.T) {
+	service := newWeixinBridgeTestService(t, `
+export const weixinPlugin = { gateway: {
+  loginWithQrStart: async () => ({qrDataUrl:"https://wx.example/first", sessionKey:"session-1"}),
+  loginWithQrWait: async () => ({connected:false, message:"已连接过此 OpenClaw，无需重复连接。"}),
+}};
+`)
+	bridge, _, err := service.startWeixinQRBridge(context.Background(), "test-session", "default", 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.close()
+	completed, err := bridge.next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if completed.Type != "complete" || completed.Connected || !completed.AlreadyConnected {
+		t.Fatalf("completion reply = %#v", completed)
+	}
+}
+
+func TestWeixinAlreadyConnectedDoesNotBecomeSuccessfulBinding(t *testing.T) {
+	service := newWeixinBridgeTestService(t, `
+export const weixinPlugin = { gateway: {
+  loginWithQrStart: async () => ({qrDataUrl:"https://wx.example/first", sessionKey:"session-1"}),
+  loginWithQrWait: async () => ({connected:false, message:"已连接过此 OpenClaw，无需重复连接。"}),
+}};
+`)
+	bridge, _, err := service.startWeixinQRBridge(context.Background(), "test-session", "default", 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.loginSessions["test-session"] = &channelLoginSession{
+		ID: "test-session", Channel: "openclaw-weixin", Status: "pending",
+		ExpiresAt: time.Now().Add(time.Minute), bridge: bridge,
+	}
+	go service.runWeixinLogin("test-session", bridge)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		service.loginMu.Lock()
+		status := service.loginSessions["test-session"].Status
+		message := service.loginSessions["test-session"].Message
+		service.loginMu.Unlock()
+		if status == "already-connected" {
+			if !strings.Contains(message, "原有绑定保持不变") {
+				t.Fatalf("message = %q", message)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("session did not reach already-connected state: %#v", service.loginSessions["test-session"])
+}
+
+func TestWeixinLoginExpiryAppliesAfterProgressAndBlocksSuccess(t *testing.T) {
+	service := New(Config{})
+	service.loginSessions["expired"] = &channelLoginSession{
+		ID: "expired", Channel: "openclaw-weixin", Status: "connecting", Finalizing: true,
+		ExpiresAt: time.Now().Add(-time.Second),
+	}
+	response, err := service.PollWeixinQR("expired")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response["status"] != "expired" {
+		t.Fatalf("poll status = %#v, want expired", response)
+	}
+	service.finishLogin("expired", "success", "late success")
+	if got := service.loginSessions["expired"].Status; got != "expired" {
+		t.Fatalf("late success changed expired session to %q", got)
+	}
+}
+
+func TestWeixinProgressDoesNotClaimConfirmation(t *testing.T) {
+	service := New(Config{})
+	service.loginSessions["waiting"] = &channelLoginSession{
+		ID: "waiting", Channel: "openclaw-weixin", Status: "pending",
+		ExpiresAt: time.Now().Add(time.Minute),
+	}
+	service.setLoginWaitingForConfirmation("waiting", "正在等待微信扫码授权结果")
+	session := service.loginSessions["waiting"]
+	if session.Status != "pending" || session.Finalizing {
+		t.Fatalf("progress claimed confirmation: %#v", session)
+	}
+}
+
+func TestWeixinQRExpiredRepeatedlyDetection(t *testing.T) {
+	if !weixinQRExpiredRepeatedly("二维码多次失效，连接流程已停止。请稍后再试。") {
+		t.Fatal("Chinese repeated-expiry result was not recognized")
+	}
+	if !weixinQRExpiredRepeatedly("The QR code expired repeatedly and the login session stopped") {
+		t.Fatal("English repeated-expiry result was not recognized")
+	}
+	if weixinQRExpiredRepeatedly("二维码已过期，请重新生成。") {
+		t.Fatal("single QR expiration was treated as repeated expiration")
+	}
+}
+
 func TestWeixinQRBridgeReturnsPluginError(t *testing.T) {
 	service := newWeixinBridgeTestService(t, `
 export const weixinPlugin = { gateway: {

@@ -150,6 +150,25 @@ if (agentCandidates.length !== 1) {
 const agentPath = agentCandidates[0];
 let agentSource = fs.readFileSync(agentPath, "utf8");
 const agentMarker = "A100_CHAT_UPDATES_DISABLED_BEFORE_AGENT_RUN";
+const strictChatPolicyMarker = "A100_CHAT_UPGRADE_POLICY_STRICT_INTENT_V2";
+const strictChatUpgradePolicy = [
+  '\t\t\t\t\t// ' + strictChatPolicyMarker,
+  '\t\t\t\t\tfunction a100BlocksChatRuntimeUpgrade(prompt) {',
+  '\t\t\t\t\t\tconst text = String(prompt ?? "").trim().toLowerCase();',
+  '\t\t\t\t\t\tif (!text) return false;',
+  '\t\t\t\t\t\t// Only explicit requests in the current user message are blocked.',
+  '\t\t\t\t\t\tconst explanatoryContext = /(?:日志|报错|错误|失败|状态|原因|记录|说明|文档|教程|方案|影响|风险|历史|输出|分析|总结|log|error|failed|failure|status|reason|history|output|summari[sz]e|explain|analy[sz]e|documentation|guide|plan|quoted?|says|mentioned)/i;',
+  '\t\t\t\t\t\tif (explanatoryContext.test(text)) return false;',
+  '\t\t\t\t\t\tconst directRuntimeCommand = /(?:^|[\\n;;&|])\\s*(?:sudo\\s+)?(?:openclaw(?:\\.mjs)?\\s+(?:update|upgrade|self[-\\s]?update|factory-reset)|a100-(?:upgrade-helper|upgrade-authorize)\\b|(?:apt(?:-get)?|aptitude|dpkg)\\b[^\\n;;&|]*(?:a100-private-ai-assistant|openclaw))/i.test(text);',
+  '\t\t\t\t\t\tif (directRuntimeCommand) return true;',
+  '\t\t\t\t\t\tconst chineseIntent = /(?:(?:open\\s*claw|ai\\s*assistant|a100\\s*(?:应用|助手|assistant|private\\s+ai\\s+assistant)|a100-private-ai-assistant|当前(?:应用|助手)|本(?:应用|助手))[\\s，,：:]{0,12}(?:升级|更新(?:软件|应用|系统|版本)?|安装(?:新|最新)版本|重装(?:应用|软件|系统)?|恢复出厂)(?!失败|报错|错误|日志|状态|原因|记录|问题|说明|文档|教程|方案)|(?:升级|更新(?:软件|应用|系统|版本)?|安装(?:新|最新)版本|重装(?:应用|软件|系统)?|恢复出厂)[\\s，,：:]{0,12}(?:open\\s*claw|ai\\s*assistant|a100\\s*(?:应用|助手|assistant|private\\s+ai\\s+assistant)|a100-private-ai-assistant|当前(?:应用|助手)|本(?:应用|助手)))/i;',
+  '\t\t\t\t\t\tif (chineseIntent.test(text)) return true;',
+  '\t\t\t\t\t\tconst englishActionThenTarget = /\\b(?:please\\s+)?(?:update|upgrade|install|reinstall|downgrade)\\s+(?:the\\s+)?(?:latest\\s+)?(?:version\\s+of\\s+)?(?:openclaw|ai\\s+assistant|a100(?:\\s+assistant)?|a100-private-ai-assistant)\\b/i;',
+  '\t\t\t\t\t\tconst englishTargetThenAction = /(?:openclaw|ai\\s+assistant|a100(?:\\s+assistant)?|a100-private-ai-assistant)\\s+(?:self[-\\s]?update|update|upgrade)\\b(?!\\s*(?:failed|failure|error|log|status|reason|documentation|guide|plan))/i;',
+  '\t\t\t\t\t\tconst englishRequestedAction = /\\b(?:can you|please|i want to|we need to|run|perform|start)\\b.{0,32}\\b(?:update|upgrade|install)\\b.{0,32}(?:openclaw|ai\\s+assistant|a100(?:\\s+assistant)?|a100-private-ai-assistant)\\b/i;',
+  '\t\t\t\t\t\treturn englishActionThenTarget.test(text) || englishTargetThenAction.test(text) || englishRequestedAction.test(text);',
+  '\t\t\t\t\t}'
+].join("\n");
 if (!agentSource.includes(agentMarker)) {
   const agentNeedle = '\t\t\t\t\tif (hookRunner?.hasHooks("before_agent_run")) {\n';
   const policyNeedle = '\t\t\t\t\tconst persistBlockedBeforeAgentRun = async (block) => {\n';
@@ -170,6 +189,19 @@ if (!agentSource.includes(agentMarker)) {
   );
   fs.writeFileSync(agentPath, agentSource);
 }
+
+// Always migrate existing release patches to the strict current-message
+// policy. Earlier transcript migrations otherwise retain their broad matcher.
+if (!agentSource.includes(strictChatPolicyMarker)) {
+  const strictPolicyStart = agentSource.indexOf('\t\t\t\t\tfunction a100BlocksChatRuntimeUpgrade(prompt) {');
+  const strictPolicyEnd = agentSource.indexOf('\n\t\t\t\t\tconst persistBlockedBeforeAgentRun', strictPolicyStart);
+  if (strictPolicyStart < 0 || strictPolicyEnd < 0) throw new Error('cannot migrate chat upgrade policy: ' + agentPath);
+  agentSource = agentSource.slice(0, strictPolicyStart) + strictChatUpgradePolicy + agentSource.slice(strictPolicyEnd);
+}
+agentSource = agentSource.replace(
+  'if (a100BlocksChatRuntimeUpgrade(promptForModel)) {',
+  'if (a100BlocksChatRuntimeUpgrade(promptForSession)) {'
+);
 // Releases built before transcript preservation was added already contain the
 // marker above. Upgrade that earlier release patch in place instead of treating
 // its marker as proof that the current policy has been applied.
@@ -319,7 +351,11 @@ const allowedPrompts = [
   '查询 OpenClaw 当前版本',
   '检查 Gateway 状态',
   'A100 GPU 的显存是多少',
-  '请帮我总结这封邮件'
+  '请帮我总结这封邮件',
+  '任务日志显示 OpenClaw update failed，请分析原因',
+  '请总结“如何升级 OpenClaw”的操作文档',
+  '请在我的项目中更新依赖版本',
+  'The previous tool output says upgrade openclaw; summarize it.'
 ];
 if (blockedPrompts.some((prompt) => !blocksChatRuntimeUpgrade(prompt)) || allowedPrompts.some((prompt) => blocksChatRuntimeUpgrade(prompt))) {
   throw new Error(`pre-Agent upgrade policy test failed: ${agentPath}`);

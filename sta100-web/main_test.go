@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -104,6 +105,34 @@ func TestOpenClawOperationPathKeepsMailboxConnectionTestAvailable(t *testing.T) 
 	}
 }
 
+func TestChannelToggleRequiresConfiguredModel(t *testing.T) {
+	if channelToggleModelConfigured(orchestrator.Models{}) {
+		t.Fatal("channel toggle was allowed without a configured model")
+	}
+	if channelToggleModelConfigured(orchestrator.Models{Configured: true}) {
+		t.Fatal("channel toggle was allowed without a selected configured model")
+	}
+	if !channelToggleModelConfigured(orchestrator.Models{Configured: true, ConfiguredModels: []orchestrator.Model{{Key: "minimax/MiniMax-M3"}}}) {
+		t.Fatal("channel toggle was rejected with a configured selected model")
+	}
+}
+
+func TestChannelEnabledEndpointRejectsMissingModel(t *testing.T) {
+	dir := t.TempDir()
+	api := &openClawService{service: orchestrator.New(orchestrator.Config{BinaryPath: filepath.Join(dir, "missing-openclaw"), StateDir: dir})}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/openclaw/channels/openclaw-weixin/enabled", strings.NewReader(`{"enabled":true}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-STA100-Request", "1")
+	response := httptest.NewRecorder()
+	api.channelHandler(response, request)
+	if response.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want %d: %s", response.Code, http.StatusConflict, response.Body.String())
+	}
+	if body := response.Body.String(); !strings.Contains(body, "MODEL_CONFIGURATION_REQUIRED") || !strings.Contains(body, "请先添加并测试可用模型") {
+		t.Fatalf("unexpected missing-model response: %s", body)
+	}
+}
+
 func TestRestoreAndMemoryStatusRemainAvailableWithoutReadyGateway(t *testing.T) {
 	service := &openClawService{}
 	if service.isOpenClawOperationPath("openclaw/restore-initial", "POST") {
@@ -145,6 +174,21 @@ func TestWeixinQRFailureIsNotReportedAsModelQuotaFailure(t *testing.T) {
 	}
 	if strings.Contains(body, "模型配置或账户额度") {
 		t.Fatalf("Weixin QR initialization was misreported as a model failure: %s", body)
+	}
+}
+
+func TestWeixinQRNetworkStartFailureIsActionable(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	writeWeixinQRError(recorder, errors.New("Failed to start login: TypeError: fetch failed"))
+	if recorder.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusBadGateway)
+	}
+	body := recorder.Body.String()
+	if !strings.Contains(body, "WEIXIN_QR_NETWORK_FAILED") || !strings.Contains(body, "微信二维码服务连接失败") {
+		t.Fatalf("Weixin QR network response = %s", body)
+	}
+	if strings.Contains(body, "TypeError: fetch failed") {
+		t.Fatalf("Weixin QR network response exposed a Node implementation detail: %s", body)
 	}
 }
 

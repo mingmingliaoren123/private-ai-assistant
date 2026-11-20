@@ -140,6 +140,15 @@ func TestBoundWeixinRequiresExplicitRebindAndPendingCloseCancelsSession(t *testi
 		"function cancelPendingChannelQR(channel, session)",
 		"cancelPendingChannelQR('openclaw-weixin', pendingWeixinQR)",
 		"if (!state.channelQR?.sessionId) return '';",
+		"if (String(data?.sessionId || '') !== String(sessionID)) return;",
+		"Waiting for the WeChat QR authorization result.",
+		"No new authorization was completed, and the existing binding remains unchanged.",
+		"This WeChat QR session expired repeatedly and was stopped.",
+		"The verification code was entered incorrectly too many times, so this login session was stopped.",
+		"Unable to reach the WeChat QR login service. Check the device network, DNS, or proxy settings and try again.",
+		"function setWeixinRebindButtonLoading(loading)",
+		"text('正在重新绑定','Rebinding')",
+		"button.setAttribute('aria-busy', loading ? 'true' : 'false')",
 	}
 	for _, check := range checks {
 		if !strings.Contains(source, check) {
@@ -186,6 +195,23 @@ func TestChannelBindingHeaderAndTelegramTokenVisibility(t *testing.T) {
 	for _, check := range checks {
 		if !strings.Contains(source, check) {
 			t.Errorf("channel credential/session UI is missing %q", check)
+		}
+	}
+}
+
+func TestChannelToggleIsDisabledAndGuardedUntilAModelIsReady(t *testing.T) {
+	raw, err := os.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatalf("read frontend source: %v", err)
+	}
+	source := string(raw)
+	checks := []string{
+		"if (blockChannelOperation(channel, { requireEnabled: false })) return;",
+		"${startBlock ? `disabled aria-disabled=\"true\" title=\"${escapeAttr(startBlock.message)}\"` : ''}",
+	}
+	for _, check := range checks {
+		if !strings.Contains(source, check) {
+			t.Errorf("channel lifecycle model guard is missing %q", check)
 		}
 	}
 }

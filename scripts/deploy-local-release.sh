@@ -1483,6 +1483,7 @@ copy_runtime() {
   # Apply the health policy to cached OpenClaw packages as well as freshly
   # prepared dependencies, so an existing x86/ARM cache cannot bypass it.
   "$ROOT/scripts/patch-openclaw-optional-channel-health.sh" "$package_source"
+  "$ROOT/scripts/patch-openclaw-token-plan-limit.sh" "$package_source"
   if [[ "$GOARCH" == arm64 ]]; then
     "$ROOT/scripts/patch-openclaw-arm-cli-startup.sh" "$package_source"
   fi
@@ -1516,6 +1517,8 @@ copy_runtime() {
   # policy, including amd64 and arm64 builds.
   require_file "$ROOT/scripts/patch-openclaw-no-update.sh"
   "$ROOT/scripts/patch-openclaw-no-update.sh" "$RELEASE_DIR/openclaw"
+  require_file "$ROOT/scripts/patch-openclaw-token-plan-limit.sh"
+  "$ROOT/scripts/patch-openclaw-token-plan-limit.sh" "$RELEASE_DIR/openclaw"
   require_file "$ROOT/scripts/patch-openclaw-arm-subagent-policy.sh"
   "$ROOT/scripts/patch-openclaw-arm-subagent-policy.sh" "$RELEASE_DIR/openclaw"
   "$ROOT/scripts/patch-openclaw-log-retention.sh" "$RELEASE_DIR/openclaw"

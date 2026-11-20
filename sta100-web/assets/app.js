@@ -3822,7 +3822,7 @@ function renderChannelSettingRow(channel) {
     : (installed ? (channel.enabled ? text('已安装 · 已启用','Installed · Enabled') : text('已安装 · 未启用','Installed · Disabled')) : text('未安装','Not installed'));
   const lifecycleButton = channel.canUninstall
 		? `<button class="button danger small" data-action="uninstall-channel" data-channel="${escapeAttr(channel.id)}" ${controlsDisabled?'disabled':''}>${uninstalling?`${icon('loader-circle')}${text('卸载中','Uninstalling')}`:`${icon('package-minus')}${text('卸载','Uninstall')}`}</button>`
-		: (bundled ? `<button class="button small ${channel.enabled ? 'danger' : `primary${startBlock ? ' is-action-blocked' : ''}`}" data-action="toggle-channel-enabled" data-channel="${escapeAttr(channel.id)}" ${!channel.enabled && startBlock ? `aria-disabled="true" title="${escapeAttr(startBlock.message)}"` : ''} ${controlsDisabled?'disabled':''}>${toggling?`${icon('loader-circle')}${text('处理中','Working')}`:`${icon(channel.enabled ? 'power-off' : 'power')}${channel.enabled ? text('停用','Disable') : text('启用','Enable')}`}</button>` : (!installed && channel.canInstall ? `<button class="button primary small${startBlock ? ' is-action-blocked' : ''}" data-action="install-channel" data-channel="${escapeAttr(channel.id)}" ${startBlock ? `aria-disabled="true" title="${escapeAttr(startBlock.message)}"` : ''} ${controlsDisabled?'disabled':''}>${installing?`${icon('loader-circle')}${text('安装中','Installing')}`:`${icon('package-plus')}${text('安装','Install')}`}</button>` : ''));
+		: (bundled ? `<button class="button small ${channel.enabled ? 'danger' : `primary${startBlock ? ' is-action-blocked' : ''}`}" data-action="toggle-channel-enabled" data-channel="${escapeAttr(channel.id)}" ${startBlock ? `disabled aria-disabled="true" title="${escapeAttr(startBlock.message)}"` : ''} ${controlsDisabled?'disabled':''}>${toggling?`${icon('loader-circle')}${text('处理中','Working')}`:`${icon(channel.enabled ? 'power-off' : 'power')}${channel.enabled ? text('停用','Disable') : text('启用','Enable')}`}</button>` : (!installed && channel.canInstall ? `<button class="button primary small${startBlock ? ' is-action-blocked' : ''}" data-action="install-channel" data-channel="${escapeAttr(channel.id)}" ${startBlock ? `aria-disabled="true" title="${escapeAttr(startBlock.message)}"` : ''} ${controlsDisabled?'disabled':''}>${installing?`${icon('loader-circle')}${text('安装中','Installing')}`:`${icon('package-plus')}${text('安装','Install')}`}</button>` : ''));
   const bindingMode = channel.id === 'openclaw-weixin' ? 'qr' : channel.bindingMode;
   const bindingButton = available
 		? `<button ${blockedAttrs(bindingBlock)} data-action="open-channel-binding" data-channel="${escapeAttr(channel.id)}" ${controlsDisabled?'disabled':''}>${icon(binding?'loader-circle':bindingMode==='qr'?'qrcode':bindingMode==='login'?'log-in':'link')}${binding?text('绑定中','Binding'):bindingMode==='qr'?text('扫码绑定','QR binding'):bindingMode==='login'?text('登录绑定','Login to bind'):text('配置','Configure')}</button>`
@@ -4383,7 +4383,15 @@ function channelLocalizedMessage(message, fallbackZh = '', fallbackEn = '') {
     ['准备微信插件运行依赖失败:', 'Failed to prepare WeChat plugin runtime dependencies:'],
     ['微信二维码服务意外退出', 'The WeChat QR-code service stopped unexpectedly.'],
     ['解析微信二维码服务响应失败:', 'Failed to parse the WeChat QR-code service response:'],
+    ['微信二维码生成失败：Failed to start login: TypeError: fetch failed', 'Unable to reach the WeChat QR login service. Check the device network, DNS, or proxy settings and try again.'],
+    ['微信二维码生成失败：', ''],
+    ['微信二维码服务连接失败，请检查设备网络、DNS 或代理设置后重试', 'Unable to reach the WeChat QR login service. Check the device network, DNS, or proxy settings and try again.'],
     ['微信扫码已确认，正在验证微信登录', 'WeChat scan confirmed. Verifying the WeChat login.'],
+    ['正在等待微信扫码授权结果', 'Waiting for the WeChat QR authorization result.'],
+    ['当前微信账号已绑定，本次未完成重新授权，原有绑定保持不变', 'This WeChat account is already bound. No new authorization was completed, and the existing binding remains unchanged.'],
+    ['本次微信二维码已连续失效，绑定会话已停止。请重新生成二维码，并扫描最新二维码；如持续出现，请检查网络和系统时间。', 'This WeChat QR session expired repeatedly and was stopped. Generate a new QR code and scan the latest one. If it happens again, check the network and system time.'],
+    ['二维码多次失效，连接流程已停止。请稍后再试。', 'The QR code expired repeatedly and this login session was stopped. Please try again later.'],
+    ['多次输入错误，连接流程已停止。请稍后再试。', 'The verification code was entered incorrectly too many times, so this login session was stopped. Please try again later.'],
     ['登录流程异常，请重试。', 'The login flow encountered an error. Please try again.'],
     ['登录未完成，请重新扫码。', 'The login was not completed. Please scan the QR code again.'],
     ['微信登录失败：登录已完成但未读取到微信账号，请重试。', 'WeChat login completed, but no WeChat account was found. Please try again.'],
@@ -4880,6 +4888,17 @@ function channelQRModalActive(channel, token) {
     && state.modalContext.token === token;
 }
 
+function setWeixinRebindButtonLoading(loading) {
+  const button = document.querySelector('[data-action="start-weixin-rebinding"]');
+  if (!button) return;
+  button.disabled = Boolean(loading);
+  button.setAttribute('aria-busy', loading ? 'true' : 'false');
+  button.innerHTML = loading
+    ? `${icon('loader-circle')}${text('正在重新绑定','Rebinding')}`
+    : `${icon('refresh-cw')}${text('重新绑定','Rebind')}`;
+  applyIcons();
+}
+
 async function pollChannelQRCode(channel, sessionID, modalToken) {
   if (!channelQRModalActive(channel, modalToken)) return;
   try {
@@ -4888,6 +4907,9 @@ async function pollChannelQRCode(channel, sessionID, modalToken) {
       : `/api/v1/openclaw/channels/${encodeURIComponent(channel)}/qr/${encodeURIComponent(sessionID)}/status`;
     const data=await apiFetch(endpoint);
     if (!channelQRModalActive(channel, modalToken)) return;
+    // A response from an older QR session must not overwrite a newer rebind
+    // request in the same dialog.
+    if (String(data?.sessionId || '') !== String(sessionID)) return;
     state.channelQR=data;
     renderChannelQRPanel(data);
     if (data.status==='pending' || data.status==='connecting' || data.status==='finalizing') {
@@ -4922,6 +4944,9 @@ async function saveChannelBinding(channel, options = {}) {
   if (blockChannelOperation(channel)) return;
   const silent = Boolean(options.silent);
   const feedback = Boolean(options.feedback);
+	const isWeixin = channel === 'openclaw-weixin';
+	const isWhatsApp = channel === 'whatsapp';
+	let weixinRebindButtonLoading = false;
   if (feedback) state.channelQRRefreshError = '';
   const modalToken = state.modalContext?.kind === 'channel-qr' && state.modalContext.channel === channel
     ? state.modalContext.token
@@ -4929,9 +4954,11 @@ async function saveChannelBinding(channel, options = {}) {
   if (!channelQRModalActive(channel, modalToken)) return;
   stopChannelQRPoll();
   try {
-    const isWeixin = channel === 'openclaw-weixin';
-    const isWhatsApp = channel === 'whatsapp';
     if (isWeixin && state.weixinQRStartPromise) return;
+		if (isWeixin) {
+			setWeixinRebindButtonLoading(true);
+			weixinRebindButtonLoading = true;
+		}
     if (isWeixin && state.weixinQRCancelPromise) await state.weixinQRCancelPromise;
     if (isWhatsApp && state.whatsappQRStartPromise) await state.whatsappQRStartPromise.catch(()=>null);
     if (isWhatsApp && state.whatsappQRCancelPromise) await state.whatsappQRCancelPromise;
@@ -4981,6 +5008,8 @@ async function saveChannelBinding(channel, options = {}) {
     const target=document.getElementById('channelQRPanel');
     if(target)target.innerHTML=`<div class="channel-qr-result error">${icon('triangle-alert')}<span>${text('二维码生成失败：','QR generation failed:')}${escapeHTML(channelLocalizedMessage(error.message))}</span></div>`;
     applyIcons();
+	} finally {
+		if (weixinRebindButtonLoading) setWeixinRebindButtonLoading(false);
   }
 }
 
@@ -5569,7 +5598,9 @@ async function uninstallChannel(channel) {
 async function toggleChannelEnabled(channel) {
   const info = (state.openClawChannels||[]).find(item=>item.id===channel);
   const enabled = !Boolean(info?.enabled);
-  if (enabled && blockChannelOperation(channel, { requireEnabled: false })) return;
+  // Both transitions change the managed channel lifecycle. Keep this runtime
+  // guard aligned with the disabled control in case an old page is clicked.
+  if (blockChannelOperation(channel, { requireEnabled: false })) return;
   if (isChannelActionLoading(channel, 'toggle')) return;
   setChannelActionLoading(channel, 'toggle', enabled ? text('正在启用 OpenClaw 内置通道','Enabling bundled OpenClaw channel') : text('正在停用 OpenClaw 内置通道','Disabling bundled OpenClaw channel'));
   try {

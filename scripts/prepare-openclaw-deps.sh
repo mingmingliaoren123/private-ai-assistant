@@ -44,6 +44,7 @@ rm -rf "$PACKAGE_DEST/node_modules"
 # Keep optional enabled-but-unlinked channels from making the bundled Gateway
 # permanently unready or triggering a health-monitor restart loop.
 "$ROOT/scripts/patch-openclaw-optional-channel-health.sh" "$PACKAGE_DEST"
+"$ROOT/scripts/patch-openclaw-token-plan-limit.sh" "$PACKAGE_DEST"
 if [[ "$TARGET" == arm64 ]]; then
   "$ROOT/scripts/patch-openclaw-arm-cli-startup.sh" "$PACKAGE_DEST"
 fi

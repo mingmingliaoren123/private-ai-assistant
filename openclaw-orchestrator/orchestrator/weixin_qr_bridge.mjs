@@ -63,7 +63,15 @@ for await (const line of input) {
       sessionKey: started.sessionKey,
       timeoutMs: Number(request.timeoutMs) || 480000,
     });
-    emit({ id: request.id, type: "complete", ok: true, ...completed });
+    // The channel wrapper in the bundled plugin currently preserves the
+    // human-readable "already connected" message but may omit its internal
+    // alreadyConnected flag. Preserve that semantic distinction for A100 so
+    // an old binding can never be mistaken for this QR session succeeding.
+    const completionMessage = typeof completed?.message === "string" ? completed.message : "";
+    const alreadyConnected = completed?.alreadyConnected === true
+      || /already connected/i.test(completionMessage)
+      || completionMessage.includes("已连接过");
+    emit({ id: request.id, type: "complete", ok: true, ...completed, alreadyConnected });
   } catch (error) {
     emit({
       id: request?.id,

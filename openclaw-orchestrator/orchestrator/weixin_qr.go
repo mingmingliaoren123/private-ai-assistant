@@ -67,13 +67,14 @@ func (b *lockedBuffer) String() string {
 }
 
 type weixinQRBridgeReply struct {
-	ID        string `json:"id"`
-	Type      string `json:"type"`
-	OK        bool   `json:"ok"`
-	Message   string `json:"message"`
-	QRURL     string `json:"qrUrl"`
-	Connected bool   `json:"connected"`
-	AccountID string `json:"accountId"`
+	ID               string `json:"id"`
+	Type             string `json:"type"`
+	OK               bool   `json:"ok"`
+	Message          string `json:"message"`
+	QRURL            string `json:"qrUrl"`
+	Connected        bool   `json:"connected"`
+	AlreadyConnected bool   `json:"alreadyConnected"`
+	AccountID        string `json:"accountId"`
 }
 
 // StartWeixinQR calls the official plugin's structured QR API directly. This
@@ -306,10 +307,33 @@ func (s *Service) runWeixinLogin(id string, bridge *weixinQRBridge) {
 			s.finishLogin(id, "error", "微信登录失败："+firstNonEmpty(strings.TrimSpace(reply.Message), "登录流程异常，请重试。"))
 			return
 		case "progress":
-			s.setLoginConnecting(id, firstNonEmpty(strings.TrimSpace(reply.Message), "微信扫码已确认，正在验证微信登录"))
+			// Plugin terminal output is not a reliable authorization proof: an
+			// already-bound account can produce verification-looking output before
+			// returning its idempotent result. Keep this session pending until the
+			// structured completion explicitly confirms a new login.
+			s.setLoginWaitingForConfirmation(id, firstNonEmpty(strings.TrimSpace(reply.Message), "正在等待微信扫码授权结果"))
 			continue
 		case "complete":
 			if !reply.OK {
+				s.finishLogin(id, "error", "微信登录失败："+firstNonEmpty(strings.TrimSpace(reply.Message), "登录未完成，请重新扫码。"))
+				return
+			}
+			if !reply.Connected {
+				if reply.AlreadyConnected || weixinAlreadyConnected(reply.Message) {
+					// This is the plugin's binded_redirect/idempotent result, not
+					// evidence that the QR code for this session was scanned. Retain
+					// the existing account without changing bindings or restarting
+					// the Gateway.
+					s.finishLogin(id, "already-connected", "当前微信账号已绑定，本次未完成重新授权，原有绑定保持不变")
+					return
+				}
+				if weixinQRExpiredRepeatedly(reply.Message) {
+					// Keep the plugin's retry ceiling intact, but make its terminal
+					// outcome actionable for users. This is presentation only: it
+					// does not alter QR refreshes, credentials, or Gateway state.
+					s.finishLogin(id, "error", "本次微信二维码已连续失效，绑定会话已停止。请重新生成二维码，并扫描最新二维码；如持续出现，请检查网络和系统时间。")
+					return
+				}
 				s.finishLogin(id, "error", "微信登录失败："+firstNonEmpty(strings.TrimSpace(reply.Message), "登录未完成，请重新扫码。"))
 				return
 			}
@@ -406,6 +430,12 @@ func (s *Service) finalizeWeixinLogin(id string, accountIDs []string) {
 func weixinAlreadyConnected(message string) bool {
 	lower := strings.ToLower(strings.TrimSpace(message))
 	return strings.Contains(lower, "already connected") || strings.Contains(message, "已连接过")
+}
+
+func weixinQRExpiredRepeatedly(message string) bool {
+	lower := strings.ToLower(strings.TrimSpace(message))
+	return strings.Contains(message, "二维码多次失效") ||
+		(strings.Contains(lower, "qr") && strings.Contains(lower, "expired") && strings.Contains(lower, "repeated"))
 }
 
 func (s *Service) updateWeixinQR(id, qrURL string) {
@@ -583,6 +613,12 @@ func (s *Service) finishLogin(id, status, message string) {
 		if sess.Status == "cancelled" && status != "cancelled" {
 			return
 		}
+		if sess.Status == "expired" && status != "expired" {
+			return
+		}
+		if status != "cancelled" && expireWeixinLoginSessionLocked(sess, time.Now()) {
+			return
+		}
 		sess.Status = status
 		sess.Message = message
 		sess.Finalizing = false
@@ -596,7 +632,23 @@ func (s *Service) weixinLoginSessionActive(id string) bool {
 	if session == nil || session.Channel != "openclaw-weixin" {
 		return false
 	}
+	if expireWeixinLoginSessionLocked(session, time.Now()) {
+		return false
+	}
 	return session.Status == "pending" || session.Status == "connecting" || session.Status == "finalizing"
+}
+
+func expireWeixinLoginSessionLocked(session *channelLoginSession, now time.Time) bool {
+	if session == nil || session.ExpiresAt.IsZero() || !now.After(session.ExpiresAt) {
+		return false
+	}
+	if session.Status != "pending" && session.Status != "connecting" && session.Status != "finalizing" {
+		return false
+	}
+	session.Status = "expired"
+	session.Message = "二维码已过期，请重新生成"
+	session.Finalizing = false
+	return true
 }
 
 func (s *Service) requireActiveWeixinLogin(id string) error {
@@ -643,7 +695,7 @@ func (s *Service) setLoginPending(id, message string) {
 	s.loginMu.Lock()
 	defer s.loginMu.Unlock()
 	if sess := s.loginSessions[id]; sess != nil {
-		if sess.Status == "cancelled" {
+		if weixinLoginSessionTerminal(sess.Status) || expireWeixinLoginSessionLocked(sess, time.Now()) {
 			return
 		}
 		sess.Status = "pending"
@@ -656,12 +708,34 @@ func (s *Service) setLoginConnecting(id, message string) {
 	s.loginMu.Lock()
 	defer s.loginMu.Unlock()
 	if sess := s.loginSessions[id]; sess != nil {
-		if sess.Status == "cancelled" {
+		if weixinLoginSessionTerminal(sess.Status) || expireWeixinLoginSessionLocked(sess, time.Now()) {
 			return
 		}
 		sess.Status = "connecting"
 		sess.Message = message
 		sess.Finalizing = false
+	}
+}
+
+func (s *Service) setLoginWaitingForConfirmation(id, message string) {
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	if sess := s.loginSessions[id]; sess != nil {
+		if weixinLoginSessionTerminal(sess.Status) || expireWeixinLoginSessionLocked(sess, time.Now()) {
+			return
+		}
+		sess.Status = "pending"
+		sess.Message = message
+		sess.Finalizing = false
+	}
+}
+
+func weixinLoginSessionTerminal(status string) bool {
+	switch status {
+	case "cancelled", "expired", "error", "success", "already-connected":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -870,17 +944,23 @@ func (s *Service) weixinAccountBindingsConfigured(accountIDs []string) bool {
 
 func (s *Service) PollWeixinQR(id string) (map[string]any, error) {
 	s.loginMu.Lock()
-	defer s.loginMu.Unlock()
 	sess, ok := s.loginSessions[strings.TrimSpace(id)]
 	if !ok {
+		s.loginMu.Unlock()
 		return nil, fmt.Errorf("微信登录会话不存在或已失效")
 	}
-	if sess.Status == "pending" && time.Now().After(sess.ExpiresAt) {
-		sess.Status = "expired"
-		sess.Message = "二维码已过期，请重新生成"
-		sess.bridge.close()
+	var bridge *weixinQRBridge
+	if expireWeixinLoginSessionLocked(sess, time.Now()) {
+		bridge = sess.bridge
 	}
-	return s.weixinLoginResponse(sess), nil
+	response := s.weixinLoginResponse(sess)
+	s.loginMu.Unlock()
+	// close waits for the bridge process. Do it after releasing loginMu so the
+	// bridge goroutine can finish its own cancellation path without deadlocking.
+	if bridge != nil {
+		bridge.close()
+	}
+	return response, nil
 }
 
 func (s *Service) weixinLoginResponse(ses *channelLoginSession) map[string]any {
