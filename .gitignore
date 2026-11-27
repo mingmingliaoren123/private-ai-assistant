@@ -11,3 +11,5 @@
 !/runtime/sta100-mail-deps/package-lock.json
 /.deps/
 /.tools/
+/.tmp/
+/codex.txt

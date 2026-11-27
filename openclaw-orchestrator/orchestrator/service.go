@@ -66,35 +66,36 @@ type Config struct {
 }
 
 const agentMessageTimeoutSeconds = 300
+const mailAgentMessageTimeoutSeconds = 600
 
 type Service struct {
-	bin               string
-	configPath        string
-	stateDirPath      string
-	manifestPath      string
-	pluginDir         string
-	qrMu              sync.Mutex
-	qrSessions        map[string]*feishuQRSession
-	loginMu           sync.Mutex
-	loginSessions     map[string]*channelLoginSession
-	whatsappStartMu   sync.Mutex
-	whatsappMu        sync.Mutex
-	whatsappSessions  map[string]*whatsAppQRSession
-	whatsappLogout    func(context.Context, string) (bool, error)
-	configMu          sync.Mutex
-	gatewayRecoveryMu sync.Mutex
-	modelSyncMu       sync.Mutex
-	modelSyncCancel   context.CancelFunc
-	modelSyncSequence uint64
-	modelSyncStatus   ModelSyncStatus
-	modelSyncTarget   string
-	modelGatewayCall  func(context.Context, string, any) (json.RawMessage, error)
+	bin                      string
+	configPath               string
+	stateDirPath             string
+	manifestPath             string
+	pluginDir                string
+	qrMu                     sync.Mutex
+	qrSessions               map[string]*feishuQRSession
+	loginMu                  sync.Mutex
+	loginSessions            map[string]*channelLoginSession
+	whatsappStartMu          sync.Mutex
+	whatsappMu               sync.Mutex
+	whatsappSessions         map[string]*whatsAppQRSession
+	whatsappLogout           func(context.Context, string) (bool, error)
+	configMu                 sync.Mutex
+	gatewayRecoveryMu        sync.Mutex
+	modelSyncMu              sync.Mutex
+	modelSyncCancel          context.CancelFunc
+	modelSyncSequence        uint64
+	modelSyncStatus          ModelSyncStatus
+	modelSyncTarget          string
+	modelGatewayCall         func(context.Context, string, any) (json.RawMessage, error)
 	channelStatusGatewayCall func(context.Context, string) (map[string]any, error)
-	gatewayIdentity   func() string
-	pluginMu          sync.Mutex
-	pluginCache       []pluginInventoryEntry
-	pluginAt          time.Time
-	messageGate       chan struct{}
+	gatewayIdentity          func() string
+	pluginMu                 sync.Mutex
+	pluginCache              []pluginInventoryEntry
+	pluginAt                 time.Time
+	messageGate              chan struct{}
 	// Read-only CLI commands start a complete Node/OpenClaw process. Keep them
 	// separate from mutations and coalesce identical reads so browser reloads
 	// cannot exhaust small ARM appliances with many status processes.
@@ -126,6 +127,11 @@ type Service struct {
 	runtimeMu                   sync.Mutex
 	runtimeCtx                  context.Context
 	runtimeCancel               context.CancelFunc
+	// The OpenAI device-code login is intentionally independent of Gateway
+	// lifecycle operations. It writes only through OpenClaw's native auth flow.
+	openAIOAuthStartMu sync.Mutex
+	openAIOAuthMu      sync.Mutex
+	openAIOAuth        *openAIOAuthRuntime
 }
 
 // WithConfigMutation serializes application-owned file updates with native
@@ -1260,7 +1266,12 @@ func (s *Service) modelsFromConfig() (Models, bool) {
 		status := providerConfigured[provider]
 		status.Provider = provider
 		status.Configured = true
-		if strings.EqualFold(profile.Mode, "api_key") || profile.Mode == "" {
+		switch strings.ToLower(strings.TrimSpace(profile.Mode)) {
+		case "oauth":
+			status.CredentialTypes.OAuth++
+		case "token":
+			status.CredentialTypes.Token++
+		default:
 			status.APIKeyConfigured = true
 			status.CredentialTypes.APIKey++
 		}
@@ -1319,6 +1330,115 @@ func (s *Service) modelsFromConfig() (Models, bool) {
 		CatalogModels:    append([]Model(nil), models...),
 		ProviderBaseURLs: providerBaseURLs,
 	}, true
+}
+
+// ProbeProviderAuth asks the bundled OpenClaw runtime to probe a provider's
+// native credential path. It is intentionally explicit because it starts a
+// CLI process only when the operator clicks the model test action; normal
+// status polling remains read-only and does not invoke a probe.
+func (s *Service) ProbeProviderAuth(ctx context.Context, provider, modelID string) error {
+	provider = strings.TrimSpace(strings.ToLower(provider))
+	if !providerPattern.MatchString(provider) {
+		return ErrInvalidProvider
+	}
+	if provider != "openai" {
+		return ErrInvalidProvider
+	}
+	if !modelIDPattern.MatchString(modelID) || !strings.HasPrefix(modelID, provider+"/") {
+		return ErrInvalidModel
+	}
+	// OpenClaw 2026.6.8 probes the first configured model for a provider and
+	// has no --probe-model option. Use a private, short-lived config snapshot
+	// to select this model, leaving the live default, channels and auth untouched.
+	raw, err := os.ReadFile(s.configPath)
+	if err != nil {
+		return fmt.Errorf("读取模型测试配置失败: %w", err)
+	}
+	var config map[string]any
+	if json.Unmarshal(raw, &config) != nil || config == nil {
+		return ErrInvalidResponse
+	}
+	agents := ensureObject(config, "agents")
+	defaults := ensureObject(agents, "defaults")
+	defaults["model"] = map[string]any{"primary": modelID}
+	ensureObject(defaults, "models")[modelID] = map[string]any{}
+	clearMainAgentModelOverride(agents)
+	data, err := json.Marshal(config)
+	if err != nil {
+		return ErrInvalidResponse
+	}
+	file, err := os.CreateTemp(filepath.Dir(s.configPath), ".a100-model-probe-*.json")
+	if err != nil {
+		return fmt.Errorf("创建模型测试配置失败: %w", err)
+	}
+	defer os.Remove(file.Name())
+	_, writeErr := file.Write(data)
+	closeErr := file.Close()
+	if writeErr != nil || closeErr != nil {
+		return fmt.Errorf("创建模型测试配置失败")
+	}
+	output, err := s.runWithCommandEnv(ctx, nil, map[string]string{"OPENCLAW_CONFIG_PATH": file.Name()},
+		"models", "status", "--json", "--probe", "--probe-provider", provider,
+		"--probe-timeout", "30000", "--probe-max-tokens", "32", "--probe-concurrency", "1")
+	if err != nil {
+		return fmt.Errorf("验证 OpenClaw %s OAuth 凭据失败: %w", provider, err)
+	}
+	return validateNativeModelAuthProbe(output, provider, modelID)
+}
+
+// validateOpenAIAuthProbe inspects the structured result returned by
+// `models status --probe`. That command reports provider failures in JSON and
+// can still exit successfully, so its process exit status is not evidence that
+// a ChatGPT/Codex credential can actually run a model.
+func validateOpenAIAuthProbe(output []byte) error {
+	return validateNativeModelAuthProbe(output, "openai", "")
+}
+
+func validateNativeModelAuthProbe(output []byte, provider, modelID string) error {
+	var report struct {
+		Auth struct {
+			Probes struct {
+				Results []struct {
+					Provider string `json:"provider"`
+					Model    string `json:"model"`
+					Status   string `json:"status"`
+				} `json:"results"`
+			} `json:"probes"`
+		} `json:"auth"`
+	}
+	if err := json.Unmarshal(output, &report); err != nil {
+		return fmt.Errorf("OpenAI OAuth 探测结果无法解析: %w", err)
+	}
+	seen := false
+	failure := ""
+	for _, result := range report.Auth.Probes.Results {
+		if !strings.EqualFold(strings.TrimSpace(result.Provider), provider) || (modelID != "" && result.Model != modelID) {
+			continue
+		}
+		seen = true
+		switch strings.ToLower(strings.TrimSpace(result.Status)) {
+		case "ok":
+			return nil
+		case "auth":
+			failure = "OpenAI OAuth 认证失败，请重新登录 ChatGPT/Codex"
+		case "rate_limit":
+			failure = "模型提供商当前触发限流，请稍后重试或检查账户并发限制"
+		case "billing":
+			failure = "模型提供商账户余额或额度不足，请充值或更换有额度的凭据"
+		case "timeout":
+			failure = "真实模型调用超时，请检查网络、提供商服务或模型响应状态"
+		case "format", "no_model":
+			failure = "当前凭据无权使用所选模型，或模型 ID 已失效"
+		default:
+			if failure == "" {
+				failure = "OpenAI/Codex OAuth 凭据验证失败"
+			}
+		}
+	}
+	if !seen {
+		return fmt.Errorf("OpenAI OAuth 探测未返回可用结果")
+	}
+	return fmt.Errorf("%s", failure)
 }
 
 func supportsAPIKeyProvider(provider string) bool {
@@ -2194,11 +2314,77 @@ func (s *Service) applyAuthProfileConfig(provider, profileID, mode string) error
 	auth := ensureObject(config, "auth")
 	profiles := ensureObject(auth, "profiles")
 	profiles[profileID] = map[string]any{"provider": provider, "mode": mode}
+	if strings.EqualFold(strings.TrimSpace(provider), "openai") {
+		ensureOpenAIAuthOrder(config)
+	}
 	data, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
 		return err
 	}
 	return writeFileAtomic(s.configPath, append(data, '\n'), 0o600)
+}
+
+// removeOpenAIAPIKeyProfile is deliberately narrower than DeleteAPIKey: an
+// OpenAI provider may also contain a subscription OAuth profile, which must
+// remain valid when the user removes the final A100 API-key model.
+func (s *Service) removeOpenAIAPIKeyProfile(ctx context.Context) error {
+	storeTarget, err := s.authProfileStoreLocation(ctx)
+	if err != nil {
+		return err
+	}
+	store, found, err := readAuthProfileStore(ctx, storeTarget)
+	if err != nil && !strings.Contains(strings.ToLower(err.Error()), "no such table") {
+		return err
+	}
+	if err == nil && found {
+		changed := false
+		for profileID, profile := range store.Profiles {
+			provider := strings.ToLower(strings.TrimSpace(stringValue(profile["provider"])))
+			if (provider == "openai" || strings.HasPrefix(strings.ToLower(profileID), "openai:")) && isAPIKeyAuthStoreProfile(profile) {
+				delete(store.Profiles, profileID)
+				changed = true
+			}
+		}
+		if changed {
+			if err := writeAuthProfileStoreValue(ctx, storeTarget, store); err != nil {
+				return err
+			}
+		}
+	}
+	if s.configPath == "" {
+		return ErrUnavailable
+	}
+	raw, err := os.ReadFile(s.configPath)
+	if err != nil {
+		return err
+	}
+	var config map[string]any
+	if err := json.Unmarshal(raw, &config); err != nil {
+		return fmt.Errorf("%w: openclaw config: %v", ErrInvalidResponse, err)
+	}
+	auth := ensureObject(config, "auth")
+	profiles := ensureObject(auth, "profiles")
+	for profileID, rawProfile := range profiles {
+		profile, _ := rawProfile.(map[string]any)
+		provider := strings.ToLower(strings.TrimSpace(stringValue(profile["provider"])))
+		if provider == "" {
+			provider = strings.SplitN(strings.ToLower(profileID), ":", 2)[0]
+		}
+		if provider == "openai" && !strings.EqualFold(strings.TrimSpace(stringValue(profile["mode"])), "oauth") {
+			delete(profiles, profileID)
+		}
+	}
+	ensureOpenAIAuthOrder(config)
+	data, err := json.MarshalIndent(config, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := writeFileAtomic(s.configPath, append(data, '\n'), 0o600); err != nil {
+		return err
+	}
+	s.refreshGatewayAuthState(context.Background())
+	s.invalidateReadOnlyCLI("models-status")
+	return nil
 }
 
 func webSearchProviderForModelProvider(provider string) (string, bool) {
@@ -2869,12 +3055,17 @@ func (s *Service) SendAgentMessage(ctx context.Context, input AgentMessageInput)
 
 func agentMessageArgs(agentID, model, contents, sessionKey string) []string {
 	args := []string{"agent", "--agent", agentID}
+	timeoutSeconds := agentMessageTimeoutSeconds
+	if agentID == mailReaderAgentID {
+		// Override only this run, without changing the shared Gateway timeout.
+		timeoutSeconds = mailAgentMessageTimeoutSeconds
+	}
 	if model != "" {
 		args = append(args, "--model", model)
 	}
 	// OpenClaw 2026.6.8 accepts messages through -m/--message and does not
 	// implement the previously assumed --message-file option.
-	return append(args, "--message", contents, "--session-key", sessionKey, "--json", "--timeout", strconv.Itoa(agentMessageTimeoutSeconds))
+	return append(args, "--message", contents, "--session-key", sessionKey, "--json", "--timeout", strconv.Itoa(timeoutSeconds))
 }
 
 func (s *Service) SendChannelMessage(ctx context.Context, input ChannelMessageInput) (map[string]any, error) {
@@ -3455,12 +3646,19 @@ func parseModelReference(raw json.RawMessage) string {
 }
 
 func (s *Service) run(ctx context.Context, stdin io.Reader, args ...string) ([]byte, error) {
+	return s.runWithCommandEnv(ctx, stdin, nil, args...)
+}
+
+func (s *Service) runWithCommandEnv(ctx context.Context, stdin io.Reader, overrides map[string]string, args ...string) ([]byte, error) {
 	if s.bin == "" || !isExecutable(s.bin) {
 		return nil, ErrUnavailable
 	}
 	command := exec.CommandContext(ctx, s.bin, args...)
 	command.Stdin = stdin
 	command.Env = s.commandEnv()
+	for key, value := range overrides {
+		command.Env = append(removeEnv(command.Env, key), key+"="+value)
+	}
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout

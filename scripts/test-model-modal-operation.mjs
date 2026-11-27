@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { test } from 'node:test';
 
-const source = fs.readFileSync(new URL('../sta100-web/assets/app.js', import.meta.url), 'utf8');
+const source = fs.readFileSync(new URL('../a100-web/assets/app.js', import.meta.url), 'utf8');
 const lockSource = source.slice(source.indexOf('function modelModalBusy()'), source.indexOf('\nfunction renderModelConfigurationForm()'));
 
 function createLock() {
@@ -42,5 +42,5 @@ test('a stale completion cannot release a newer model operation', () => {
 
 test('all three model modal action buttons are disabled while the modal is busy', () => {
   const footer = source.slice(source.indexOf("data-action=\"validate-model-config\""), source.indexOf('\n  applyIcons();', source.indexOf('function refreshModelConfigurationModal')));
-  assert.equal((footer.match(/modelModalBusy\(\)\?'disabled':''/g) || []).length, 6);
+  assert.equal((footer.match(/modelModalBusy\(\)(?: \|\| modelProviderUsesExternalAuth\(state.modelProviderSelection\))?\?'disabled':''/g) || []).length, 6);
 });

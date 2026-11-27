@@ -28,3 +28,22 @@ func argumentIndex(args []string, target string) int {
 	}
 	return -1
 }
+
+func TestAgentMessageTimeoutIsScopedToMailReader(t *testing.T) {
+	for _, tc := range []struct {
+		agentID string
+		want    string
+	}{
+		{"mail_reader", "600"},
+		{"main", "300"},
+		{"other-agent", "300"},
+	} {
+		t.Run(tc.agentID, func(t *testing.T) {
+			args := agentMessageArgs(tc.agentID, "", "hello", "test-session")
+			index := argumentIndex(args, "--timeout")
+			if index < 0 || index+1 >= len(args) || args[index+1] != tc.want {
+				t.Fatalf("timeout for %s: %v, want %s seconds", tc.agentID, args, tc.want)
+			}
+		})
+	}
+}

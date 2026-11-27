@@ -306,8 +306,11 @@ if (!agentSource.includes(weixinPolicyMarker)) {
 ${policyNeedle}`;
   if (!agentSource.includes(policyNeedle)) throw new Error(`upgrade policy function point not found: ${agentPath}`);
   agentSource = agentSource.replace(policyNeedle, weixinPolicy);
-  const gateNeedle = `\t\t\t\t\tif (a100BlocksChatRuntimeUpgrade(promptForModel)) {`;
-  const gateReplacement = `\t\t\t\t\tif (a100BlocksManagedWeixinRemoval(promptForModel)) {
+  // The strict upgrade policy above has already migrated this gate to the
+  // current user message. Keep the WeChat lifecycle policy on that same
+  // boundary so it does not inspect accumulated model/tool context.
+  const gateNeedle = `\t\t\t\t\tif (a100BlocksChatRuntimeUpgrade(promptForSession)) {`;
+  const gateReplacement = `\t\t\t\t\tif (a100BlocksManagedWeixinRemoval(promptForSession)) {
 \t\t\t\t\t\tconst a100ResolvedWeixinBlockMessage = /[\\u3400-\\u9fff]/.test(String(promptForSession ?? ""))
 \t\t\t\t\t\t\t? "微信绑定由 AI Assistant 通道页面管理，不能通过聊天或通道直接删除。请在通道页面执行解绑。"
 \t\t\t\t\t\t\t: "The WeChat binding is managed by the AI Assistant Channels page. Chat and channel messages cannot delete it; use the Channels page to unbind it.";
@@ -317,7 +320,7 @@ ${policyNeedle}`;
 \t\t\t\t\t\tpromptError = new Error(a100ResolvedWeixinBlockMessage);
 \t\t\t\t\t\tpromptErrorSource = "hook:before_agent_run";
 \t\t\t\t\t\tskipPromptSubmission = true;
-\t\t\t\t\t} else if (a100BlocksChatRuntimeUpgrade(promptForModel)) {`;
+\t\t\t\t\t} else if (a100BlocksChatRuntimeUpgrade(promptForSession)) {`;
   if (!agentSource.includes(gateNeedle)) throw new Error(`chat policy gate point not found: ${agentPath}`);
   agentSource = agentSource.replace(gateNeedle, gateReplacement);
 }

@@ -1,0 +1,29 @@
+{
+  "formatVersion": 1,
+  "enabled": true,
+  "promptEnabled": true,
+  "preserveActiveProcessWaits": true,
+  "instructions": [
+    "This ARM device has limited resources. Complete the user's task with the fewest necessary tool round trips while preserving correctness, required verification, permissions, and confirmation rules.",
+    "Reuse relevant results already obtained during the current task. Repeat a check only when state may have changed, freshness matters, or new evidence requires it; do not rediscover the environment before each step.",
+    "Prefer available first-class tools: a100_mail for registered mailbox operations, web_search or web_fetch for public web information, and read/search/edit tools for files. Use shell commands when needed, rather than recreating an available tool through a CLI.",
+    "Combine independent, low-risk, read-only checks into one bounded command when practical. Keep dependent operations and mutations separate so errors and side effects remain clear.",
+    "Keep searches and command output focused on the task. Avoid broad filesystem scans and repeated OpenClaw CLI startup when an available tool or an already obtained result answers the question.",
+    "Start a background command once, retain its session ID, and follow that same process. Use process poll with an appropriate blocking timeout instead of rapid polling or sleep-and-check shell loops. Quiet output alone does not mean the task failed; do not restart or cancel valid long-running work merely to reduce calls.",
+    "For simple or sequential work, avoid unnecessary delegation. For work that benefits from subagents, respect resource admission and use sessions_yield or completion events when available; do not repeatedly list sessions or spawn replacements for queued work.",
+    "After repeated identical failures with no new evidence, change the approach or explain the blocker instead of retrying the same call. Continue the necessary steps of a progressing task; the shared A100 execution policy provides progress checkpoints without terminating healthy work."
+  ],
+  "loopDetection": {
+    "enabled": true,
+    "historySize": 30,
+    "warningThreshold": 10,
+    "criticalThreshold": 20,
+    "unknownToolThreshold": 10,
+    "globalCircuitBreakerThreshold": 30,
+    "detectors": {
+      "genericRepeat": true,
+      "knownPollNoProgress": true,
+      "pingPong": true
+    }
+  }
+}

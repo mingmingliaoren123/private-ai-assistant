@@ -371,7 +371,7 @@ NODE
   install -m 0644 "$SOURCE/config/upgrade-trusted-keys.json" "$VERIFY_ROOT/runtime/upgrade-trusted-keys.json"
   install -m 0644 "$SOURCE/config/managed-agent-plugins.json" "$VERIFY_ROOT/runtime/managed-agent-plugins.json"
   install -m 0644 "$SOURCE/openclaw-plugins/a100-mail/package.json" "$VERIFY_ROOT/data/openclaw-state/extensions/a100-mail/package.json"
-  (cd "$SOURCE/sta100-web" && go build -trimpath -o "$WORK/a100-upgrade-verify" ./cmd/a100-upgrade-helper)
+  (cd "$SOURCE/a100-web" && go build -trimpath -o "$WORK/a100-upgrade-verify" ./cmd/a100-upgrade-helper)
   "$WORK/a100-upgrade-verify" verify --package "$UPGRADE_ARTIFACT" --root "$VERIFY_ROOT" > "$WORK/verification.json"
   node - "$WORK/verification.json" "$UPGRADE_VERSION" "$ARCH" "$PROFILE" "$(plan_value offlineUpgrade.releaseSequence)" <<'NODE'
 const fs = require('fs');
@@ -406,7 +406,7 @@ if [[ "$BUILD_FACTORY_RESET" == 1 ]]; then
   VERIFY_ROOT="$WORK/factory-verify-root"
   mkdir -p "$VERIFY_ROOT/runtime"
   install -m 0644 "$SOURCE/config/upgrade-trusted-keys.json" "$VERIFY_ROOT/runtime/upgrade-trusted-keys.json"
-  (cd "$SOURCE/sta100-web" && go build -trimpath -o "$WORK/a100-upgrade-verify" ./cmd/a100-upgrade-helper)
+  (cd "$SOURCE/a100-web" && go build -trimpath -o "$WORK/a100-upgrade-verify" ./cmd/a100-upgrade-helper)
   "$WORK/a100-upgrade-verify" verify --package "$FACTORY_ARTIFACT" --root "$VERIFY_ROOT" > "$WORK/factory-verification.json"
 fi
 

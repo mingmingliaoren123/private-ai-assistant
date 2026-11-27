@@ -47,6 +47,7 @@ rm -rf "$PACKAGE_DEST/node_modules"
 "$ROOT/scripts/patch-openclaw-token-plan-limit.sh" "$PACKAGE_DEST"
 if [[ "$TARGET" == arm64 ]]; then
   "$ROOT/scripts/patch-openclaw-arm-cli-startup.sh" "$PACKAGE_DEST"
+  "$ROOT/scripts/patch-openclaw-openai-oauth-browser.sh" "$PACKAGE_DEST"
 fi
 
 # npm packages may carry every desktop/CPU prebuild inside one package even

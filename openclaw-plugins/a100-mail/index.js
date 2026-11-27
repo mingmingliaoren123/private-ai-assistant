@@ -1,7 +1,7 @@
 const parameters = {
   type: 'object', additionalProperties: false, required: ['action'],
   properties: {
-    action: {type:'string', enum:['accounts','unread','search','message','draft','send_confirmed','capabilities']},
+    action: {type:'string', enum:['accounts','unread','search','message','draft','capabilities']},
     accountId: {type:'string', maxLength:128}, query: {type:'string', maxLength:256},
     mailbox: {type:'string', enum:['inbox','sent','drafts','junk','trash']},
     messageId: {type:'string', maxLength:128}, to: {type:'array', maxItems:20, items:{type:'string',maxLength:320}},
@@ -17,7 +17,7 @@ export default {
   register(api) {
     api.registerTool({
       name: 'a100_mail', label: 'A100 Mail', parameters,
-      description: 'Use registered mail accounts. Read/search mail, create a draft, and send only after explicit user confirmation. The draft action supports optional cc recipients and attachments. Attachments must be files the user uploaded in the current A100 Mail Agent session; pass their exact path from the message attachment list and never invent a local path. Before send_confirmed, present To, Cc, subject, body, and every attachment name to the user and obtain explicit confirmation. Never request passwords in chat. For inbox search, omit mailbox or use mailbox "inbox". Search or read special folders with mailbox "sent", "drafts", "junk", or "trash". For sent mail, use query "ALL"; retain the same mailbox when reading a returned message. Do not use a provider-specific folder name: A100 resolves the server folder through IMAP special-use flags.',
+      description: 'Use registered mail accounts. Read/search mail, create a draft, and send only after explicit user confirmation. The draft action supports optional cc recipients and attachments. Attachments must be files the user uploaded in the current A100 Mail Agent session; pass their exact path from the message attachment list and never invent a local path. Always create an email draft first, even when the initial request says to send. Show the complete sender, To, Cc, subject, body and attachment names for review, then stop and wait. Only the user clicking Confirm send in A100 Email Agent may send the reviewed draft. Do not call send_confirmed or bypass confirmation with SMTP, shell commands, or another tool. If details change, create a new draft for confirmation. Never request passwords in chat. For inbox search, omit mailbox or use mailbox "inbox". Search or read special folders with mailbox "sent", "drafts", "junk", or "trash". For sent mail, use query "ALL"; retain the same mailbox when reading a returned message. Do not use a provider-specific folder name: A100 resolves the server folder through IMAP special-use flags.',
       async execute(_toolCallId, params) {
         const base = process.env.STA100_MAIL_TOOL_URL || 'http://127.0.0.1:18080/api/v1/mail-agent/tool';
         const headers = {'content-type':'application/json'};

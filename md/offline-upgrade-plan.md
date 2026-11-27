@@ -28,7 +28,7 @@
 
 项目根目录维护唯一版本文件 `version`，初始内容为 `1.0.0`。该文件是 A100 发布版本的唯一来源：
 
-- `scripts/deploy-local-release.sh` 编译 `sta100-web` 时从该文件写入应用版本；不接受环境变量覆盖版本。
+- `scripts/deploy-local-release.sh` 编译 `a100-web` 时从该文件写入应用版本；不接受环境变量覆盖版本。
 - `package-deb.sh`、`package-release.sh`、`package-zip.sh` 和客户打包入口生成的包名均从该文件读取版本。
 - 离线升级包的 `manifest.appVersion` 必须等于构建时读取的 `version` 值；打包器发现两者不一致时必须失败。
 - `releaseSequence` 由稳定的 `major.minor.patch` 版本自动推导（`major*1000000 + minor*1000 + patch`，每段不超过 999），负责单调递增、防重复导入和反降级；打包配置不得手工填写该字段。
@@ -227,7 +227,7 @@ a100-offline-upgrade.zip
         └── runtime.sha256
 ```
 
-`payload/openclaw/` 仅允许出现在 `replace-runtime` 包中。第一版应用载荷只包含 `a100-web`，因为页面资源和编排逻辑已经嵌入该二进制；客户 Logo、品牌信息、桌面图标、启动脚本和 Helper 继续使用本机现有文件。第一版离线升级不更新这些文件；它们的变更只能随新的完整安装包或已升级的 Helper/包格式一并交付，不能借由未声明文件覆盖。源码目录仍称为 `sta100-web/`，仅部署运行文件统一为 `bin/a100-web`。
+`payload/openclaw/` 仅允许出现在 `replace-runtime` 包中。第一版应用载荷只包含 `a100-web`，因为页面资源和编排逻辑已经嵌入该二进制；客户 Logo、品牌信息、桌面图标、启动脚本和 Helper 继续使用本机现有文件。第一版离线升级不更新这些文件；它们的变更只能随新的完整安装包或已升级的 Helper/包格式一并交付，不能借由未声明文件覆盖。源码目录为 `a100-web/`，仅部署运行文件统一为 `bin/a100-web`。
 
 清单示例：
 

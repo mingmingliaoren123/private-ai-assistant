@@ -1,0 +1,9 @@
+{
+  "formatVersion": 1,
+  "enabled": true,
+  "thresholdPercent": 85,
+  "normalIntervalSeconds": 180,
+  "highIntervalSeconds": 60,
+  "alertIntervalsSeconds": [1800, 3600, 10800, 43200, 86400],
+  "stateFile": "data/cpu-watch/state.json"
+}

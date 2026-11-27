@@ -1,0 +1,399 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomBytes } = require('node:crypto');
+const { AsyncLocalStorage } = require('node:async_hooks');
+
+// Resource notices and admission choices are independent of subagent limits.
+// No command execution, automatic cleanup, process cancellation, or model calls.
+function createResourceNotices({
+  policyPath = process.env.A100_RESOURCE_NOTICES_PATH || path.resolve(__dirname, '../../runtime/arm-resource-notices.json'),
+  arch = process.arch, now = Date.now, readFile = file => fs.readFileSync(file, 'utf8'),
+  statfs = file => fs.statfsSync(file),
+  diskPath = process.env.OPENCLAW_STATE_DIR || path.resolve(__dirname, '../../data'),
+  setTimer = setInterval, clearTimer = clearInterval, token = () => randomBytes(16).toString('hex'),
+  log = message => console.warn('[A100 resource notices] ' + message),
+} = {}) {
+  let policy, loaded = false, cached, timer, adapters = {};
+  const pending = new Map(), recent = new Map(), active = new Map(), notices = new Map(), inFlight = new Set(), retries = new Map();
+  const contexts = new AsyncLocalStorage();
+  const channels = new Set(['openclaw-weixin', 'wecom-openclaw-plugin', 'feishu', 'whatsapp', 'telegram']);
+  const marker = '[A100_RESOURCE:';
+  function readPolicy() {
+    if (!loaded) {
+      loaded = true;
+      try {
+        const value = { notificationRetrySeconds: 30, notificationMaxAttempts: 3, notificationTimeoutSeconds: 2, ...JSON.parse(readFile(policyPath)) };
+        const numbers = ['memoryWarningPercent', 'memoryCriticalPercent', 'minimumAvailableBytes', 'diskWarningPercent', 'sampleIntervalSeconds', 'repeatNoticeSeconds', 'choiceTimeoutSeconds', 'maximumPendingChoices', 'maximumPendingBytes', 'maximumTaskBytes', 'notificationRetrySeconds', 'notificationMaxAttempts', 'notificationTimeoutSeconds'];
+        if (value.formatVersion === 1 && value.enabled === true && value.architectures?.includes(arch)
+          && numbers.every(k => Number.isFinite(value[k]) && value[k] > 0)
+          && value.memoryWarningPercent < value.memoryCriticalPercent && value.memoryCriticalPercent <= 100 && value.diskWarningPercent <= 100
+          && Number.isSafeInteger(value.maximumPendingChoices) && Number.isSafeInteger(value.notificationMaxAttempts)) policy = value;
+      } catch { /* An unavailable optional policy must not break normal work. */ }
+    }
+    return policy;
+  }
+  function configure(value) { adapters = { ...adapters, ...value }; }
+  function diagnostic(kind) {
+    const key = 'diagnostic:' + kind, time = now();
+    if (time - (notices.get(key) ?? -Infinity) >= (readPolicy()?.repeatNoticeSeconds ?? 600) * 1000) {
+      notices.set(key, time);
+      try { log(kind + ' sampling failed; reading is unknown, not zero'); } catch {}
+    }
+  }
+  function snapshot(force = false) {
+    const p = readPolicy();
+    if (!p) return {};
+    if (!force && cached && now() - cached.at < p.sampleIntervalSeconds * 1000) return cached;
+    let memory = null, disk = null;
+    try {
+      const raw = readFile('/proc/meminfo');
+      const total = Number(/^MemTotal:\s+(\d+)\s+kB/m.exec(raw)?.[1]) * 1024;
+      const available = Number(/^MemAvailable:\s+(\d+)\s+kB/m.exec(raw)?.[1]) * 1024;
+      if (!(total > 0 && available >= 0 && available <= total)) throw Error('invalid memory counters');
+      memory = { percent: (total - available) / total * 100, availableBytes: available, availableMB: Math.floor(available / 1048576) };
+    } catch { diagnostic('memory'); }
+    try {
+      const s = statfs(diskPath), blocks = Number(s.blocks), free = Number(s.bfree), available = Math.max(0, Number(s.bavail));
+      const used = blocks - free, denominator = used + available;
+      if (!(blocks > 0 && free >= 0 && used >= 0 && Number.isFinite(available) && denominator > 0)) throw Error('invalid disk counters');
+      // Match df's percentage, including reserved blocks and upward rounding.
+      disk = { percent: Math.ceil(used / denominator * 100), path: diskPath };
+    } catch { diagnostic('disk'); }
+    cached = { at: now(), memory, disk };
+    return cached;
+  }
+  function levels(sample) {
+    const p = readPolicy();
+    if (!p) return [];
+    const result = [];
+    if (sample.memory) {
+      if (sample.memory.percent >= p.memoryCriticalPercent || sample.memory.availableBytes < p.minimumAvailableBytes) result.push('memory-critical');
+      else if (sample.memory.percent >= p.memoryWarningPercent) result.push('memory-warning');
+    }
+    if (sample.disk?.percent >= p.diskWarningPercent) result.push('disk-warning');
+    return result;
+  }
+  const incomingText = ctx => String(ctx?.BodyForCommands ?? ctx?.CommandBody ?? ctx?.RawBody ?? ctx?.BodyForAgent ?? ctx?.Body ?? '').trim();
+  // WeChat embeds quoted text in Body. Only its actual new text may authorize
+  // work; never search quoted warnings (which contain every choice action).
+  const choiceText = ctx => ctx?.Provider === 'openclaw-weixin' && typeof ctx.A100ResourceReplyText === 'string'
+    ? ctx.A100ResourceReplyText.trim() : incomingText(ctx);
+  function shortAction(text) {
+    const normalized = text.toLowerCase().replace(/[，,；;]/g, ' ').replace(/[。.!！]+$/g, '').replace(/\s+/g, ' ').trim();
+    // The displayed option includes a parenthetical explanation. Accept the
+    // full copied line as well as its short label, without interpreting an
+    // arbitrary sentence as consent.
+    const short = normalized.replace(/\s*[（(][^）)]*[）)]\s*$/u, '').trim();
+    if (['继续', '继续执行', '了解风险 继续执行', 'continue', 'continue execution', 'continue accepting the risk'].includes(short)) return 'CONTINUE';
+    if (['先清理', '暂不执行', '暂不执行 先清理', 'clean up first', 'not now', 'not now clean up first'].includes(short)) return 'DEFER';
+    if (['重新检测', '重新检测并执行', 'recheck', 'recheck and run'].includes(short)) return 'RECHECK';
+  }
+  function remember(key, lang, kind) {
+    recent.delete(key);
+    recent.set(key, { lang, kind, at: now() });
+    while (recent.size > readPolicy().maximumPendingChoices) recent.delete(recent.keys().next().value);
+  }
+  function identity(ctx) {
+    // Sender and account remain part of the key even when a group shares a session.
+    const session = ctx?.SessionKey;
+    return session ? JSON.stringify([session, ctx.Provider ?? ctx.Surface ?? '', ctx.AccountId ?? '', ctx.SenderId ?? ctx.From ?? '', ctx.MessageThreadId ?? ctx.ThreadId ?? '']) : undefined;
+  }
+  function excluded(ctx, opts) {
+    return opts?.isHeartbeat === true || /:(?:cron|subagent):/.test(ctx?.SessionKey ?? '')
+      || ['heartbeat', 'system', 'room_event'].includes(ctx?.InboundEventKind) || Boolean(ctx?.InputProvenance);
+  }
+  function language(ctx) { return /[\u3400-\u9fff]/.test(incomingText(ctx)) ? 'zh' : 'en'; }
+  function isManagementCommand(text) {
+    // Only commands known to finish without creating model/tool work bypass
+    // admission. Unknown/plugin commands, skills, bash and reset-with-task do not.
+    if (/^\/(?:new|reset|stop|abort)$/i.test(text)) return true;
+    if (/^\/(?:help|commands|status|whoami|id|context|tools|usage|model|models|think|thinking|verbose|reasoning|elevated|activation|send|queue|approvals)$/i.test(text)) return true;
+    if (/^\/(?:context\s+(?:list|detail|json)|tools\s+(?:compact|verbose)|model\s+(?:list|status)|approve\s+\S+\s+(?:allow-once|allow-always|deny))$/i.test(text)) return true;
+    return /^\/subagents(?:\s+list|\s+(?:info|log|kill)\s+\S+)?$/i.test(text);
+  }
+  function encode(data) { return marker + Buffer.from(JSON.stringify(data)).toString('base64url') + ']'; }
+  // This is internal Control UI metadata, never part of channel-facing text.
+  // Apply only to resource replies generated here, not user/model messages.
+  function channelReply(reply) {
+    return { ...reply, text: reply.text.replace(/\s*\[A100_RESOURCE:[A-Za-z0-9_-]+\]/g, '').trim() };
+  }
+  function resourceDetails(sample, p, zh) {
+    const found = levels(sample);
+    const parts = [];
+    const memory = sample?.memory;
+    if (found.some(level => level.startsWith('memory-')) && memory && Number.isFinite(memory.percent)) {
+      const current = Math.round(memory.percent);
+      const warning = Math.round(p.memoryWarningPercent);
+      const critical = Math.round(p.memoryCriticalPercent);
+      const available = Number.isFinite(memory.availableMB) ? Math.max(0, Math.floor(memory.availableMB)) : null;
+      const minimum = Math.max(0, Math.floor(p.minimumAvailableBytes / 1048576));
+      parts.push(zh
+        ? `内存使用率 ${current}%（提醒阈值 ${warning}%，任务确认阈值 ≥${critical}%）${available === null ? '。' : `；可用内存 ${available} MB（低于 ${minimum} MB 需确认后执行新任务）。`}`
+        : `Memory usage is ${current}% (warning at ${warning}%, task confirmation at ≥${critical}%)${available === null ? '.' : `; available memory is ${available} MB (new tasks require confirmation below ${minimum} MB).`}`);
+    }
+    if (found.includes('disk-warning') && sample?.disk && Number.isFinite(sample.disk.percent)) {
+      const current = Math.round(sample.disk.percent);
+      const warning = Math.round(p.diskWarningPercent);
+      parts.push(zh
+        ? `数据分区使用率 ${current}%（提醒阈值 ${warning}%）。`
+        : `The application data filesystem is ${current}% full (warning at ${warning}%).`);
+    }
+    return parts;
+  }
+  function payload(kind, sample, lang, id, reason) {
+    const p = readPolicy(), found = levels(sample), zh = lang === 'zh';
+    const parts = resourceDetails(sample, p, zh);
+    if (!parts.length) {
+      if (found.some(x => x.startsWith('memory-'))) parts.push(zh ? '设备内存资源偏高。' : 'Device memory resources are high.');
+      if (found.includes('disk-warning')) parts.push(zh ? '应用数据所在分区可用空间偏低。' : 'The application data filesystem has low free space.');
+    }
+    const tail = {
+      choice: reason === 'reading-unavailable'
+        ? (zh ? '暂时无法确认资源是否恢复，原任务尚未执行。请稍后重新检测，或明确选择了解风险后继续。' : 'Resource recovery could not be confirmed. The original task has not run. Recheck later, or explicitly accept the risk and continue.')
+        : (zh ? '资源不足，继续执行可能导致任务失败或系统无响应。请选择“了解风险，继续执行”或“暂不执行，先清理”。本任务尚未开始；选择仅对本次任务有效，子 Agent 资源限制仍然生效。' : 'Resources are low. Continuing may cause task failure or make the system unresponsive. Choose “Continue, accepting the risk” or “Not now; clean up first”. This task has not started. The choice applies only to this task; subagent resource limits remain in effect.'),
+      deferred: zh ? '任务尚未执行，已暂存。请自行清理资源；不会自动删除文件或终止进程。清理后选择“重新检测并执行”。' : 'The task has not run and is held temporarily. Free resources yourself; no files will be deleted and no processes terminated automatically. Then choose “Recheck and run”.',
+      notice: zh ? '资源偏高，请留意设备状态。当前任务继续执行，不会自动清理或终止任务。' : 'Resources are high. Watch the device state. The current task continues; no automatic cleanup or task termination will occur.',
+      expired: zh ? '待执行任务已过期或已被处理，请重新发送原任务；未自动执行。' : 'The held task has expired or has already been handled. Send the original task again; it was not started automatically.',
+      full: zh ? '待确认任务数量已达到上限，本任务尚未执行。请清理资源后重新发送任务。' : 'The pending confirmation limit has been reached. This task has not run. Free resources and send it again.',
+      oversized: zh ? '任务或附件超过资源告警暂存上限，本任务尚未执行。请先清理资源，再重新发送原任务及附件。' : 'The task or attachments exceed the resource-warning holding limit. This task has not run. Free resources, then resend the original task and attachments.',
+      busy: zh ? '该任务已在处理中，请勿重复提交。' : 'This task is already being processed. Do not submit it again.',
+      resumed: zh ? '已确认，正在执行此前暂存的原任务；无需重复发送。' : 'Confirmed. Starting the original held task; do not send it again.',
+      handled: zh ? '此前任务已确认执行，请勿重复提交。可查看原任务的执行结果；如需新任务，请发送具体任务内容。' : 'The previous task was already accepted for execution. Do not submit it again. Check its result, or send the details of a new task.',
+    }[kind] ?? '';
+    let text = (kind === 'resumed' ? '✅ ' : '⚠️ ') + [...parts, tail].filter(Boolean).join(' ');
+    if (reason === 'replaced') text += zh ? ' 此前暂存的未执行任务已由本次新任务替换，旧任务不会执行。' : ' This new task has replaced the previously held task. The previous task will not run.';
+    if (reason === 'replacement-too-large') text += zh ? ' 新消息或附件超过暂存上限，未替换此前任务；下方选择仍对应此前暂存的原任务。' : ' The new message or attachments exceed the holding limit. The previous task is retained; these choices still apply to that original task.';
+    if (reason === 'unrecognized-choice') text += zh ? ' 未识别本次选择，原任务仍保留，尚未执行。请只回复下列一种选项。' : 'The choice was not recognized. The original task is retained and has not run. Reply with just one of the options below.';
+    if (reason === 'still-high') text += zh ? ' 重新检测后资源仍未恢复，原任务尚未执行。' : 'Resources are still low after rechecking. The original task has not run.';
+    if (kind === 'replaced') text += zh ? '此前暂存的未执行任务已由本次新任务替换，旧任务不会执行。' : 'This new task has replaced the previously held task. The previous task will not run.';
+    if (id) text += zh ? ' 请在当前提示有效时选择；过期不会自动执行。' : ' Choose while this prompt is active; expiry never starts the task automatically.';
+    if (id) text += zh ? '\n\n请直接回复：\n继续执行（了解风险，仅继续原任务）\n先清理（暂不执行，不会自动清理）\n重新检测（清理后检测，资源恢复才执行）' : '\n\nReply with:\nContinue (accept the risk and run only the original task)\nClean up first (hold the task; no automatic cleanup)\nRecheck (run only after resources recover)';
+    text += '\n' + encode({ kind, levels: found, memoryPercent: sample.memory ? Math.round(sample.memory.percent) : null, availableMB: sample.memory?.availableMB ?? null, diskPercent: sample.disk?.percent ?? null,
+      memoryWarningPercent: p?.memoryWarningPercent ?? null, memoryCriticalPercent: p?.memoryCriticalPercent ?? null,
+      minimumAvailableMB: p ? Math.floor(p.minimumAvailableBytes / 1048576) : null, diskWarningPercent: p?.diskWarningPercent ?? null,
+      token: id ?? null, lang, reason, expiresAt: id ? pending.get(id)?.created + readPolicy().choiceTimeoutSeconds * 1000 : undefined });
+    return { text };
+  }
+  function prune() {
+    const p = readPolicy();
+    if (!p) return;
+    for (const [key, entry] of recent) if (now() - entry.at >= p.choiceTimeoutSeconds * 1000) recent.delete(key);
+    for (const [id, entry] of pending) if (now() - entry.created >= p.choiceTimeoutSeconds * 1000) { pending.delete(id); remember(entry.key, entry.lang, 'expired'); }
+    for (const [key, at] of notices) if (now() - at > p.repeatNoticeSeconds * 2000) notices.delete(key);
+    for (const [key, entry] of retries) if (!inFlight.has(key) && now() - entry.at > p.repeatNoticeSeconds * 2000) retries.delete(key);
+  }
+  async function bounded(work) {
+    let timeout;
+    try {
+      return await Promise.race([Promise.resolve().then(work), new Promise(resolve => { timeout = setTimeout(() => resolve(false), 2000); timeout.unref?.(); })]);
+    } catch { return false; }
+    finally { clearTimeout(timeout); }
+  }
+  async function publish({ ctx, opts }, reply, idempotencyKey, outstanding = []) {
+    async function attempt(work) {
+      const controller = new AbortController();
+      let timeout;
+      const operation = Promise.resolve().then(() => work(controller.signal)).then(result => result !== false && result?.ok !== false, () => false);
+      outstanding.push(operation);
+      try {
+        return await Promise.race([operation, new Promise(resolve => {
+          timeout = setTimeout(() => { controller.abort(); resolve(false); }, readPolicy().notificationTimeoutSeconds * 1000);
+          timeout.unref?.();
+        })]);
+      } finally { clearTimeout(timeout); }
+    }
+    const channel = ctx.OriginatingChannel ?? ctx.Provider ?? ctx.Surface;
+    const to = ctx.OriginatingTo ?? ctx.From;
+    const mirror = () => adapters.mirror
+      ? attempt(() => adapters.mirror({ sessionKey: ctx.SessionKey, text: reply.text, idempotencyKey })) : false;
+    if (channels.has(channel) && to && adapters.notify) {
+      if (await attempt(abortSignal => adapters.notify({ cfg: opts?.config, channel, to, accountId: ctx.AccountId, threadId: ctx.MessageThreadId,
+        requesterSessionKey: ctx.SessionKey, content: channelReply(reply).text, idempotencyKey, abortSignal,
+        gateway: { timeoutMs: readPolicy().notificationTimeoutSeconds * 1000 },
+        mirror: { sessionKey: ctx.SessionKey, idempotencyKey } }))) return true;
+      return mirror();
+    }
+    // History and visible delivery are independent: a failing transcript must
+    // not prevent a warning from reaching the active browser.
+    await bounded(() => opts?.userTurnTranscriptRecorder?.persistFallback?.());
+    const mirrored = await mirror();
+    const shown = opts?.onBlockReply ? await attempt(() => opts.onBlockReply(reply)) : false;
+    return mirrored || shown;
+  }
+  async function notify(context, sample) {
+    const { ctx, lang } = context;
+    const key = identity(ctx), p = readPolicy();
+    if (!key || !p) return;
+    const found = levels(sample), time = now();
+    const fresh = found.filter(level => !context.acceptedLevels?.includes(level)
+      && time - (notices.get(key + ':' + level) ?? -Infinity) >= p.repeatNoticeSeconds * 1000);
+    if (!fresh.length || inFlight.has(key)) return;
+    const signature = fresh.join(',');
+    let retry = retries.get(key);
+    if (!retry || retry.signature !== signature || time - retry.at >= p.repeatNoticeSeconds * 1000) {
+      retry = { signature, attempts: 0, at: time, nextAt: time, idempotencyKey: 'a100-resource:' + token() };
+      retries.set(key, retry);
+    }
+    if (retry.attempts >= p.notificationMaxAttempts || time < retry.nextAt) return;
+    retry.attempts++;
+    retry.nextAt = time + p.notificationRetrySeconds * 1000;
+    inFlight.add(key);
+    const reply = payload('notice', sample, lang);
+    const outstanding = [];
+    try {
+      if (await publish(context, reply, retry.idempotencyKey, outstanding)) {
+        for (const level of fresh) notices.set(key + ':' + level, now());
+        retries.delete(key);
+      } else {
+        try { log('resource notification was not confirmed; limited retry scheduled; business task continues'); } catch {}
+      }
+    } finally {
+      // A plugin ignoring cancellation retains its single flight until it
+      // actually settles. Timeouts cannot stack background send operations.
+      void Promise.allSettled(outstanding).then(results => {
+        // A transport can acknowledge a successful send after our UI timeout.
+        // Keep that acknowledgement so the next poll cannot send it again.
+        if (results.some(result => result.status === 'fulfilled' && result.value === true)) {
+          for (const level of fresh) notices.set(key + ':' + level, now());
+          if (retries.get(key) === retry) retries.delete(key);
+        }
+        inFlight.delete(key);
+      });
+    }
+  }
+  function poll() {
+    const sample = snapshot();
+    prune();
+    // Multiple turns share one sample. A slow/failed notification cannot stack.
+    for (const context of active.values()) void notify(context, sample);
+  }
+  function start(context) {
+    const id = Symbol(), p = readPolicy();
+    active.set(id, context);
+    if (!timer) { timer = setTimer(poll, p.sampleIntervalSeconds * 1000); timer.unref?.(); }
+    void notify(context, snapshot());
+    return () => {
+      active.delete(id);
+      if (!active.size && timer) { clearTimer(timer); timer = undefined; }
+    };
+  }
+  async function runReply({ ctx, opts, prepareHeldTurn }, run) {
+    const p = readPolicy(), key = identity(ctx), text = incomingText(ctx), replyText = choiceText(ctx), lang = language(ctx);
+    if (!p || !key) return run(ctx, opts);
+    if (excluded(ctx, opts)) return contexts.run({ excluded: true }, () => run(ctx, opts));
+    const heldReply = async (...args) => {
+      // Use the native session initializer/recorder before an early reply, so
+      // a new chat and its original user message survive history reloads.
+      const prepared = await prepareHeldTurn?.();
+      const reply = payload(...args);
+      const channel = ctx.OriginatingChannel ?? ctx.Provider ?? ctx.Surface;
+      if (channels.has(channel)) await bounded(() => adapters.mirror?.({
+        sessionKey: prepared?.sessionKey ?? ctx.SessionKey, agentId: prepared?.agentId,
+        storePath: prepared?.storePath, expectedSessionId: prepared?.sessionId,
+        text: reply.text, idempotencyKey: 'a100-resource-choice:' + token(),
+      }));
+      // Preserve metadata in native history for web choices/localization, but
+      // return only readable text to the channel's native outbound pipeline.
+      return channels.has(channel) ? channelReply(reply) : reply;
+    };
+    prune();
+    if (/^\/(?:new|reset|stop|abort)$/i.test(text)) {
+      for (const [id, entry] of pending) if (entry.key === key) pending.delete(id);
+      recent.delete(key);
+      return run(ctx, opts);
+    }
+    // Native slash commands (status, help, approvals, etc.) remain usable.
+    if (isManagementCommand(text)) return run(ctx, opts);
+    const previous = [...pending].find(([, entry]) => entry.key === key);
+    const match = /^A100_RESOURCE ([a-f0-9]{32}) (CONTINUE|DEFER|RECHECK)$/i.exec(replyText);
+    const short = shortAction(replyText);
+    // Admission must reflect current resources. Only background monitoring may
+    // reuse the shared sample; a stale low reading must not admit a new task.
+    let effective = ctx, effectiveOpts = opts, sample = snapshot(true), acceptedLevels;
+    if (match || (short && previous)) {
+      const id = match ? match[1].toLowerCase() : previous[0], action = match ? match[2].toUpperCase() : short, entry = pending.get(id);
+      if (!entry || entry.key !== key) return heldReply('expired', {}, lang);
+      if (entry.running) return heldReply('busy', {}, entry.lang);
+      sample = snapshot(true);
+      if (action === 'DEFER') { entry.deferred = true; return heldReply('deferred', sample, entry.lang, id); }
+      if (action === 'RECHECK' && (!sample.memory || !sample.disk)) return heldReply('choice', sample, entry.lang, id, 'reading-unavailable');
+      if (action === 'RECHECK' && levels(sample).some(x => x !== 'memory-warning')) return heldReply('choice', sample, entry.lang, id, 'still-high');
+      // Claim synchronously before any asynchronous operation, preventing double execution.
+      entry.running = true;
+      pending.delete(id);
+      remember(key, entry.lang, 'handled');
+      acceptedLevels = levels(sample);
+      if (acceptedLevels.includes('memory-critical')) acceptedLevels.push('memory-warning');
+      // Retain the currently authenticated sender, route, and message ID. Only
+      // restore the original task content/attachments; never execute the choice command.
+      effective = { ...ctx, ...entry.content };
+      effectiveOpts = { ...opts, ...entry.attachments };
+      // Best-effort acknowledgement is independent of business execution.
+      // Never retry the task if notification delivery fails.
+      void publish({ ctx, opts }, payload('resumed', {}, entry.lang), 'a100-resource-resumed:' + id).catch(() => {});
+    } else {
+      if (short && recent.has(key)) {
+        const last = recent.get(key);
+        return heldReply(last.kind, {}, last.lang);
+      }
+      // Malformed/pasted choices must not replace the original task. Quoted
+      // commands are deliberately not interpreted as consent.
+      const looksLikeChoice = /^A100_RESOURCE\b/i.test(replyText)
+        || (/^\[引用:/.test(replyText) && Boolean(shortAction(replyText.split('\n').at(-1))))
+        || (/^(?:继续执行|了解风险|暂不执行|先清理|重新检测|continue(?:\s|$)|clean up first|recheck(?:\s|$))/i.test(replyText) && replyText.length < 120);
+      if (looksLikeChoice && previous) return heldReply(previous[1].deferred ? 'deferred' : 'choice', sample, previous[1].lang, previous[0], 'unrecognized-choice');
+      if (/^A100_RESOURCE\b/i.test(replyText) || (short && !['continue', '继续', 'not now'].includes(replyText.toLowerCase()))) return heldReply('expired', {}, lang);
+      const replacePrevious = () => { if (previous) pending.delete(previous[0]); };
+      if (!levels(sample).some(x => x !== 'memory-warning')) {
+        replacePrevious();
+        recent.delete(key);
+        if (previous) void publish({ ctx, opts }, payload('replaced', {}, lang), 'a100-resource-replaced:' + token()).catch(() => {});
+        return contexts.run({ ctx, opts, lang }, () => run(ctx, opts));
+      }
+      if (pending.size - (previous ? 1 : 0) >= p.maximumPendingChoices) return heldReply('full', sample, lang);
+      const oversized = () => previous
+        ? heldReply(previous[1].deferred ? 'deferred' : 'choice', sample, previous[1].lang, previous[0], 'replacement-too-large')
+        : heldReply('oversized', sample, lang);
+      const content = {};
+      for (const field of ['Body', 'BodyForAgent', 'BodyForCommands', 'CommandBody', 'RawBody', 'A100ResourceReplyText', 'MediaPath', 'MediaPaths', 'MediaType', 'MediaTypes', 'MediaUrl', 'MediaUrls', 'Transcript']) {
+        if (ctx[field] !== undefined) content[field] = ctx[field];
+      }
+      const attachments = {};
+      for (const field of ['images', 'imageOrder']) if (opts?.[field] !== undefined) attachments[field] = opts[field];
+      let bytes;
+      try { bytes = Buffer.byteLength(JSON.stringify({ content, attachments })); } catch { return oversized(); }
+      const heldBytes = [...pending.values()].reduce((sum, entry) => sum + entry.bytes, 0) - (previous?.[1].bytes ?? 0);
+      if (bytes > p.maximumTaskBytes || bytes + heldBytes > p.maximumPendingBytes) return oversized();
+      // Keep references to native attachment descriptors; never copy binary data or full cfg.
+      const id = token();
+      replacePrevious();
+      recent.delete(key);
+      pending.set(id, { key, created: now(), content, attachments, bytes, lang });
+      return heldReply('choice', sample, lang, id, previous ? 'replaced' : undefined);
+    }
+    const context = { ctx: effective, opts: effectiveOpts, lang: language(effective), acceptedLevels };
+    return contexts.run(context, () => run(effective, effectiveOpts));
+  }
+  async function monitorRun(params, run) {
+    if (!readPolicy() || contexts.getStore()?.excluded || /:(?:cron|subagent):/.test(params.sessionKey ?? '')
+      || params.isHeartbeat === true || params.bootstrapContextRunKind === 'heartbeat' || params.inputProvenance
+      || ['heartbeat', 'system', 'room_event'].includes(params.currentInboundEventKind)) return run();
+    const context = contexts.getStore() ?? {
+      ctx: { SessionKey: params.sessionKey, Provider: params.messageChannel ?? params.messageProvider, AccountId: params.agentAccountId,
+        SenderId: params.senderId ?? params.messageTo, From: params.messageTo, MessageThreadId: params.messageThreadId, Body: params.prompt },
+      opts: { onBlockReply: params.onBlockReply, config: params.config },
+      lang: /[\u3400-\u9fff]/.test(String(params.prompt ?? '')) ? 'zh' : 'en',
+    };
+    if (!identity(context.ctx)) return run();
+    const stop = start(context);
+    try { return await run(); }
+    finally { stop(); }
+  }
+  return { configure, isEnabled: () => Boolean(readPolicy()), snapshot, levels, runReply, monitorRun };
+}
+
+const instance = createResourceNotices();
+module.exports = instance;
+module.exports.createResourceNotices = createResourceNotices;

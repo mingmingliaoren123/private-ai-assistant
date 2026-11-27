@@ -7,7 +7,7 @@
 ```text
 openclaw/                    官方 OpenClaw、Node 运行时、Gateway 和部署脚本
 openclaw-orchestrator/       通用 Go package、CLI、HTTP API、manifest 同步
-sta100-web/                  A100 Private AI Assistant 页面、业务接口和 Agent 清单
+a100-web/                  A100 Private AI Assistant 页面、业务接口和 Agent 清单
 ```
 
 `orchestrator` package 可被其它 Go 项目直接导入；`openclaw-operator` CLI 适用于部署脚本、运维和不使用 HTTP 的应用；`serve` 提供本机管理 API。
@@ -27,12 +27,12 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
 ```bash
 ./bin/openclaw-operator \
   --bin ../openclaw/bin/openclaw \
-  --manifest ../sta100-web/config/sta100-agents.json status
+  --manifest ../a100-web/config/sta100-agents.json status
 
 ./bin/openclaw-operator --bin ../openclaw/bin/openclaw models
 ./bin/openclaw-operator --bin ../openclaw/bin/openclaw agents list
 ./bin/openclaw-operator --bin ../openclaw/bin/openclaw \
-  --manifest ../sta100-web/config/sta100-agents.json agents sync
+  --manifest ../a100-web/config/sta100-agents.json agents sync
 ```
 
 默认情况下，组件通过 `OPENCLAW_BIN`、`OPENCLAW_CONFIG_PATH`、`OPENCLAW_AGENT_MANIFEST` 和相邻目录自动发现 OpenClaw。生产部署建议显式传入路径。
@@ -42,7 +42,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
 ```bash
 ./bin/openclaw-operator \
   --bin ../openclaw/bin/openclaw \
-  --manifest ../sta100-web/config/sta100-agents.json \
+  --manifest ../a100-web/config/sta100-agents.json \
   --addr 127.0.0.1:18790 serve
 ```
 

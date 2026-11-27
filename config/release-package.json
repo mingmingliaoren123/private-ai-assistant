@@ -10,7 +10,7 @@
   },
   "offlineUpgrade": {
     "enabled": true,
-    "version": "1.0.2",
+    "version": "1.0.1",
     "policy": "preserve",
     "pluginUpdates": {
       "a100-mail": true
@@ -20,7 +20,7 @@
   },
   "factoryReset": {
     "enabled": true,
-    "version": "1.0.1",
+    "version": "1.0.0",
     "signingKeyId": "a100-offline-upgrade-20261015-v4",
     "signingKeyPath": "/home/soft/.a100-release/a100-offline-upgrade-20261015-v4.pem"
   }

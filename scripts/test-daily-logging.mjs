@@ -46,7 +46,7 @@ try {
     fs.chmodSync(path.join(root, 'scripts', name), 0o755);
   }
   const go = path.join(repo, '.tools/go/bin/go');
-  execFileSync(go, ['build', '-o', path.join(root, 'bin/a100-log'), './cmd/a100-log'], { cwd: path.join(repo, 'sta100-web'), env: { ...process.env, CGO_ENABLED: '0' } });
+  execFileSync(go, ['build', '-o', path.join(root, 'bin/a100-log'), './cmd/a100-log'], { cwd: path.join(repo, 'a100-web'), env: { ...process.env, CGO_ENABLED: '0' } });
   const wrapper = path.join(root, 'scripts/run-with-logs.sh');
   const log = path.join(root, 'logs/a100-web.log');
   const first = spawn(wrapper, ['a100-web', 'bash', '-c', 'printf "first\\n"; exit 17'], { stdio: 'ignore' });
@@ -86,7 +86,7 @@ try {
   // Verify the release helper is a static executable for each target.
   for (const [arch, machine] of [['amd64', 62], ['arm64', 183]]) {
     const binary = path.join(work, `a100-log-${arch}`);
-    execFileSync(go, ['build', '-trimpath', '-ldflags=-s -w', '-o', binary, './cmd/a100-log'], { cwd: path.join(repo, 'sta100-web'), env: { ...process.env, CGO_ENABLED: '0', GOOS: 'linux', GOARCH: arch } });
+    execFileSync(go, ['build', '-trimpath', '-ldflags=-s -w', '-o', binary, './cmd/a100-log'], { cwd: path.join(repo, 'a100-web'), env: { ...process.env, CGO_ENABLED: '0', GOOS: 'linux', GOARCH: arch } });
     assert.equal(fs.readFileSync(binary).readUInt16LE(18), machine, `${arch}: wrong ELF architecture`);
   }
 

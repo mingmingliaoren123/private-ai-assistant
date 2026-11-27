@@ -17,6 +17,7 @@ var fixedProviderConfigs = map[string]fixedProviderConfig{
 	"byteplus":         {BaseURL: "https://ark.ap-southeast.bytepluses.com/api/v3", API: "openai-completions"},
 	"byteplus-plan":    {BaseURL: "https://ark.ap-southeast.bytepluses.com/api/coding/v3", API: "openai-completions"},
 	"deepseek":         {BaseURL: "https://api.deepseek.com", API: "openai-completions"},
+	"google":           {BaseURL: "https://generativelanguage.googleapis.com/v1beta", API: "google-generative-ai", NativeModelMetadata: true},
 	"minimax":          {BaseURL: "https://api.minimaxi.com/anthropic", API: "anthropic-messages"},
 	"mistral":          {BaseURL: "https://api.mistral.ai/v1", API: "openai-completions"},
 	"moonshot":         {BaseURL: "https://api.moonshot.ai/v1", API: "openai-completions"},
@@ -41,12 +42,26 @@ var fixedProviderConfigs = map[string]fixedProviderConfig{
 	"tencent-tokenhub": {BaseURL: "https://tokenhub.tencentmaas.com/v1", API: "openai-completions", NativeModelMetadata: true},
 	"venice":           {BaseURL: "https://api.venice.ai/api/v1", API: "openai-completions", NativeModelMetadata: true},
 	"zai":              {BaseURL: "https://api.z.ai/api/paas/v4", API: "openai-completions", NativeModelMetadata: true},
+	// OpenAI is bundled in OpenClaw 2026.6.8. Keep the Responses transport as
+	// the native default so API-key and Codex OAuth profiles use the same route.
+	"openai": {BaseURL: "https://api.openai.com/v1", API: "openai-responses", NativeModelMetadata: true},
 }
 
 // fixedModelCatalog keeps the existing A100 selections and adds the complete
 // pinned catalogs of previously unlisted providers.
 // Update this catalog together with the pinned OpenClaw version.
 var fixedModelCatalog = []Model{
+	// Text models from the pinned Google provider-catalog (OpenClaw 2026.6.8).
+	{Key: "google/gemini-2.5-pro", Name: "Gemini 2.5 Pro", Input: "text+image", ContextWindow: 1048576, MaxTokens: 65536, Reasoning: true},
+	{Key: "google/gemini-2.5-flash", Name: "Gemini 2.5 Flash", Input: "text+image", ContextWindow: 1048576, MaxTokens: 65536, Reasoning: true},
+	{Key: "google/gemini-2.5-flash-lite", Name: "Gemini 2.5 Flash-Lite", Input: "text+image", ContextWindow: 1048576, MaxTokens: 65536, Reasoning: true},
+	{Key: "google/gemini-3.1-pro-preview", Name: "Gemini 3.1 Pro Preview", Input: "text+image", ContextWindow: 1048576, MaxTokens: 65536, Reasoning: true},
+	{Key: "google/gemini-3.1-flash-lite", Name: "Gemini 3.1 Flash Lite", Input: "text+image", ContextWindow: 1048576, MaxTokens: 65536, Reasoning: true},
+	{Key: "google/gemini-3-flash-preview", Name: "Gemini 3 Flash Preview", Input: "text+image", ContextWindow: 1048576, MaxTokens: 65536, Reasoning: true},
+	{Key: "openai/gpt-5.5", Name: "GPT-5.5", Input: "text+image", ContextWindow: 400000, MaxTokens: 128000, Reasoning: true},
+	{Key: "openai/gpt-5.4-mini", Name: "GPT-5.4 mini", Input: "text+image", ContextWindow: 128000, MaxTokens: 65536, Reasoning: true},
+	{Key: "openai/gpt-5.4-nano", Name: "GPT-5.4 nano", Input: "text+image", ContextWindow: 128000, MaxTokens: 32768, Reasoning: true},
+	{Key: "openai/chat-latest", Name: "ChatGPT Instant (latest alias)", Input: "text", ContextWindow: 128000, MaxTokens: 65536, Reasoning: true, Tags: []string{"moving_alias"}},
 	{Key: "deepseek/deepseek-chat", Name: "DeepSeek Chat", Input: "text", ContextWindow: 131072},
 	{Key: "deepseek/deepseek-reasoner", Name: "DeepSeek Reasoner", Input: "text", ContextWindow: 131072},
 	{Key: "deepseek/deepseek-v4-flash", Name: "DeepSeek V4 Flash", Input: "text", ContextWindow: 1000000, Tags: []string{"alias:DeepSeek"}},
@@ -293,7 +308,7 @@ func fixedModelProvider(provider string) bool {
 
 func fixedAPIKeyProvider(provider string) bool {
 	switch provider {
-	case "anthropic", "byteplus", "byteplus-plan", "deepseek", "minimax", "mistral", "moonshot", "novita", "nvidia", "ollama-cloud", "together", "volcengine", "volcengine-plan", "xiaomi":
+	case "anthropic", "byteplus", "byteplus-plan", "deepseek", "google", "minimax", "mistral", "moonshot", "novita", "nvidia", "ollama-cloud", "openai", "together", "volcengine", "volcengine-plan", "xiaomi":
 		return true
 	case "cerebras", "chutes", "deepinfra", "fireworks", "gmi", "groq", "kilocode", "qianfan", "qwen-oauth", "stepfun", "stepfun-plan", "tencent-tokenhub", "venice", "zai":
 		return true
@@ -307,6 +322,16 @@ func fixedAPIKeyProvider(provider string) bool {
 func ModelProviderEndpoint(provider string) (string, string, bool) {
 	config, found := fixedProviderConfigs[provider]
 	return config.BaseURL, config.API, found
+}
+
+// ModelProbeTokenField follows pinned model compatibility metadata without
+// changing the metadata or parameters used for ordinary conversations.
+func ModelProbeTokenField(modelID string) string {
+	model, _ := fixedCatalogModel(modelID)
+	if model.Compat["maxTokensField"] == "max_completion_tokens" {
+		return "max_completion_tokens"
+	}
+	return "max_tokens"
 }
 
 // ModelRequestID preserves provider-owned IDs whose leading namespace also

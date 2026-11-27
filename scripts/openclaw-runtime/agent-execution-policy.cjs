@@ -1,0 +1,325 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { AsyncLocalStorage } = require('node:async_hooks');
+
+// Shared presentation/approval policy. Native tool permissions, timeouts,
+// loop detection, resource admission and application update guards still apply.
+function createAgentExecutionPolicy({
+  policyPath = process.env.A100_AGENT_EXECUTION_POLICY_PATH || path.resolve(__dirname, '../../runtime/agent-execution-policy.json'),
+  now = () => performance.now(),
+} = {}) {
+  let loaded = false, policy, adapters = {};
+  const runs = new Map(), children = new Map(), completed = new Map();
+  const completedLimit = 256, retentionMs = 30 * 60000;
+  const context = new AsyncLocalStorage();
+  const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  function readPolicy() {
+    if (!loaded) {
+      loaded = true;
+      try {
+        const value = JSON.parse(fs.readFileSync(policyPath, 'utf8'));
+        if (value.formatVersion === 1 && value.enabled === true && value.checkpoints?.action === 'notify-and-continue'
+          && Number.isSafeInteger(value.checkpoints.toolTimeMs) && value.checkpoints.toolTimeMs > 0
+          && value.packageInstall?.action === 'confirm-once'
+          && Number.isSafeInteger(value.packageInstall.approvalTimeoutMs) && value.packageInstall.approvalTimeoutMs > 0) policy = value;
+      } catch { /* Optional policy failures retain native behavior. */ }
+    }
+    return policy;
+  }
+  const runKey = ctx => ctx?.runId ? JSON.stringify([ctx.sessionKey ?? ctx.sessionId ?? '', ctx.runId]) : undefined;
+  function releaseContext(state) {
+    if (state.runKeys.size || state.childKeys.size) return;
+    // A retry may arrive in the same native run. Weak references let it reuse
+    // still-live callbacks without keeping a finished request/config alive.
+    if (state.ctx) state.previousContext = new WeakRef(state.ctx);
+    if (state.onBlockReply) state.previousReply = new WeakRef(state.onBlockReply);
+    delete state.ctx;
+    delete state.delivery;
+    delete state.onBlockReply;
+  }
+  function forgetChild(sessionKey, state) {
+    if (children.get(sessionKey)?.state !== state) return;
+    children.delete(sessionKey);
+    state.childKeys.delete(sessionKey);
+    releaseContext(state);
+  }
+  function prune() {
+    const time = now();
+    for (const [key, record] of completed) if (time - record.at >= retentionMs) completed.delete(key);
+    while (completed.size > completedLimit) completed.delete(completed.keys().next().value);
+    // Only abandoned, not-yet-started bindings may expire. Running children
+    // keep their parent route until their native attempt finalizer runs.
+    for (const [key, binding] of children) if (!binding.started && !binding.state.runKeys.size && time - binding.at >= retentionMs) forgetChild(key, binding.state);
+  }
+  function stateFor(ctx) {
+    if (!ctx?.runId) return;
+    prune();
+    const key = runKey(ctx), binding = children.get(ctx.sessionKey);
+    let state = binding?.state ?? runs.get(key) ?? completed.get(key)?.state;
+    if (!state) {
+      state = { time: 0, notified: false, language: 'en', ownerKey: key, runKeys: new Set(), childKeys: new Set() };
+    }
+    if (binding) binding.started = true;
+    completed.delete(key);
+    runs.set(key, state);
+    state.runKeys.add(key);
+    return state;
+  }
+  function registerRun(ctx, prompt) {
+    if (!readPolicy()) return;
+    const state = stateFor(ctx);
+    if (!state) return;
+    if (state.ownerKey !== runKey(ctx)) {
+      // A retry may resume after the previous attempt released its callbacks.
+      // Rehydrate only the original external route using the current config.
+      if (!state.ctx) {
+        state.ctx = state.previousContext?.deref() ?? state.owner;
+        state.onBlockReply = state.previousReply?.deref();
+        if (state.route) state.delivery = { ...state.route, cfg: ctx.config };
+      }
+      return;
+    }
+    state.language = /[\u3400-\u9fff]/.test(String(prompt ?? '')) ? 'zh' : 'en';
+    state.ctx = ctx;
+    state.owner = { agentId: ctx.agentId, sessionKey: ctx.sessionKey };
+    const channel = ctx.messageChannel ?? ctx.messageProvider;
+    state.interactive = !/:(?:cron):/.test(ctx.sessionKey ?? '') && !ctx.isHeartbeat
+      && ctx.bootstrapContextRunKind !== 'heartbeat';
+    if (state.interactive && ['openclaw-weixin', 'wecom-openclaw-plugin', 'feishu', 'whatsapp', 'telegram'].includes(channel) && ctx.messageTo) {
+      state.delivery = { cfg: ctx.config, channel, to: ctx.messageTo, accountId: ctx.agentAccountId,
+        threadId: ctx.messageThreadId, requesterSessionKey: ctx.sessionKey, mirror: { sessionKey: ctx.sessionKey } };
+      const { cfg: _cfg, ...route } = state.delivery;
+      state.route = route;
+    } else if (state.interactive && typeof ctx.onBlockReply === 'function') state.onBlockReply = ctx.onBlockReply;
+  }
+  function bindChild(sessionKey) {
+    const frame = context.getStore(), state = frame?.state;
+    if (state && readPolicy()) {
+      children.set(sessionKey, { state, at: now(), started: false });
+      state.childKeys.add(sessionKey);
+      frame.boundChildren.add(sessionKey);
+    }
+  }
+  function configure(value) { adapters = { ...adapters, ...value }; }
+  function buildPromptLines() {
+    return readPolicy() ? ['## A100 task execution policy',
+      '- Tool-time progress notices are informational; continue the task automatically.',
+      '- Installing or updating software/tools requires explicit one-time user approval. A100/OpenClaw upgrades still use the application offline-upgrade flow.', ''] : [];
+  }
+  function text(state, kind) {
+    const zh = state?.language === 'zh';
+    return {
+      progress: zh ? `工具累计耗时已达到 ${Math.floor((state?.time ?? 0) / 1000)} 秒，任务正在继续执行，无需操作。`
+        : `Cumulative tool time has reached ${Math.floor((state?.time ?? 0) / 1000)} seconds. The task is continuing; no action is needed.`,
+      confirm: zh ? '当前操作需要安装或更新软件、工具，可能占用磁盘、内存和网络资源。请确认是否仅允许本次操作；未确认前不会执行。'
+        : 'This operation installs or updates software/tools and may use disk, memory and network resources. Confirm whether to allow this operation once. It will not run without confirmation.',
+      denied: zh ? '未获得本次安装或更新操作的确认，操作未执行。可使用已有工具继续任务。'
+        : 'This installation or update was not approved and was not executed. Existing tools may still be used.',
+      timeout: zh ? '安装或更新确认已超时，操作未执行。需要时请重新发起。'
+        : 'The installation or update confirmation expired. The operation was not executed. Request it again if needed.',
+      unavailable: zh ? '暂时无法取得安装或更新确认，操作未执行。请稍后重试或使用已有工具。'
+        : 'Installation or update confirmation is unavailable. The operation was not executed. Try later or use existing tools.',
+      cancelled: zh ? '任务已取消，本次安装或更新操作未执行。' : 'The task was cancelled. The installation or update was not executed.',
+      changed: zh ? '待确认命令已变化，本次安装或更新操作未执行，请重新发起确认。'
+        : 'The pending command changed. The installation or update was not executed. Request confirmation again.',
+    }[kind];
+  }
+  async function deliver(state, content, id) {
+    try {
+      const result = state?.delivery && adapters.notify
+        ? await adapters.notify({ ...state.delivery, content, idempotencyKey: id })
+        : state?.onBlockReply ? await state.onBlockReply({ text: content }) : false;
+      return result !== false && result?.ok !== false;
+    } catch { return false; }
+  }
+  // Split only shell structure; quoting text such as echo "npm install" is not
+  // an install. Substitutions are inspected as commands, never executed here.
+  function shellCommands(input) {
+    const parts = [], nested = [];
+    let part = '', quote = '', escaped = false;
+    const source = String(input ?? '');
+    for (let i = 0; i < source.length; i++) {
+      const c = source[i];
+      if (escaped) { part += c; escaped = false; continue; }
+      if (c === '\\' && quote !== "'") { part += c; escaped = true; continue; }
+      if (quote !== "'" && (c === '`' || c === '$' && source[i + 1] === '(')) {
+        const tick = c === '`';
+        let end = i + (tick ? 1 : 2), depth = 1, innerQuote = '', escape = false;
+        const begin = end;
+        for (; end < source.length; end++) {
+          const item = source[end];
+          if (escape) { escape = false; continue; }
+          if (item === '\\') { escape = true; continue; }
+          if (tick) { if (item === '`') break; continue; }
+          if (item === innerQuote) { innerQuote = ''; continue; }
+          if (!innerQuote && (item === '"' || item === "'")) { innerQuote = item; continue; }
+          if (!innerQuote && item === '(') depth++;
+          if (!innerQuote && item === ')' && --depth === 0) break;
+        }
+        nested.push(source.slice(begin, end)); part += 'substitution'; i = end; continue;
+      }
+      if (c === quote) { quote = ''; part += c; continue; }
+      if (!quote && (c === "'" || c === '"')) { quote = c; part += c; continue; }
+      if (!quote && [';', '\n', '|', '&'].includes(c)) { if (part.trim()) parts.push(part.trim()); part = ''; continue; }
+      part += c;
+    }
+    if (part.trim()) parts.push(part.trim());
+    return { parts, nested };
+  }
+  function isInstallArgv(argv, depth) {
+    let args = [...argv];
+    while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(args[0] ?? '')) args.shift();
+    const name = path.basename(args.shift() ?? '');
+    if (['sudo', 'env', 'command', 'nohup', 'timeout', 'nice', 'stdbuf'].includes(name)) {
+      const valued = new Set(['-u', '-g', '--user', '--group', '-C', '--chdir', '-n', '--adjustment', '-s', '--signal', '-k', '--kill-after', '-o', '-e', '-i']);
+      while (args.length && (args[0].startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(args[0]) || name === 'timeout' && /^\d+(?:[smh])?$/.test(args[0]))) {
+        const flag = args.shift(); if (valued.has(flag) && args.length && !(name === 'sudo' && flag === '-n')) args.shift();
+      }
+      return isInstallArgv(args, depth + 1);
+    }
+    if (['sh', 'bash', 'dash', 'zsh', 'ksh'].includes(name)) {
+      const index = args.findIndex(x => /^-[a-z]*c[a-z]*$/i.test(x));
+      return index >= 0 && isPackageInstall(args[index + 1], depth + 1);
+    }
+    if (/^python(?:\d+(?:\.\d+)*)?$/.test(name)) {
+      const index = args.indexOf('-m');
+      return index >= 0 && /^pip\d*$/.test(args[index + 1] ?? '') && isInstallArgv(['pip', ...args.slice(index + 2)], depth + 1);
+    }
+    if (['npx', 'uvx'].includes(name)) return !args.includes('--no-install') && !args.includes('--offline') && !args.some(x => ['--help', '-h', '--version', '-v'].includes(x));
+    if (!/^(?:apt|apt-get|aptitude|dpkg|npm|pnpm|yarn|bun|pip\d*(?:\.\d+)?|pipx|uv|conda|mamba|snap|flatpak|brew|dnf|yum|pacman|apk|gem|cargo|go)$/.test(name)) return false;
+    const valued = new Set(['--registry', '--prefix', '--cache', '--config', '--userconfig', '--globalconfig', '--cwd', '--directory', '-C', '-c', '--index-url', '--extra-index-url', '--trusted-host', '--cert', '--client-cert', '--timeout', '--retries', '--proxy', '--root', '--dir']);
+    while (args[0]?.startsWith('-')) {
+      const flag = args.shift();
+      if (name === 'dpkg' && /^(?:-i|--install)(?:=|$)/.test(flag)) return true;
+      if (name === 'pacman' && /^-[^-]*[SU]/.test(flag)) return true;
+      if (valued.has(flag)) args.shift();
+    }
+    const toolRunner = name === 'pipx' && args[0] === 'run' || name === 'uv' && args[0] === 'tool' && args[1] === 'run';
+    if (toolRunner) return !args.includes('--no-install') && !args.includes('--offline');
+    if (['uv', 'pipx'].includes(name) && ['pip', 'tool'].includes(args[0])) args.shift();
+    if (name === 'yarn' && !args.length) return true;
+    if (['npm', 'pnpm'].includes(name) && args[0] === 'exec') return !args.includes('--offline') && !args.includes('--no-install');
+    return /^(?:install|i|ci|add|update|upgrade|full-upgrade|dist-upgrade|reinstall|sync|self-update|selfupdate)$/.test(args[0] ?? '');
+  }
+  function isPackageInstall(command, depth = 0) {
+    if (depth > 8) return false;
+    const { parts, nested } = shellCommands(command);
+    if (nested.some(value => isPackageInstall(value, depth + 1))) return true;
+    return parts.some(part => {
+      const analysis = adapters.analyzeCommand?.(part);
+      const segments = analysis?.ok ? analysis.segments : [{ argv: adapters.splitArgs?.(part) }];
+      return segments.some(segment => segment.argv && isInstallArgv(segment.argv, depth));
+    });
+  }
+  async function approval(state, ctx, params, signal) {
+    const p = readPolicy();
+    if (signal?.aborted) return 'cancelled';
+    if (!state?.interactive || !adapters.gateway) return 'unavailable';
+    const owner = state.ctx ?? ctx, route = state.delivery;
+    const timeout = p.packageInstall.approvalTimeoutMs;
+    let timer, abort, id, finished = false, outcome, cleanupStarted = false;
+    const cancelPending = () => {
+      if (!id || cleanupStarted) return;
+      cleanupStarted = true;
+      // The native record also expires on its own. Resolve it early when this
+      // caller stops, so the UI cannot offer a stale confirmation afterwards.
+      Promise.resolve().then(() => adapters.gateway('exec.approval.resolve', { timeoutMs: 2000 }, { id, decision: 'deny' })).catch(() => {});
+    };
+    // Approval waiting is not tool execution time. Only an authenticated native
+    // allow-once decision can release this exact call. Model text never does.
+    try {
+      const stopped = new Promise(resolve => {
+        timer = setTimeout(() => resolve('timeout'), timeout); timer.unref?.();
+        abort = () => resolve('cancelled'); signal?.addEventListener('abort', abort, { once: true });
+      });
+      const decision = (async () => {
+        const request = await adapters.gateway('exec.approval.request', { timeoutMs: Math.min(timeout, 10000) }, {
+          command: params.command, cwd: params.workdir ?? null, env: params.env,
+          host: params.host ?? 'gateway', ask: 'always', warningText: text(state, 'confirm'),
+          agentId: owner.agentId, sessionKey: owner.sessionKey,
+          turnSourceChannel: route?.channel, turnSourceTo: route?.to,
+          turnSourceAccountId: route?.accountId, turnSourceThreadId: route?.threadId,
+          timeoutMs: timeout, twoPhase: true, suppressDelivery: Boolean(route), requireDeliveryRoute: !route,
+        }, { expectFinal: false });
+        id = request?.id;
+        if (finished) { cancelPending(); return 'cancelled'; }
+        if (!id || signal?.aborted) return signal?.aborted ? 'cancelled' : 'unavailable';
+        if (Object.hasOwn(request, 'decision')) return request.decision === 'allow-once' ? 'allowed' : 'unavailable';
+        if (route) {
+          const zh = state.language === 'zh';
+          const prompt = text(state, 'confirm') + '\n\n' + (zh ? '待执行命令：\n' : 'Pending command:\n') + params.command
+            + '\n\n' + (zh ? '允许本次操作，请回复：\n' : 'To allow this operation once, reply:\n') + `/approve ${id} allow-once`
+            + '\n' + (zh ? '取消，请回复：\n' : 'To cancel, reply:\n') + `/approve ${id} deny`;
+          if (!await deliver(state, prompt, 'a100-install:' + id)) return 'unavailable';
+        }
+        if (finished || signal?.aborted) return 'cancelled';
+        const result = await adapters.gateway('exec.approval.waitDecision', { timeoutMs: timeout + 1000 }, { id });
+        return result?.decision === 'allow-once' ? 'allowed' : result?.decision === 'deny' ? 'denied' : 'timeout';
+      })().catch(() => 'unavailable');
+      outcome = await Promise.race([decision, stopped]);
+      return outcome;
+    } finally {
+      finished = true;
+      clearTimeout(timer); if (abort) signal?.removeEventListener('abort', abort);
+      if (outcome !== 'allowed' && outcome !== 'denied') cancelPending();
+    }
+  }
+  // Keep the existing native parameter-preparation hook without overriding any
+  // command timeout, background, concurrency or process-control parameters.
+  function prepareParams(_toolName, params) { return params; }
+  function finishRun(ctx) {
+    const key = runKey(ctx), state = runs.get(key);
+    if (!state) return;
+    runs.delete(key);
+    state.runKeys.delete(key);
+    forgetChild(ctx.sessionKey, state);
+    releaseContext(state);
+    // Small scalar/route records preserve same-run retries without retaining
+    // finished callbacks or the runtime configuration indefinitely.
+    completed.delete(key);
+    completed.set(key, { state, at: now() });
+    prune();
+  }
+  async function runTool({ toolName, params = {}, ctx, signal }, execute) {
+    const p = readPolicy();
+    if (!p) return execute(params);
+    const state = stateFor(ctx);
+    if (toolName === 'exec' && isPackageInstall(params.command)) {
+      let signature;
+      try { signature = hash(params); } catch { signature = null; }
+      const decision = signature ? await approval(state, ctx, params, signal) : 'unavailable';
+      let unchanged = false;
+      try { unchanged = signature === hash(params); } catch {}
+      const outcome = signal?.aborted ? 'cancelled' : !unchanged ? 'changed' : decision;
+      if (outcome !== 'allowed') return { isError: true, content: [{ type: 'text', text: text(state, outcome) }],
+        details: { status: 'blocked', a100ExecutionPolicy: 'package_install', reason: outcome, executed: false } };
+    }
+    const start = now(), frame = { state, boundChildren: new Set() };
+    let result, failed = false;
+    try {
+      result = await context.run(frame, () => execute(params));
+      failed = result?.isError === true || ['error', 'forbidden'].includes(result?.details?.status ?? result?.status);
+      return result;
+    } catch (error) { failed = true; throw error; }
+    finally {
+      if (failed) for (const key of frame.boundChildren) if (!children.get(key)?.started) forgetChild(key, state);
+      // Preserve the existing exclusion for waiting on child admission and
+      // known-live process polls; no extra polling or timers are introduced.
+      const waiting = ['sessions_spawn', 'sessions_yield'].includes(toolName)
+        || toolName === 'process' && ['poll', 'log'].includes(params.action) && adapters.getProcess?.(params.sessionId)?.exited === false;
+      if (state && !waiting) {
+        state.time += Math.max(0, now() - start);
+        if (!state.notified && state.time >= p.checkpoints.toolTimeMs) {
+          state.notified = true;
+          void deliver(state, text(state, 'progress'), 'a100-progress:' + hash([ctx?.sessionKey, ctx?.runId])).catch(() => {});
+        }
+      }
+    }
+  }
+  return { configure, registerRun, bindChild, buildPromptLines, prepareParams, runTool, finishRun };
+}
+
+module.exports = { ...createAgentExecutionPolicy(), createAgentExecutionPolicy };

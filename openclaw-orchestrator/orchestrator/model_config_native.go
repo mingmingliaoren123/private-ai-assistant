@@ -52,12 +52,27 @@ func (s *Service) ApplyModelConfigMutation(ctx context.Context, mutation ModelCo
 		if err == nil {
 			s.invalidateReadOnlyCLI("models-status")
 			if mutation.APIKeyProvided {
+				if strings.EqualFold(strings.TrimSpace(mutation.Provider), "openai") {
+					// Agent-model API-key fallback is an OpenClaw auth profile, not
+					// merely a provider setting. Keep it after any OAuth profile so
+					// a ChatGPT/Codex subscription remains the preferred route.
+					if err := s.saveAPIKeyProfile(ctx, "openai", "openai:default", mutation.APIKey); err != nil {
+						return fmt.Errorf("OpenClaw 模型配置已更新，但 OpenAI API Key 凭据保存失败: %w", err)
+					}
+					return nil
+				}
 				// config.patch may trigger a Gateway restart that briefly locks
 				// the shared credential database. The model provider API key is
 				// already committed in config.patch, so clean the matching legacy
 				// profile asynchronously without delaying or failing this save.
 				s.deferLegacyProviderCredentialCleanup(mutation.Provider, mutation.APIKey)
 			} else if mutation.ClearProviderCredentials {
+				if strings.EqualFold(strings.TrimSpace(mutation.Provider), "openai") {
+					if err := s.removeOpenAIAPIKeyProfile(ctx); err != nil {
+						return fmt.Errorf("OpenClaw 模型配置已更新，但 OpenAI API Key 凭据清理失败: %w", err)
+					}
+					return nil
+				}
 				if err := s.removeProviderAPIKeyFromLegacyStore(ctx, mutation.Provider); err != nil {
 					return fmt.Errorf("OpenClaw 模型配置已更新，但旧凭据清理失败: %w", err)
 				}
@@ -324,8 +339,89 @@ func applyModelMutationToConfig(config map[string]any, mutation ModelConfigMutat
 	if mutation.ClearProviderCredentials {
 		removeWebSearchCredential(config, provider)
 	}
-	if mutation.APIKeyProvided || mutation.ClearProviderCredentials {
+	// OpenAI can intentionally have a ChatGPT/Codex OAuth profile and an API
+	// key fallback at the same time. The former is owned by OpenClaw and must
+	// never be removed by an A100 API-key save or model deletion.
+	if provider != "openai" && (mutation.APIKeyProvided || mutation.ClearProviderCredentials) {
 		removeProviderAuthProfiles(config, provider)
+	}
+	if provider == "openai" {
+		ensureOpenAIAuthOrder(config)
+	}
+}
+
+func ensureOpenAIAuthOrder(config map[string]any) {
+	auth := ensureObject(config, "auth")
+	profiles := ensureObject(auth, "profiles")
+	oauthIDs := make([]string, 0)
+	otherIDs := make([]string, 0)
+	oauthSet := map[string]bool{}
+	otherSet := map[string]bool{}
+	for id, raw := range profiles {
+		profile, _ := raw.(map[string]any)
+		provider := strings.ToLower(strings.TrimSpace(stringValue(profile["provider"])))
+		if provider == "" {
+			provider = strings.SplitN(strings.ToLower(id), ":", 2)[0]
+		}
+		if provider != "openai" {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(stringValue(profile["mode"])), "oauth") {
+			oauthIDs = append(oauthIDs, id)
+			oauthSet[id] = true
+		} else {
+			otherIDs = append(otherIDs, id)
+			otherSet[id] = true
+		}
+	}
+	// No profile metadata means no explicit order is necessary. In particular,
+	// do not invent an auth-profile id for a providerConfig API key.
+	order := ensureObject(auth, "order")
+	if len(oauthIDs) == 0 && len(otherIDs) == 0 {
+		delete(order, "openai")
+		return
+	}
+	// Keep a user's existing relative profile order (including named OAuth
+	// accounts). We only move the API-key fallback after OAuth and append any
+	// new profile that OpenClaw has not ordered yet.
+	existing := configStringSlice(order["openai"])
+	orderedOAuth := orderedProfileIDs(existing, oauthSet, oauthIDs)
+	orderedOther := orderedProfileIDs(existing, otherSet, otherIDs)
+	order["openai"] = append(orderedOAuth, orderedOther...)
+}
+
+func orderedProfileIDs(existing []string, allowed map[string]bool, all []string) []string {
+	result := make([]string, 0, len(all))
+	seen := map[string]bool{}
+	for _, id := range existing {
+		if allowed[id] && !seen[id] {
+			result = append(result, id)
+			seen[id] = true
+		}
+	}
+	sort.Strings(all)
+	for _, id := range all {
+		if !seen[id] {
+			result = append(result, id)
+		}
+	}
+	return result
+}
+
+func configStringSlice(value any) []string {
+	switch values := value.(type) {
+	case []string:
+		return append([]string(nil), values...)
+	case []any:
+		result := make([]string, 0, len(values))
+		for _, value := range values {
+			if id := strings.TrimSpace(stringValue(value)); id != "" {
+				result = append(result, id)
+			}
+		}
+		return result
+	default:
+		return nil
 	}
 }
 
@@ -506,6 +602,12 @@ func (s *Service) removeProviderAPIKeyFromLegacyStoreMatching(ctx context.Contex
 	for profileID, profile := range store.Profiles {
 		profileProvider := strings.TrimSpace(strings.ToLower(stringValue(profile["provider"])))
 		if profileProvider == provider || strings.HasPrefix(strings.ToLower(profileID), provider+":") {
+			// A legacy OpenAI OAuth record contains no API key and must survive
+			// provider API-key replacement/removal. Other providers retain the
+			// previous all-profile cleanup behavior for compatibility.
+			if provider == "openai" && !isAPIKeyAuthStoreProfile(profile) {
+				continue
+			}
 			if expectedAPIKey != "" && strings.TrimSpace(stringValue(profile["key"])) != expectedAPIKey {
 				continue
 			}
@@ -517,6 +619,12 @@ func (s *Service) removeProviderAPIKeyFromLegacyStoreMatching(ctx context.Contex
 		return nil
 	}
 	return writeAuthProfileStoreValue(ctx, storeTarget, store)
+}
+
+func isAPIKeyAuthStoreProfile(profile map[string]any) bool {
+	typ := strings.ToLower(strings.TrimSpace(stringValue(profile["type"])))
+	mode := strings.ToLower(strings.TrimSpace(stringValue(profile["mode"])))
+	return typ == "api_key" || typ == "apikey" || mode == "api_key" || mode == "api-key" || strings.TrimSpace(stringValue(profile["key"])) != ""
 }
 
 func (s *Service) deferLegacyProviderCredentialCleanup(provider, apiKey string) {

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { test } from 'node:test';
 
-const source = fs.readFileSync(new URL('../sta100-web/assets/app.js', import.meta.url), 'utf8');
+const source = fs.readFileSync(new URL('../a100-web/assets/app.js', import.meta.url), 'utf8');
 const refresh = source.slice(source.indexOf('function refreshMailAgentChat()'), source.indexOf('\nasync function loadMailAgentHistory()'));
 
 function runRefresh({ hidden = false, context = { kind: 'mail-agent' } } = {}) {

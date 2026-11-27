@@ -1,0 +1,6 @@
+{
+  "formatVersion": 1,
+  "enabled": true,
+  "checkpoints": { "toolTimeMs": 600000, "action": "notify-and-continue" },
+  "packageInstall": { "action": "confirm-once", "approvalTimeoutMs": 120000 }
+}

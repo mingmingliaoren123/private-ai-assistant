@@ -24,7 +24,7 @@ if [[ ! -f "$CONFIG_PATH" ]]; then
 JSON
 fi
 
-node - "$CONFIG_PATH" "$STATE_DIR" <<'NODE'
+node - "$CONFIG_PATH" "$STATE_DIR" "$(dirname "${BASH_SOURCE[0]}")/arm-execution-policy.cjs" <<'NODE'
 const fs=require('fs'), path=require('path'), p=process.argv[2];
 const c=JSON.parse(fs.readFileSync(p,'utf8'));
 c.gateway ??= {};
@@ -44,6 +44,8 @@ c.session.dmScope='per-account-channel-peer';
 // preserving an operator's explicit profile choice.
 c.tools ??= {};
 if (c.tools.profile == null) c.tools.profile='coding';
+// Seed native loop detection on ARM without changing explicit user settings.
+require(path.resolve(process.argv[4])).applyLoopDetection(c);
 const stateDir=path.resolve(process.argv[3]);
 const openclawRepo=process.env.OPENCLAW_REPO;
 const sta100Root=openclawRepo?path.resolve(path.dirname(openclawRepo)):'';
@@ -106,8 +108,10 @@ c.agents.defaults ??= {};
 // can be changed without touching Agent/channel code.
 c.agents.defaults.subagents ??= {};
 const armPolicyPath=process.env.A100_SUBAGENT_POLICY_PATH;
-let armPolicy={};
-try { if (armPolicyPath) armPolicy=JSON.parse(fs.readFileSync(armPolicyPath,'utf8')); } catch (_) {}
+let armPolicyRaw={};
+try { if (armPolicyPath) armPolicyRaw=JSON.parse(fs.readFileSync(armPolicyPath,'utf8')); } catch (_) {}
+const {policy:armPolicy,invalidFields:armPolicyInvalid}=require(path.resolve(process.argv[4])).normalizeSubagentPolicy(armPolicyRaw);
+if (process.arch==='arm64' && armPolicyInvalid.length) console.warn('[A100 ARM policy] Invalid fields use defaults: '+armPolicyInvalid.join(', '));
 if (process.arch==='arm64' && armPolicy && armPolicy.enabled!==false) {
   if (Number.isInteger(armPolicy.perAgentMaxChildren) && armPolicy.perAgentMaxChildren>0) c.agents.defaults.subagents.maxChildrenPerAgent=armPolicy.perAgentMaxChildren;
   if (Number.isInteger(armPolicy.maxSpawnDepth) && armPolicy.maxSpawnDepth>=0) c.agents.defaults.subagents.maxSpawnDepth=armPolicy.maxSpawnDepth;
@@ -165,7 +169,7 @@ MANIFEST_PATH="${OPENCLAW_AGENT_MANIFEST:-$STATE_DIR/agents.manifest.json}"
 if [[ -f "$MANIFEST_PATH" ]]; then
   node - "$MANIFEST_PATH" <<'NODE'
 const fs=require('fs'), path=process.argv[2];
-const instruction='You are the OpenClaw mail_reader Agent with normal OpenClaw capabilities plus the A100 mailbox adapter. Use a100_mail for registered accounts when appropriate. When the request permits internet search, use configured web_search or web_fetch tools for current public information, identify source URLs in the response, and explain clearly if the tool is unavailable. Search sent mail with mailbox=sent and query=ALL; retain mailbox=sent when reading a sent result. Ask for confirmation before sending mail. Never request or expose passwords or authorization codes in chat.';
+const instruction='You are the OpenClaw mail_reader Agent with normal OpenClaw capabilities plus the A100 mailbox adapter. Use a100_mail for registered accounts when appropriate. When the request permits internet search, use configured web_search or web_fetch tools for current public information, identify source URLs in the response, and explain clearly if the tool is unavailable. Search sent mail with mailbox=sent and query=ALL; retain mailbox=sent when reading a sent result. Always create an email draft first, even when the initial request says to send. Show the complete sender, To, Cc, subject, body and attachment names for review, then stop and wait. Only the user clicking Confirm send in A100 Email Agent may send the reviewed draft. Do not call send_confirmed or bypass confirmation with SMTP, shell commands, or another tool. If details change, create a new draft for confirmation. Never request or expose passwords or authorization codes in chat.';
 const document=JSON.parse(fs.readFileSync(path,'utf8'));
 if (!Array.isArray(document.agents)) process.exit(0);
 const agent=document.agents.find(value=>value && typeof value==='object' && value.id==='mail_reader');

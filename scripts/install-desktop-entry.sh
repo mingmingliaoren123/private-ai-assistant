@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LAUNCHER="$ROOT/scripts/launch-a100.sh"
 # When invoked from the source checkout, register the matching locally built
 # release rather than a source-tree helper. This keeps the desktop entry tied
-# to the exact portable runtime that contains sta100-web and OpenClaw.
+# to the exact portable runtime that contains a100-web and OpenClaw.
 if [[ ! -x "$ROOT/bin/a100-web" ]]; then
   case "$(uname -m)" in
     x86_64|amd64) candidate="$ROOT/release/sta100-dev-amd64" ;;

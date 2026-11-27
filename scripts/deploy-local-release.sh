@@ -10,7 +10,7 @@ GOARCH="${GOARCH:-arm64}"
 CUSTOMER_PROFILE="${A100_CUSTOMER_PROFILE:-anfu}"
 UPGRADE_LAUNCHER_INTERFACE=1
 
-STA100_WEB_DIR="$ROOT/sta100-web"
+A100_WEB_DIR="$ROOT/a100-web"
 ORCH_DIR="$ROOT/openclaw-orchestrator"
 # Platform-specific OpenClaw dependencies are kept outside the shared source
 # tree. Set this to a prepared node_modules directory for the target platform.
@@ -1461,8 +1461,8 @@ copy_runtime() {
   # (including its own .git directory). It is not part of the bundled runtime
   # and prevents rsync --delete from producing a clean release tree.
   rm -rf "$RELEASE_DIR/openclaw/workspace"
-  if [[ -f "$STA100_WEB_DIR/assets/NotoColorEmoji.ttf" ]]; then
-    cp "$STA100_WEB_DIR/assets/NotoColorEmoji.ttf" "$RELEASE_DIR/assets/NotoColorEmoji.ttf"
+  if [[ -f "$A100_WEB_DIR/assets/NotoColorEmoji.ttf" ]]; then
+    cp "$A100_WEB_DIR/assets/NotoColorEmoji.ttf" "$RELEASE_DIR/assets/NotoColorEmoji.ttf"
   fi
 	local profile_logo_source profile_icon_source profile_logo_asset profile_json
 	profile_logo_source="$(customer_profile_field logoSource)"
@@ -1486,17 +1486,29 @@ copy_runtime() {
   "$ROOT/scripts/patch-openclaw-token-plan-limit.sh" "$package_source"
   if [[ "$GOARCH" == arm64 ]]; then
     "$ROOT/scripts/patch-openclaw-arm-cli-startup.sh" "$package_source"
+    "$ROOT/scripts/patch-openclaw-openai-oauth-browser.sh" "$package_source"
   fi
   copy_tree_fast "$package_source" "$RELEASE_DIR/openclaw"
   mkdir -p "$RELEASE_DIR/openclaw/bin" "$RELEASE_DIR/openclaw/scripts"
   install -m 0755 "$ROOT/scripts/openclaw-runtime/openclaw" "$RELEASE_DIR/openclaw/bin/openclaw"
   install -m 0755 "$ROOT/scripts/openclaw-runtime/bootstrap-state.sh" "$RELEASE_DIR/openclaw/scripts/bootstrap-state.sh"
+  install -m 0644 "$ROOT/scripts/openclaw-runtime/arm-execution-policy.cjs" "$RELEASE_DIR/openclaw/scripts/arm-execution-policy.cjs"
+  install -m 0644 "$ROOT/scripts/openclaw-runtime/agent-execution-policy.cjs" "$RELEASE_DIR/openclaw/scripts/agent-execution-policy.cjs"
+  install -m 0644 "$ROOT/scripts/openclaw-runtime/arm-resource-notices.cjs" "$RELEASE_DIR/openclaw/scripts/arm-resource-notices.cjs"
+  install -m 0644 "$ROOT/scripts/openclaw-runtime/resource-choice-ui.js" "$RELEASE_DIR/openclaw/scripts/resource-choice-ui.js"
+  install -m 0644 "$ROOT/scripts/openclaw-runtime/request-diagnostics.cjs" "$RELEASE_DIR/openclaw/scripts/request-diagnostics.cjs"
+  install -m 0755 "$ROOT/scripts/openclaw-runtime/cpu-watch.cjs" "$RELEASE_DIR/openclaw/scripts/cpu-watch.cjs"
   install -m 0755 "$ROOT/scripts/logging.sh" "$RELEASE_DIR/scripts/logging.sh"
   install -m 0755 "$ROOT/scripts/run-with-logs.sh" "$RELEASE_DIR/scripts/run-with-logs.sh"
   install -m 0755 "$ROOT/scripts/collect-upgrade-diagnostics.sh" "$RELEASE_DIR/scripts/collect-upgrade-diagnostics.sh"
+  install -m 0755 "$ROOT/scripts/openai-oauth-browser.sh" "$RELEASE_DIR/scripts/openai-oauth-browser.sh"
   install -m 0644 "$ROOT/config/upgrade-trusted-keys.json" "$RELEASE_DIR/runtime/upgrade-trusted-keys.json"
   install -m 0644 "$ROOT/config/managed-agent-plugins.json" "$RELEASE_DIR/runtime/managed-agent-plugins.json"
   install -m 0644 "$ROOT/config/arm-subagent-policy.json" "$RELEASE_DIR/runtime/arm-subagent-policy.json"
+  install -m 0644 "$ROOT/config/arm-execution-policy.json" "$RELEASE_DIR/runtime/arm-execution-policy.json"
+  install -m 0644 "$ROOT/config/agent-execution-policy.json" "$RELEASE_DIR/runtime/agent-execution-policy.json"
+  install -m 0644 "$ROOT/config/arm-resource-notices.json" "$RELEASE_DIR/runtime/arm-resource-notices.json"
+  install -m 0644 "$ROOT/config/cpu-watch.json" "$RELEASE_DIR/runtime/cpu-watch.json"
   local node_modules_source="${OPENCLAW_NODE_MODULES_DIR:-}"
   if [[ -z "$node_modules_source" ]]; then
     local prepared_node_modules="$ROOT/.deps/openclaw/linux-$GOARCH"
@@ -1522,6 +1534,15 @@ copy_runtime() {
   require_file "$ROOT/scripts/patch-openclaw-arm-subagent-policy.sh"
   "$ROOT/scripts/patch-openclaw-arm-subagent-policy.sh" "$RELEASE_DIR/openclaw"
   "$ROOT/scripts/patch-openclaw-log-retention.sh" "$RELEASE_DIR/openclaw"
+  bash "$ROOT/scripts/patch-openclaw-agent-execution-policy.sh" "$RELEASE_DIR/openclaw"
+  bash "$ROOT/scripts/patch-openclaw-resource-notices.sh" "$RELEASE_DIR/openclaw"
+  bash "$ROOT/scripts/patch-openclaw-request-diagnostics.sh" "$RELEASE_DIR/openclaw"
+  if [[ "$GOARCH" == arm64 ]]; then
+    require_file "$ROOT/scripts/patch-openclaw-arm-execution-policy.sh"
+    bash "$ROOT/scripts/patch-openclaw-arm-execution-policy.sh" "$RELEASE_DIR/openclaw"
+    require_file "$ROOT/scripts/patch-openclaw-openai-oauth-browser.sh"
+    "$ROOT/scripts/patch-openclaw-openai-oauth-browser.sh" "$RELEASE_DIR/openclaw"
+  fi
 
   # Only the requested external channels are materialized in the release.
   # MiniMax, DeepSeek, and Telegram are compiled into OpenClaw 2026.6.8 under
@@ -1579,6 +1600,19 @@ copy_runtime() {
 	printf '%s\n' "$channel_cache_key" > "$channel_cache_key_file"
 	done
 	rm -rf "$channel_staging_dir"
+  # Preserve WeChat's actual reply separately from its quoted display body.
+  # Resource choices must never authorize work using a quoted old warning.
+  require_file "$ROOT/scripts/patch-weixin-resource-choice.sh"
+  bash "$ROOT/scripts/patch-weixin-resource-choice.sh" "$preinstalled_channel_dir/openclaw-weixin"
+  (
+    cd "$preinstalled_channel_dir/openclaw-weixin"
+    rm -f .sta100-package-fingerprint
+    find . -type f ! -name '.sta100-package-fingerprint' -print0 \
+      | sort -z \
+      | xargs -0 sha256sum \
+      | sha256sum \
+      | awk '{print $1}' > .sta100-package-fingerprint
+  )
   # Keep the OpenClaw 2026.6.8 WhatsApp login alive on slow devices, use the
   # live WhatsApp Web protocol for pairing, and retain actionable failures.
   require_file "$ROOT/scripts/patch-openclaw-whatsapp-login-ttl.sh"
@@ -1646,29 +1680,29 @@ copy_runtime() {
 
 build_binaries() {
   mkdir -p "$RELEASE_DIR/bin"
-  (cd "$STA100_WEB_DIR" && CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "$RELEASE_DIR/bin/a100-log" ./cmd/a100-log)
-  (cd "$STA100_WEB_DIR" && CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "$RELEASE_DIR/bin/a100-upgrade-helper" ./cmd/a100-upgrade-helper)
-  (cd "$STA100_WEB_DIR" && CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "$RELEASE_DIR/bin/a100-upgrade-authorize" ./cmd/a100-upgrade-authorize)
+  (cd "$A100_WEB_DIR" && CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "$RELEASE_DIR/bin/a100-log" ./cmd/a100-log)
+  (cd "$A100_WEB_DIR" && CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "$RELEASE_DIR/bin/a100-upgrade-helper" ./cmd/a100-upgrade-helper)
+  (cd "$A100_WEB_DIR" && CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "$RELEASE_DIR/bin/a100-upgrade-authorize" ./cmd/a100-upgrade-authorize)
   if [[ "${STA100_DEPLOY_SKIP_BUILD:-0}" == "1" ]]; then
     echo "skipping Go build (using existing binaries)"
-    require_file "$STA100_WEB_DIR/sta100-web"
+    require_file "$A100_WEB_DIR/a100-web"
     if command -v file >/dev/null 2>&1; then
       local binary_info
-      binary_info="$(file -b "$STA100_WEB_DIR/sta100-web")"
+      binary_info="$(file -b "$A100_WEB_DIR/a100-web")"
       case "$GOARCH" in
-        arm64|aarch64) grep -Eq 'ARM aarch64' <<<"$binary_info" || { echo "existing sta100-web is not ARM64: $binary_info" >&2; exit 1; } ;;
-        amd64|x86_64) grep -Eq 'x86-64' <<<"$binary_info" || { echo "existing sta100-web is not amd64: $binary_info" >&2; exit 1; } ;;
+        arm64|aarch64) grep -Eq 'ARM aarch64' <<<"$binary_info" || { echo "existing a100-web is not ARM64: $binary_info" >&2; exit 1; } ;;
+        amd64|x86_64) grep -Eq 'x86-64' <<<"$binary_info" || { echo "existing a100-web is not amd64: $binary_info" >&2; exit 1; } ;;
       esac
     fi
-    cp "$STA100_WEB_DIR/sta100-web" "$RELEASE_DIR/bin/a100-web"
+    cp "$A100_WEB_DIR/a100-web" "$RELEASE_DIR/bin/a100-web"
     chmod +x "$RELEASE_DIR/bin/a100-web"
     return 0
   fi
-  echo "building sta100-web..."
+  echo "building a100-web..."
   mkdir -p "$RELEASE_DIR/bin"
   local build_version="$PROJECT_VERSION"
   local build_time="${A100_BUILD_TIME:-$(date -Iseconds)}"
-  (cd "$STA100_WEB_DIR" && CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w -X=main.appVersion=$build_version -X=main.appBuildTime=$build_time" -o "$RELEASE_DIR/bin/a100-web" .)
+  (cd "$A100_WEB_DIR" && CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w -X=main.appVersion=$build_version -X=main.appBuildTime=$build_time" -o "$RELEASE_DIR/bin/a100-web" .)
 }
 
 write_installation_identity() {
@@ -1748,7 +1782,7 @@ start_deployed() {
   fi
 }
 
-require_file "$STA100_WEB_DIR/go.mod"
+require_file "$A100_WEB_DIR/go.mod"
 require_file "$ROOT/scripts/openclaw-runtime/openclaw"
 validate_customer_profile
 

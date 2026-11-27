@@ -197,8 +197,8 @@ func TestAddedProvidersSaveRoundTripAndDeleteWithoutChangingExistingConfig(t *te
 			service := New(Config{ConfigPath: configPath})
 			snapshot := service.ModelSnapshot()
 			// The operator-owned DeepSeek custom model must remain in addition
-			// to the 228 fixed models.
-			if len(snapshot.CatalogModels) != 229 || len(snapshot.ConfiguredModels) != len(selected) {
+			// to the fixed catalog, including newly supported providers.
+			if len(snapshot.CatalogModels) != len(fixedModelCatalog)+1 || len(snapshot.ConfiguredModels) != len(selected) {
 				t.Fatalf("unexpected catalog/configured counts: %d/%d", len(snapshot.CatalogModels), len(snapshot.ConfiguredModels))
 			}
 			seen := map[string]bool{}

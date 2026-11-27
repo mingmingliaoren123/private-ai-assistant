@@ -1,0 +1,18 @@
+{
+  "formatVersion": 1,
+  "enabled": true,
+  "architectures": ["arm64"],
+  "memoryWarningPercent": 75,
+  "memoryCriticalPercent": 85,
+  "minimumAvailableBytes": 314572800,
+  "diskWarningPercent": 85,
+  "sampleIntervalSeconds": 30,
+  "repeatNoticeSeconds": 600,
+  "notificationRetrySeconds": 30,
+  "notificationMaxAttempts": 3,
+  "notificationTimeoutSeconds": 2,
+  "choiceTimeoutSeconds": 600,
+  "maximumPendingChoices": 64,
+  "maximumPendingBytes": 4194304,
+  "maximumTaskBytes": 1048576
+}

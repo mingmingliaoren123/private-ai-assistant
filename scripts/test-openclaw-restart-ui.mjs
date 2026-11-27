@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { test } from 'node:test';
 
-const source = fs.readFileSync(new URL('../sta100-web/assets/app.js', import.meta.url), 'utf8');
+const source = fs.readFileSync(new URL('../a100-web/assets/app.js', import.meta.url), 'utf8');
 const sync = source.slice(source.indexOf('function syncOpenClawGatePrompt()'), source.indexOf('\nasync function loadOpenClawModels('));
 
 function runPrompt({ gatewayState = '', manualRestarting = false, modelSyncing = false } = {}) {

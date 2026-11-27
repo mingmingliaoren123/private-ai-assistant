@@ -9,6 +9,8 @@
   "memoryPausePercent": 75,
   "memoryRejectPercent": 85,
   "minimumAvailableBytes": 314572800,
-  "heavyTaskSerial": true,
-  "reclaimOrphans": true
+  "diskWarningPercent": 85,
+  "notificationRetrySeconds": 30,
+  "notificationMaxAttempts": 3,
+  "notificationTimeoutSeconds": 2
 }

@@ -74,7 +74,7 @@ systemd 使用 `PassEnvironment=A100_RESTORE_OWNER_PID`，仅在还原启动期�
 cd openclaw-orchestrator
 ../.tools/go/bin/go test ./...
 ../.tools/go/bin/go test -race ./orchestrator -run 'TestRecovery|TestRestore|TestBuiltinMemory|Test.*Deferred' -count=1
-cd ../sta100-web
+cd ../a100-web
 ../.tools/go/bin/go test ./...
 cd ..
 node --test scripts/test-openclaw-recovery.mjs

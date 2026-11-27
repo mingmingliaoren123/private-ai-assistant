@@ -60,10 +60,10 @@
 ### 2.1 请求入口
 
 - API 根路径：`/api/v1`。
-- Web/API 主要入口：`sta100-web/app_api.go`、`sta100-web/main.go`。
-- 邮箱智能体：`sta100-web/mail_agent.go`、`sta100-web/email_delivery.go`、`sta100-web/attachments.go`。
-- 模型原生流程：`sta100-web/model_native_flow.go`、`sta100-web/retained_api.go`。
-- 前端页面及交互：`sta100-web/assets/app.js`。
+- Web/API 主要入口：`a100-web/app_api.go`、`a100-web/main.go`。
+- 邮箱智能体：`a100-web/mail_agent.go`、`a100-web/email_delivery.go`、`a100-web/attachments.go`。
+- 模型原生流程：`a100-web/model_native_flow.go`、`a100-web/retained_api.go`。
+- 前端页面及交互：`a100-web/assets/app.js`。
 - OpenClaw 编排器：`openclaw-orchestrator/orchestrator/`。
 
 ### 2.2 所有权分层
@@ -948,13 +948,13 @@ mail_rag_items
 
 ## 15. 当前源码索引（用于核对，不要求照搬路径）
 
-- API 分发：`sta100-web/app_api.go`、`sta100-web/main.go`
-- 前端：`sta100-web/assets/app.js`
-- 模型：`sta100-web/model_native_flow.go`、`sta100-web/retained_api.go`
-- 邮箱智能体：`sta100-web/mail_agent.go`
-- SMTP/邮件投递：`sta100-web/email_delivery.go`
-- 附件：`sta100-web/attachments.go`
-- 数据存储：`sta100-web/app_store.go`
+- API 分发：`a100-web/app_api.go`、`a100-web/main.go`
+- 前端：`a100-web/assets/app.js`
+- 模型：`a100-web/model_native_flow.go`、`a100-web/retained_api.go`
+- 邮箱智能体：`a100-web/mail_agent.go`
+- SMTP/邮件投递：`a100-web/email_delivery.go`
+- 附件：`a100-web/attachments.go`
+- 数据存储：`a100-web/app_store.go`
 - OpenClaw 模型编排：`openclaw-orchestrator/orchestrator/model_config_native.go`
 - OpenClaw 服务/操作锁：`openclaw-orchestrator/orchestrator/service.go`、`gateway_operation.go`
 - 通道插件和运行时：`openclaw-orchestrator/orchestrator/plugins.go`、`channel_runtime.go`

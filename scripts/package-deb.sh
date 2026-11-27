@@ -382,7 +382,7 @@ else
   echo "warning: no desktop user was detected; gateway will run as root. Re-run install-autostart with STA100_SERVICE_USER=<user> after logging in." >&2
 fi
 
-# Only the OpenClaw gateway starts at boot. sta100-web remains on-demand.
+# Only the OpenClaw gateway starts at boot. a100-web remains on-demand.
 # Do not leave dpkg half-configured in a chroot where systemd is unavailable.
 if command -v systemctl >/dev/null 2>&1 && systemctl show-environment >/dev/null 2>&1; then
   A100_RUNTIME_ROOT="$APP_ROOT" A100_UPGRADE_HELPER="/usr/libexec/a100-private-ai-assistant/a100-upgrade-helper" STA100_SERVICE_USER="$service_user" /usr/libexec/a100-private-ai-assistant/a100-runtime-launcher install-autostart \
