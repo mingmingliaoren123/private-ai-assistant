@@ -39,7 +39,12 @@ func seedDraftAccount(t *testing.T, api *businessAPI, port int) {
 
 func createTestDraft(t *testing.T, api *businessAPI) string {
 	t.Helper()
-	body := `{"action":"draft","accountId":"sender","to":["to@example.com"],"cc":["cc@example.com"],"subject":"Review me","body":"` + strings.Repeat("complete body ", 80) + `"}`
+	return createTestDraftRevision(t, api, "")
+}
+
+func createTestDraftRevision(t *testing.T, api *businessAPI, previous string) string {
+	t.Helper()
+	body := `{"action":"draft","accountId":"sender","to":["to@example.com"],"cc":["cc@example.com"],"subject":"Review me","body":"` + strings.Repeat("complete body ", 80) + `","confirmationToken":"` + previous + `"}`
 	rec := draftTestRequest(api, "POST", "/api/v1/mail-agent/tool", body, false)
 	if rec.Code != 200 {
 		t.Fatalf("draft: %d %s", rec.Code, rec.Body.String())
@@ -176,7 +181,10 @@ func TestMailDraftConfirmedSendIsSingleUse(t *testing.T) {
 			}
 		}
 	}()
-	id := createTestDraft(t, api)
+	original := createTestDraft(t, api)
+	id := createTestDraftRevision(t, api, original)
+	// Even identical recipients and content do not link separate emails.
+	unrelated := createTestDraft(t, api)
 	response := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response <- draftTestRequest(api, "POST", "/api/v1/mail-agent/drafts/"+id+"/send", `{"confirmed":true}`, true)
@@ -187,10 +195,12 @@ func TestMailDraftConfirmedSendIsSingleUse(t *testing.T) {
 		t.Fatal("SMTP did not start")
 	}
 	duplicate := draftTestRequest(api, "POST", "/api/v1/mail-agent/drafts/"+id+"/send", `{"confirmed":true}`, true)
+	oldRevision := draftTestRequest(api, "POST", "/api/v1/mail-agent/drafts/"+original+"/send", `{"confirmed":true}`, true)
+	newRevision := draftTestRequest(api, "POST", "/api/v1/mail-agent/tool", `{"action":"draft","accountId":"sender","to":["to@example.com"],"subject":"Changed","body":"Changed","confirmationToken":"`+id+`"}`, false)
 	cancel := draftTestRequest(api, "DELETE", "/api/v1/mail-agent/drafts/"+id, "", true)
 	close(release)
-	if duplicate.Code != 409 || cancel.Code != 409 {
-		t.Fatalf("concurrent send/cancel = %d/%d", duplicate.Code, cancel.Code)
+	if duplicate.Code != 409 || oldRevision.Code != 409 || newRevision.Code != 409 || cancel.Code != 409 {
+		t.Fatalf("concurrent send/revision/cancel = %d/%d/%d/%d", duplicate.Code, oldRevision.Code, newRevision.Code, cancel.Code)
 	}
 	rec := <-response
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"sent":true`) {
@@ -202,6 +212,24 @@ func TestMailDraftConfirmedSendIsSingleUse(t *testing.T) {
 	if deliveries.Load() != 1 {
 		t.Fatalf("deliveries=%d", deliveries.Load())
 	}
+	var result struct {
+		Removed []string `json:"removedDraftIds"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || len(result.Removed) != 2 {
+		t.Fatalf("removed revisions: %s, %v", rec.Body.String(), err)
+	}
+	for _, removed := range []string{original, id} {
+		if _, found := api.mailAgent.drafts[removed]; found {
+			t.Fatal("sent revision remains pending")
+		}
+	}
+	if _, found := api.mailAgent.drafts[unrelated]; !found {
+		t.Fatal("unrelated draft removed")
+	}
+	listed := draftTestRequest(api, "GET", "/api/v1/mail-agent/drafts", "", false)
+	if strings.Contains(listed.Body.String(), original) || strings.Contains(listed.Body.String(), id) || !strings.Contains(listed.Body.String(), unrelated) {
+		t.Fatalf("reopened draft list: %s", listed.Body.String())
+	}
 	rec = draftTestRequest(api, "POST", "/api/v1/mail-agent/drafts/"+id+"/send", `{"confirmed":true}`, true)
 	if rec.Code != 400 {
 		t.Fatalf("replay=%d", rec.Code)
@@ -211,7 +239,9 @@ func TestMailDraftConfirmedSendIsSingleUse(t *testing.T) {
 func TestMailDraftUncertainSendIsNotRetried(t *testing.T) {
 	api := testMailAgentAPI(t)
 	seedDraftAccount(t, api, 1)
-	id := createTestDraft(t, api)
+	original := createTestDraft(t, api)
+	id := createTestDraftRevision(t, api, original)
+	unrelated := createTestDraft(t, api)
 	rec := draftTestRequest(api, http.MethodPost, "/api/v1/mail-agent/drafts/"+id+"/send", `{"confirmed":true}`, true)
 	if rec.Code != 502 || !strings.Contains(rec.Body.String(), "MAIL_SEND_UNCERTAIN") {
 		t.Fatalf("failed send: %d %s", rec.Code, rec.Body.String())
@@ -219,5 +249,29 @@ func TestMailDraftUncertainSendIsNotRetried(t *testing.T) {
 	rec = draftTestRequest(api, http.MethodPost, "/api/v1/mail-agent/drafts/"+id+"/send", `{"confirmed":true}`, true)
 	if rec.Code != 400 {
 		t.Fatalf("uncertain send replay=%d", rec.Code)
+	}
+	if _, found := api.mailAgent.drafts[original]; found {
+		t.Fatal("uncertain send retained an old revision that could be resent")
+	}
+	if _, found := api.mailAgent.drafts[unrelated]; !found {
+		t.Fatal("uncertain send removed unrelated mail")
+	}
+}
+
+func TestMailDraftInvalidRevisionLeavesPendingMailIntact(t *testing.T) {
+	api := testMailAgentAPI(t)
+	seedDraftAccount(t, api, 1)
+	id := createTestDraft(t, api)
+	for _, previous := range []string{"missing", "other-account"} {
+		if previous == "other-account" {
+			api.mailAgent.drafts[previous] = mailDraft{AccountID: "other", Expires: time.Now().Add(time.Minute)}
+		}
+		rec := draftTestRequest(api, "POST", "/api/v1/mail-agent/tool", `{"action":"draft","accountId":"sender","to":["to@example.com"],"subject":"Changed","body":"Changed","confirmationToken":"`+previous+`"}`, false)
+		if rec.Code != 400 {
+			t.Fatalf("invalid revision=%d: %s", rec.Code, rec.Body.String())
+		}
+		if _, found := api.mailAgent.drafts[id]; !found {
+			t.Fatal("invalid revision removed original draft")
+		}
 	}
 }

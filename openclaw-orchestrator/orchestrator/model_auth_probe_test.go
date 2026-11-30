@@ -13,7 +13,7 @@ import (
 )
 
 func TestNativeModelProbeUsesIsolatedConfigAndChecksSelectedModel(t *testing.T) {
-	for _, model := range []string{"openai/gpt-5.5", "openai/gpt-5.4-mini"} {
+	for _, model := range []string{"openai/gpt-5.5", "openai/gpt-5.4-mini", "openai/gpt-6.1-terra"} {
 		t.Run(model, func(t *testing.T) {
 			root := t.TempDir()
 			config := modelMutationTestConfig()
@@ -49,6 +49,14 @@ func TestNativeModelProbeUsesIsolatedConfigAndChecksSelectedModel(t *testing.T) 
 			}
 			providersBefore, _ := json.Marshal(config["models"])
 			providersAfter, _ := json.Marshal(observed["models"])
+			if model == "openai/gpt-6.1-terra" {
+				providers := nestedObject(t, nestedObject(t, observed, "models"), "providers")
+				if findConfiguredProviderModelForTest(providers, "openai", "gpt-6.1-terra") == nil {
+					t.Fatal("unsaved Terra probe lacks native model definition")
+				}
+				delete(providers, "openai")
+				providersAfter, _ = json.Marshal(observed["models"])
+			}
 			if string(providersBefore) != string(providersAfter) {
 				t.Fatal("probe changed provider settings or credentials")
 			}

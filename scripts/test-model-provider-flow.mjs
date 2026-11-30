@@ -83,6 +83,20 @@ test('model dialog labels and OAuth instructions match the selected language', (
   }
 });
 
+test('Terra selection explains account access in both languages without changing existing models', () => {
+  for (const lang of ['zh', 'en']) {
+    const context = sandbox(lang);
+    context.state.modelDraftKey = 'openai/gpt-6.1-terra';
+    context.modelsForProvider = () => [{key:'openai/gpt-6.1-terra',name:'GPT-6.1 Terra'}, {key:'openai/gpt-5.5',name:'GPT-5.5'}];
+    const html = context.renderModelConfigurationForm();
+    assert.match(html, /value="openai\/gpt-6.1-terra" selected/);
+    assert.ok(html.includes(lang === 'zh' ? '当前账号的模型权限' : 'your account’s model access'));
+    if (lang === 'en') assert.doesNotMatch(html, /[\u3400-\u9fff]/);
+    context.state.modelDraftKey = 'openai/gpt-5.5';
+    assert.doesNotMatch(context.renderModelConfigurationForm(), /当前账号的模型权限|your account’s model access/);
+  }
+});
+
 test('providers requiring external authentication show instructions and prevent credential entry', () => {
   const context = sandbox();
   for (const provider of ['claude-cli', 'github-copilot']) {

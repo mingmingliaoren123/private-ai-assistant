@@ -199,21 +199,22 @@ type ProviderStatus struct {
 
 type Model struct {
 	// Native transport metadata for added providers; never exposed as state.
-	Reasoning       bool           `json:"-"`
-	Compat          map[string]any `json:"-"`
-	Key             string         `json:"key"`
-	Name            string         `json:"name"`
-	Input           string         `json:"input"`
-	ContextWindow   int            `json:"contextWindow"`
-	MaxTokens       int            `json:"maxTokens,omitempty"`
-	Local           bool           `json:"local"`
-	Available       bool           `json:"available"`
-	Source          string         `json:"source,omitempty"`
-	Tags            []string       `json:"tags"`
-	Missing         bool           `json:"missing"`
-	LastTestStatus  string         `json:"lastTestStatus,omitempty"`
-	LastTestMessage string         `json:"lastTestMessage,omitempty"`
-	LastTestAt      string         `json:"lastTestAt,omitempty"`
+	Reasoning        bool           `json:"-"`
+	Compat           map[string]any `json:"-"`
+	ThinkingLevelMap map[string]any `json:"-"`
+	Key              string         `json:"key"`
+	Name             string         `json:"name"`
+	Input            string         `json:"input"`
+	ContextWindow    int            `json:"contextWindow"`
+	MaxTokens        int            `json:"maxTokens,omitempty"`
+	Local            bool           `json:"local"`
+	Available        bool           `json:"available"`
+	Source           string         `json:"source,omitempty"`
+	Tags             []string       `json:"tags"`
+	Missing          bool           `json:"missing"`
+	LastTestStatus   string         `json:"lastTestStatus,omitempty"`
+	LastTestMessage  string         `json:"lastTestMessage,omitempty"`
+	LastTestAt       string         `json:"lastTestAt,omitempty"`
 }
 
 type Models struct {
@@ -1363,6 +1364,24 @@ func (s *Service) ProbeProviderAuth(ctx context.Context, provider, modelID strin
 	defaults["model"] = map[string]any{"primary": modelID}
 	ensureObject(defaults, "models")[modelID] = map[string]any{}
 	clearMainAgentModelOverride(agents)
+	// Terra is newer than the pinned runtime's catalog. A test before Save
+	// needs its definition too, but only inside this disposable snapshot.
+	if modelID == "openai/gpt-6.1-terra" {
+		providers := ensureObject(ensureObject(config, "models"), "providers")
+		providerConfig := ensureObject(providers, provider)
+		ensureFixedProviderConfig(providerConfig, provider)
+		rows, _ := providerConfig["models"].([]any)
+		found := false
+		for _, row := range rows {
+			entry, _ := row.(map[string]any)
+			if stringValue(entry["id"]) == ModelRequestID(modelID) {
+				found = true
+			}
+		}
+		if !found {
+			providerConfig["models"] = append(rows, configuredCatalogModel(modelID))
+		}
+	}
 	data, err := json.Marshal(config)
 	if err != nil {
 		return ErrInvalidResponse
@@ -2712,6 +2731,9 @@ func configuredCatalogModel(modelID string) map[string]any {
 	if fixedProviderConfigs[provider].NativeModelMetadata {
 		entry["input"] = strings.Split(model.Input, "+")
 		entry["contextWindow"] = model.ContextWindow
+		if model.ThinkingLevelMap != nil {
+			entry["thinkingLevelMap"] = model.ThinkingLevelMap
+		}
 		if model.Compat != nil {
 			entry["compat"] = model.Compat
 		}

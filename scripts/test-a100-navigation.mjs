@@ -13,7 +13,7 @@ const providers=[...new Set(catalogModels.map(model=>model.key.split('/')[0]))].
 test('A100 current pages and dialogs survive business-page removal in both languages',async()=>{
  const browser=await chromium.launch({executablePath:process.env.A100_TEST_CHROME||'/usr/bin/google-chrome',headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
  try {for(const lang of ['en','zh']){
-  const page=await browser.newPage();const errors=[],requests=[];let draft=null,approvalRelease=null,approvalFails=false;
+  const page=await browser.newPage();const errors=[],requests=[];let draft=null,previousDraft=null,approvalRelease=null,approvalFails=false;
   page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(lang=>localStorage.setItem('a100-lang',lang),lang);
   await page.route('http://a100.test/**',async route=>{
@@ -38,12 +38,16 @@ test('A100 current pages and dialogs survive business-page removal in both langu
     else if(p==='/api/v1/mail-agent/chat'){
       const message=JSON.parse(request.postData()).message;
       if(message==='Draft an email'||message==='起草邮件')draft={id:'draft-fixture',from:'sender@example.com',to:['to@example.com'],cc:['cc@example.com'],subject:'Review this email',body:'Full body\n<not-html>\n'+('A'.repeat(600)),attachments:[{name:'report.txt'}],expiresAt:new Date(Date.now()+600000).toISOString()};
+      if(message==='Revise the email'||message==='修改邮件'){
+        previousDraft={...draft,id:'draft-previous'};
+        draft={...draft,body:'Revised body'};
+      }
       data={text:'Fixture reply'};
     }
-    else if(p==='/api/v1/mail-agent/drafts')data={drafts:draft?[draft]:[]};
+    else if(p==='/api/v1/mail-agent/drafts')data={drafts:[previousDraft,draft].filter(Boolean)};
     else if(p==='/api/v1/mail-agent/drafts/draft-fixture/send'){
       assert.deepEqual(JSON.parse(request.postData()),{confirmed:true});
-      await new Promise(resolve=>setTimeout(resolve,50));draft=null;data={sent:true};
+      await new Promise(resolve=>setTimeout(resolve,50));draft=null;previousDraft=null;data={sent:true,removedDraftIds:['draft-fixture','draft-previous']};
     }
     else if(p==='/api/v1/mail-agent/drafts/draft-fixture'&&request.method()==='DELETE'){draft=null;data={cancelled:true};}
     else if(p==='/api/v1/system/health')data={build:{version:'1.0.0'},runtime:{archLabel:'ARM'}};
@@ -181,10 +185,22 @@ test('A100 current pages and dialogs survive business-page removal in both langu
   await page.locator('[data-action="open-mail-agent"]').click();
   await card.waitFor();
   assert.equal(requests.filter(r=>r.path.endsWith('/send')).length,0);
-  await page.evaluate(()=>{const button=document.querySelector('[data-action="confirm-mail-draft"]');button.click();button.click();});
-  await card.waitFor({state:'detached'});
+  await page.evaluate(message=>sendMailAgentMessage(message),lang==='en'?'Revise the email':'修改邮件');
+  assert.equal(await card.count(),2);
+  await page.evaluate(()=>{const button=document.querySelector('[data-action="confirm-mail-draft"][data-id="draft-fixture"]');button.click();button.click();});
+  await page.waitForFunction(()=>document.querySelectorAll('.mail-draft-card').length===0);
   assert.equal(requests.filter(r=>r.path.endsWith('/send')).length,1);
-  assert.match(await page.locator('#mailChatMessages').innerText(),lang==='en'?/accepted by the SMTP/:/SMTP 服务接收/);
+  const sentText=await page.locator('#mailChatMessages .message').last().innerText();
+  assert.match(sentText,lang==='en'?/✅ Email sent/:/✅ 邮件已发送/);
+  assert.match(sentText,lang==='en'?/To: to@example.com/:/收件人：to@example.com/);
+  assert.match(sentText,lang==='en'?/Subject: Review this email/:/主题：Review this email/);
+  assert.match(sentText,lang==='en'?/Delivery to the recipient is not yet confirmed\. Please do not resend\./:/实际送达以收件方收信情况为准，请勿重复发送。/);
+  if(lang==='en')assert.doesNotMatch(sentText,/[\u3400-\u9fff]/);
+  await page.evaluate(()=>closeModal());
+  await page.locator('[data-action="open-mail-agent"]').click();
+  await page.evaluate(()=>loadMailDrafts());
+  assert.equal(await card.count(),0);
+  assert.equal(requests.filter(r=>r.path.endsWith('/send')).length,1);
   await page.evaluate(()=>closeModal());
   await page.evaluate(()=>setPage('upgrade'));
   await page.locator('[data-action="offline-upgrade"]').click();

@@ -17,6 +17,33 @@ func (m *mailAgentService) pruneMailDraftsLocked() {
 	}
 }
 
+func mailDraftGroup(id string, draft mailDraft) string {
+	if draft.GroupID != "" {
+		return draft.GroupID
+	}
+	return id
+}
+
+func (m *mailAgentService) mailDraftGroupSendingLocked(group string) bool {
+	for id, draft := range m.drafts {
+		if mailDraftGroup(id, draft) == group && draft.Sending {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *mailAgentService) removeMailDraftGroupLocked(group string) []string {
+	var removed []string
+	for id, draft := range m.drafts {
+		if mailDraftGroup(id, draft) == group {
+			delete(m.drafts, id)
+			removed = append(removed, id)
+		}
+	}
+	return removed
+}
+
 func mailDraftView(id string, d mailDraft) map[string]any {
 	return map[string]any{"id": id, "accountId": d.AccountID, "from": d.From, "to": d.To, "cc": d.Cc, "subject": d.Subject, "body": d.Body, "attachments": mailDraftAttachmentSummary(d.Attachments), "expiresAt": d.Expires.UTC().Format(time.RFC3339), "sending": d.Sending}
 }
@@ -78,7 +105,8 @@ func (a *businessAPI) mailDraftRouter(w http.ResponseWriter, r *http.Request, pa
 		writeAPIError(w, 400, "MAIL_CONFIRMATION_INVALID", "发送确认已过期或无效，请重新生成草稿")
 		return
 	}
-	if draft.Sending {
+	group := mailDraftGroup(id, draft)
+	if a.mailAgent.mailDraftGroupSendingLocked(group) {
 		a.mailAgent.mu.Unlock()
 		writeAPIError(w, 409, "MAIL_SEND_IN_PROGRESS", "邮件正在发送，请勿重复操作")
 		return
@@ -93,7 +121,7 @@ func (a *businessAPI) mailDraftRouter(w http.ResponseWriter, r *http.Request, pa
 		a.mailAgent.mu.Lock()
 		defer a.mailAgent.mu.Unlock()
 		if attempted {
-			delete(a.mailAgent.drafts, id)
+			a.mailAgent.removeMailDraftGroupLocked(group)
 		} else {
 			draft.Sending = false
 			a.mailAgent.drafts[id] = draft
@@ -140,5 +168,9 @@ func (a *businessAPI) mailDraftRouter(w http.ResponseWriter, r *http.Request, pa
 		writeAPIError(w, 502, "MAIL_SEND_UNCERTAIN", "发送未能确认完成，请先检查邮箱的已发送记录及收件情况，再决定是否重新起草；系统不会自动重发")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"sent": true, "accountId": account.ID, "deliveryStatus": "accepted_by_smtp", "messageId": delivery.MessageID})
+	// Remove before responding so a concurrent refresh cannot reload old revisions.
+	a.mailAgent.mu.Lock()
+	removed := a.mailAgent.removeMailDraftGroupLocked(group)
+	a.mailAgent.mu.Unlock()
+	writeJSON(w, 200, map[string]any{"sent": true, "accountId": account.ID, "deliveryStatus": "accepted_by_smtp", "messageId": delivery.MessageID, "removedDraftIds": removed})
 }

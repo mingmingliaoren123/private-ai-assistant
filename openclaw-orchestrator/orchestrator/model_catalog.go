@@ -59,6 +59,13 @@ var fixedModelCatalog = []Model{
 	{Key: "google/gemini-3.1-flash-lite", Name: "Gemini 3.1 Flash Lite", Input: "text+image", ContextWindow: 1048576, MaxTokens: 65536, Reasoning: true},
 	{Key: "google/gemini-3-flash-preview", Name: "Gemini 3 Flash Preview", Input: "text+image", ContextWindow: 1048576, MaxTokens: 65536, Reasoning: true},
 	{Key: "openai/gpt-5.5", Name: "GPT-5.5", Input: "text+image", ContextWindow: 400000, MaxTokens: 128000, Reasoning: true},
+	// Explicit custom-model metadata for the pinned 2026.6.8 runtime; this does
+	// not change its built-in catalog or upgrade the OpenClaw package.
+	// https://developers.openai.com/api/docs/models/gpt-6.1-terra
+	// The legacy "minimal" level is not accepted by Terra. The runtime maps
+	// "max" through xhigh, so expose only the faithfully representable levels.
+	{Key: "openai/gpt-6.1-terra", Name: "GPT-6.1 Terra", Input: "text+image", ContextWindow: 1050000, MaxTokens: 128000, Reasoning: true,
+		ThinkingLevelMap: map[string]any{"off": "none", "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": nil}},
 	{Key: "openai/gpt-5.4-mini", Name: "GPT-5.4 mini", Input: "text+image", ContextWindow: 128000, MaxTokens: 65536, Reasoning: true},
 	{Key: "openai/gpt-5.4-nano", Name: "GPT-5.4 nano", Input: "text+image", ContextWindow: 128000, MaxTokens: 32768, Reasoning: true},
 	{Key: "openai/chat-latest", Name: "ChatGPT Instant (latest alias)", Input: "text", ContextWindow: 128000, MaxTokens: 65536, Reasoning: true, Tags: []string{"moving_alias"}},

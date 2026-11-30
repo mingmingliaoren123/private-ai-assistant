@@ -3037,7 +3037,9 @@ function renderModelConfigurationForm() {
     return `<option value="${escapeAttr(provider)}" ${provider===selectedProvider?'selected':''}>${escapeHTML(providerDisplayName(provider))}${suffix}</option>`;
   }).join('');
   const modelOptions = providerModels.map(model => `<option value="${escapeAttr(model.key)}" ${model.key===modelValue?'selected':''}>${escapeHTML(model.name || model.key)} · ${escapeHTML(model.key)}</option>`).join('');
-  const credentialHint = externalAuth
+  const credentialHint = modelValue === 'openai/gpt-6.1-terra'
+    ? text('建议先使用 OpenAI API Key 测试。ChatGPT/Codex OAuth 是否可用取决于当前账号的模型权限，请测试通过后再设为默认。', 'Test with an OpenAI API key first. ChatGPT/Codex OAuth availability depends on your account’s model access. Test successfully before setting this model as default.')
+    : externalAuth
     ? modelExternalAuthHint()
     : selectedProvider === 'google'
     ? text('使用 Google AI Studio / Gemini API Key，不是第三方平台的 Key。已有凭据可留空复用。接入区域选项不改变 Google 的官方入口或地区限制。', 'Use a Google AI Studio / Gemini API key, not a third-party platform key. Leave blank to reuse a saved credential. The access region selector does not change Google’s official endpoint or regional restrictions.')
@@ -3103,6 +3105,7 @@ function refreshModelConfigurationModal() {
   applyIcons();
 }
 function updateModelSelection() {
+  const previousModel = state.modelDraftKey;
   const modelSelect = document.getElementById('modelVersionSelect');
   if (modelSelect) state.modelDraftKey = modelSelect.value;
   const selected = findModelByKey(state.modelDraftKey);
@@ -3110,6 +3113,7 @@ function updateModelSelection() {
   const endpoint = document.getElementById('modelEndpointMode');
   if (endpoint) endpoint.value = modelEndpointModeFor(modelProvider(state.modelDraftKey));
   state.modelTestResult=null;
+  if (previousModel === 'openai/gpt-6.1-terra' || state.modelDraftKey === 'openai/gpt-6.1-terra') refreshModelConfigurationModal();
 }
 
 function updateModelFamilySelection() {
@@ -4331,12 +4335,21 @@ async function actOnMailDraft(id, send) {
   refreshMailAgentChat();
   try {
     const result = await apiFetch(`/api/v1/mail-agent/drafts/${encodeURIComponent(id)}${send?'/send':''}`,send?{method:'POST',body:JSON.stringify({confirmed:true})}:{method:'DELETE'});
-    state.mailPendingDrafts = state.mailPendingDrafts.filter(item=>item.id!==id);
+    if (send && result.sent !== true) {
+      throw new Error(text('发送结果尚未确认，请先核实收件情况，避免重复发送。','The send result is not confirmed. Check whether the email was received before sending again.'));
+    }
+    // Discard pending reads taken before the mutation and remove all revisions
+    // acknowledged by the server, while retaining unrelated pending emails.
+    ++state.mailDraftsRequest;
+    const removed = new Set([id, ...(result.removedDraftIds || [])]);
+    state.mailPendingDrafts = state.mailPendingDrafts.filter(item=>!removed.has(item.id));
+    const sentNote = text('发件服务器已接收。实际送达以收件方收信情况为准，请勿重复发送。','Accepted by the outgoing mail server. Delivery to the recipient is not yet confirmed. Please do not resend.');
     if (send && result.sent) {
       const history = state.agentChats.mail_reader || (state.agentChats.mail_reader=[]);
-      history.push({role:'agent',text:text('邮件已被 SMTP 服务接收，等待服务商投递。','The email was accepted by the SMTP server and is awaiting delivery.'),time:formatLocalizedTime(new Date().toISOString())});
+      const sentMessage = [text('✅ 邮件已发送','✅ Email sent'),`${text('收件人：','To: ')}${(draft.to || []).join(', ')}`,`${text('主题：','Subject: ')}${draft.subject || ''}`,sentNote].join('\n');
+      history.push({role:'agent',text:sentMessage,time:formatLocalizedTime(new Date().toISOString())});
     }
-    toast(send?text('邮件已提交','Email submitted'):text('已取消发送','Send cancelled'),send?text('邮件已被 SMTP 服务接收，等待服务商投递。','The email was accepted by the SMTP server and is awaiting delivery.'):text('草稿已移除，没有发送邮件。','The draft was removed. No email was sent.'),'success');
+    toast(send?text('邮件已发送','Email sent'):text('已取消发送','Send cancelled'),send?sentNote:text('草稿已移除，没有发送邮件。','The draft was removed. No email was sent.'),'success');
   } catch (error) {
     toast(send?text('发送未完成','Send did not complete'):text('取消失败','Unable to cancel'),error.message,'warning');
   } finally {

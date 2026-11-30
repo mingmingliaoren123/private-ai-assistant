@@ -85,6 +85,39 @@ func TestModelProbeTransportsAndResponses(t *testing.T) {
 	}
 }
 
+func TestOpenAITerraProbeUsesExactModelAndPreservesProviderErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		ok     bool
+	}{
+		{"success", 200, `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}]}`, true},
+		{"invalid-key", 401, `{"error":{"code":"invalid_api_key","message":"Invalid API key"}}`, false},
+		{"no-model-access", 404, `{"error":{"code":"model_not_found","message":"The model is unavailable for this account"}}`, false},
+		{"quota", 429, `{"error":{"code":"insufficient_quota","message":"Quota exceeded"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var payload map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+					t.Error(err)
+				}
+				if r.URL.Path != "/responses" || payload["model"] != "gpt-6.1-terra" || payload["max_output_tokens"] != float64(32) {
+					t.Errorf("unexpected Terra probe: %s %#v", r.URL.Path, payload)
+				}
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+			_, err := probeModelProvider(context.Background(), "openai/gpt-6.1-terra", "test-placeholder", "auto", map[string]string{"openai": server.URL})
+			if (err == nil) != tc.ok {
+				t.Fatalf("probe error=%v, want success=%v", err, tc.ok)
+			}
+		})
+	}
+}
+
 func TestAnthropicCreditFailureMessage(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)

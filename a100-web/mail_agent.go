@@ -102,6 +102,7 @@ type mailSetupCandidate struct {
 type mailDraft struct {
 	From        string
 	Sending     bool
+	GroupID     string
 	AccountID   string
 	To, Cc      []string
 	Attachments []emailAttachment
@@ -2144,6 +2145,23 @@ func (a *businessAPI) mailToolRouter(w http.ResponseWriter, r *http.Request) {
 		draft := mailDraft{From: account.Address, AccountID: account.ID, To: req.To, Cc: req.Cc, Subject: req.Subject, Body: req.Body, Attachments: attachments, Hash: hash, Expires: time.Now().Add(10 * time.Minute)}
 		a.mailAgent.mu.Lock()
 		a.mailAgent.pruneMailDraftsLocked()
+		draft.GroupID = id
+		// Only an explicit reference links revisions. Matching recipients or
+		// subjects must never cause unrelated pending mail to be removed.
+		if previousID := strings.TrimSpace(req.ConfirmationToken); previousID != "" {
+			previous, found := a.mailAgent.drafts[previousID]
+			if !found || previous.AccountID != account.ID {
+				a.mailAgent.mu.Unlock()
+				writeAPIError(w, 400, "MAIL_CONFIRMATION_INVALID", "发送确认已过期或无效，请重新生成草稿")
+				return
+			}
+			draft.GroupID = mailDraftGroup(previousID, previous)
+			if a.mailAgent.mailDraftGroupSendingLocked(draft.GroupID) {
+				a.mailAgent.mu.Unlock()
+				writeAPIError(w, 409, "MAIL_SEND_IN_PROGRESS", "邮件正在发送，请勿重复操作")
+				return
+			}
+		}
 		a.mailAgent.drafts[id] = draft
 		a.mailAgent.mu.Unlock()
 		writeJSON(w, 200, map[string]any{"confirmationToken": id, "expiresAt": draft.Expires.UTC().Format(time.RFC3339), "accountId": account.ID, "to": req.To, "cc": req.Cc, "subject": req.Subject, "bodyPreview": truncateMailText(req.Body, 500), "attachments": mailDraftAttachmentSummary(attachments), "status": "awaiting_user_confirmation", "sent": false, "message": "Draft created, not sent. Ask the user to review the full draft in A100 Email Agent and click Confirm send. Do not call send_confirmed or use another tool to send."})
