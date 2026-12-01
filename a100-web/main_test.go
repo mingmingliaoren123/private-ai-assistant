@@ -246,6 +246,14 @@ func TestGatewayControlUnavailableIsReportedExplicitly(t *testing.T) {
 	}
 }
 
+func TestFullGatewayRestartPermissionFailureIsExplicit(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	writeOpenClawError(recorder, errors.Join(orchestrator.ErrGatewayRestartUnconfirmed, errors.New("A100_GATEWAY_FULL_RESTART_DENIED: denied")))
+	if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), "OPENCLAW_FULL_RESTART_DENIED") || !strings.Contains(recorder.Body.String(), "服务重启权限") {
+		t.Fatalf("full restart permission response = %d %s", recorder.Code, recorder.Body.String())
+	}
+}
+
 func TestRequestLogRecordsAPIErrorCodeWithoutResponseMessage(t *testing.T) {
 	var output bytes.Buffer
 	previousOutput := log.Writer()

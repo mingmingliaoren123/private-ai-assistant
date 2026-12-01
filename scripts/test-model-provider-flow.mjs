@@ -19,13 +19,13 @@ function sandbox(lang = 'en') {
     escapeHTML: value => value, escapeAttr: value => value, icon: () => '',
     draftModelKey: () => context.state.modelDraftKey,
     modelProvider: key => (key || '').split('/')[0],
-    modelProviders: () => ['openai'], providerStatusesByKey: () => new Map(),
+    modelProviders: () => ['anthropic', 'deepseek', 'google', 'minimax', 'openai'], providerStatusesByKey: () => new Map(),
     modelsForProvider: () => [], modelEndpointModeFor: () => 'auto',
     providerDisplayName: value => value, providerHasConfiguredModel: () => false,
     renderOpenAIOAuthPanel: () => '',
   };
   vm.createContext(context);
-  for (const name of ['shortModelTestMessage', 'localizedModelTestMessage', 'localizedOpenAIBackendError', 'modelProviderUsesExternalAuth', 'modelExternalAuthHint', 'renderModelConfigurationForm']) {
+  for (const name of ['shortModelTestMessage', 'localizedModelTestMessage', 'localizedOpenAIBackendError', 'modelProviderUsesExternalAuth', 'modelExternalAuthHint', 'modelFormProviders', 'renderModelConfigurationForm']) {
     vm.runInContext(functionSource(name), context);
   }
   return context;
@@ -71,6 +71,48 @@ test('new MiniMax drafts default to Auto instead of inheriting the saved region'
   assert.match(context.renderModelConfigurationForm(), /value="domestic" selected/);
 });
 
+test('create dialog exposes only the five approved providers without filtering the native catalog', () => {
+  const context = sandbox();
+  context.state.openClawModels = {
+    providers: ['openai', 'moonshot', 'minimax', 'google', 'deepseek', 'anthropic', 'github-copilot'].map(provider => ({provider})),
+    catalogModels: [{key:'moonshot/kimi-existing',name:'Kimi'}, {key:'openai/gpt-test',name:'GPT'}],
+    configuredModels: [{key:'moonshot/kimi-existing',name:'Kimi',lastTestStatus:'passed'}],
+    defaultModel: 'moonshot/kimi-existing',
+  };
+  for (const name of ['getModelCatalog', 'getConfiguredModelList', 'modelProviders']) vm.runInContext(functionSource(name), context);
+  const before = JSON.stringify(context.state.openClawModels);
+  assert.deepEqual(Array.from(context.modelFormProviders()), ['anthropic','deepseek','google','minimax','openai']);
+  assert.ok(context.modelProviders().includes('moonshot'));
+  assert.equal(context.getConfiguredModelList()[0].key,'moonshot/kimi-existing');
+  assert.equal(JSON.stringify(context.state.openClawModels),before);
+  for (const lang of ['en','zh']) {
+    context.state.lang=lang;
+    const html=context.renderModelConfigurationForm();
+    const options=html.match(/id="modelProviderSelect"[^>]*>([\s\S]*?)<\/select>/)[1];
+    assert.equal((options.match(/<option /g)||[]).length,5);
+    assert.doesNotMatch(options,/moonshot|github-copilot/);
+  }
+});
+
+test('hidden remembered provider is reset in create mode and retained only for its existing edit', () => {
+  const context=sandbox();
+  context.modelProviders=()=>['anthropic','openai','moonshot'];
+  context.state.modelProviderSelection='moonshot';
+  const html=context.renderModelConfigurationForm();
+  assert.equal(context.state.modelProviderSelection,'anthropic');
+  assert.match(html,/<option value="anthropic" selected>/);
+  assert.doesNotMatch(html,/<option value="moonshot"/);
+  context.state.modelDraftMode='edit';
+  context.state.modelDraftOriginalKey='moonshot/kimi';
+  context.state.modelProviderSelection='moonshot';
+  assert.match(context.renderModelConfigurationForm(),/<option value="moonshot" selected>/);
+  // Keep existing edits available even if the provider is no longer in catalog.
+  context.modelProviders=()=>['openai'];
+  assert.deepEqual(Array.from(context.modelFormProviders()),['openai','moonshot']);
+  context.state.modelDraftMode='create';
+  assert.deepEqual(Array.from(context.modelFormProviders()),['openai']);
+});
+
 test('model dialog labels and OAuth instructions match the selected language', () => {
   for (const lang of ['zh', 'en']) {
     const context = sandbox(lang);
@@ -100,6 +142,8 @@ test('Terra selection explains account access in both languages without changing
 test('providers requiring external authentication show instructions and prevent credential entry', () => {
   const context = sandbox();
   for (const provider of ['claude-cli', 'github-copilot']) {
+    context.state.modelDraftMode = 'edit';
+    context.state.modelDraftOriginalKey = `${provider}/existing-model`;
     context.state.modelProviderSelection = provider;
     assert.ok(context.renderModelConfigurationForm().includes('dedicated authentication'));
     assert.match(context.renderModelConfigurationForm(), /id="modelAPIKey"[^>]*disabled/);

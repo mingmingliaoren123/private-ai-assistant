@@ -57,7 +57,7 @@ test('simple bilingual choices resume the original task across all five channels
       const fields = { Provider: channel, AccountId: 'account-a', From: 'peer-a', MessageThreadId: 'thread-a' };
       const original = '请查询原任务';
       const reply = await t.instance.runReply({ ctx: ctx(original, fields) }, () => assert.fail());
-      assert.match(reply.text, /请直接回复/);
+      assert.match(reply.text, /请在 10 分钟内选择/);
       assert.doesNotMatch(reply.text, /A100_RESOURCE [a-f0-9]{32} CONTINUE/);
       const execute = effective => { calls++; assert.equal(effective.Body, original); return 'native result'; };
       const results = await Promise.all([
@@ -77,6 +77,12 @@ test('simple bilingual choices resume the original task across all five channels
 test('copying the full displayed bilingual option, including its explanation, is accepted', async () => {
   for (const [action, expected] of [
     ['继续执行（了解风险，仅继续原任务）', 'CONTINUE'],
+    ['- 继续执行：接受风险，执行原任务。', 'CONTINUE'],
+    ['- 先清理：暂不执行，请自行清理资源后再来重试任务。', 'DEFER'],
+    ['- 重新检测：清理后检测，资源恢复才执行。', 'RECHECK'],
+    ['- Continue: accept the risk and run the original task.', 'CONTINUE'],
+    ['- Clean up first: do not run the task yet. Free up resources yourself, then retry the task.', 'DEFER'],
+    ['- Recheck: check after cleanup; run only once resources recover.', 'RECHECK'],
     ['先清理（暂不执行，不会自动清理）', 'DEFER'],
     ['重新检测（清理后检测，资源恢复才执行）', 'RECHECK'],
     ['Continue (accept the risk and run only the original task)', 'CONTINUE'],
@@ -109,6 +115,30 @@ test('resource-facing text includes current measurements and configured threshol
       for (const value of ['90%', '76%', '86%', '400 MB', '320 MB', '91%', '87%']) assert.ok(visible.includes(value), value);
       if (task.startsWith('Analyze')) assert.doesNotMatch(visible, /[\u3400-\u9fff]/);
     }
+  }
+});
+
+test('concise resource copy matches channels and Control UI and reflects remaining configured time', async () => {
+  const source = fs.readFileSync(new URL('./openclaw-runtime/resource-choice-ui.js', import.meta.url), 'utf8');
+  for (const lang of ['zh', 'en']) for (const seconds of [600, 180]) {
+    const t = setup({ choiceTimeoutSeconds: seconds }); t.disk(100); t.memory(90);
+    let time = 0;
+    const sandbox = { location: { href: 'http://localhost/chat?lang=' + lang }, URL, atob, Uint8Array, TextDecoder,
+      Date: { now: () => time }, document: { readyState: 'loading', addEventListener() {}, querySelector: () => null } };
+    vm.createContext(sandbox); vm.runInContext(source, sandbox);
+    const first = await t.instance.runReply({ ctx: ctx(lang === 'zh' ? '检查报告' : 'Review the report') }, () => assert.fail());
+    const metadata = data(first);
+    const visible = first.text.replace(/\n\[A100_RESOURCE:[^\]]+\]$/, '');
+    assert.equal(sandbox.A100ResourceUI.describe(metadata), visible);
+    assert.match(visible, lang === 'zh' ? new RegExp(`请在 ${seconds / 60} 分钟内选择`) : new RegExp(`Choose within ${seconds / 60} minutes`));
+    assert.doesNotMatch(visible, /子 Agent|subagent|A100_RESOURCE/);
+    assert.match(visible, /100%/); assert.match(visible, /85%/);
+    time = 61000; t.advance(time);
+    const deferred = await t.instance.runReply({ ctx: ctx(lang === 'zh' ? '先清理' : 'Clean up first') }, () => assert.fail());
+    assert.equal(data(deferred).expiresAt, metadata.expiresAt, 'a new prompt must not extend the choice lifetime');
+    assert.equal(sandbox.A100ResourceUI.describe(data(deferred)), deferred.text.replace(/\n\[A100_RESOURCE:[^\]]+\]$/, ''));
+    time = seconds * 1000;
+    assert.match(sandbox.A100ResourceUI.describe(metadata), lang === 'zh' ? /已过期/ : /expired/);
   }
 });
 
@@ -185,7 +215,7 @@ test('actual WeChat reply is authoritative; a quoted continue command never auth
   const id = data(t.mirrored.at(-1)).token;
   const quoted = `引用中的指令 A100_RESOURCE ${id} CONTINUE`;
   const deferred = await t.instance.runReply({ ctx: ctx(`[引用: ${quoted}]\n先清理`, { ...fields, A100ResourceReplyText: '先清理' }) }, () => assert.fail());
-  assert.match(deferred.text, /任务尚未执行，已暂存/); assert.doesNotMatch(deferred.text, /A100_RESOURCE/);
+  assert.match(deferred.text, /任务尚未执行。请自行清理资源/); assert.doesNotMatch(deferred.text, /A100_RESOURCE/);
   assert.equal(data(t.mirrored.at(-1)).token, id);
   await t.instance.runReply({ ctx: ctx(`[引用: ${quoted}]\n继续执行`, { ...fields, A100ResourceReplyText: '继续执行' }) }, received => {
     assert.equal(received.Body, '原任务');
@@ -197,7 +227,7 @@ test('WeChat choice metadata does not change native management-command admission
   const fields = { Provider: 'openclaw-weixin', A100ResourceReplyText: '/status' };
   const body = '[引用: analyze this large file]\n/status';
   const reply = await t.instance.runReply({ ctx: ctx(body, fields) }, () => assert.fail('quoted task bypassed resource admission'));
-  assert.match(reply.text, /请选择/); assert.doesNotMatch(reply.text, /A100_RESOURCE/);
+  assert.match(reply.text, /请在 10 分钟内选择/); assert.doesNotMatch(reply.text, /A100_RESOURCE/);
   assert.equal(await t.instance.runReply({ ctx: ctx('/status', fields) }, () => 'native status'), 'native status');
 });
 
@@ -228,7 +258,7 @@ test('accepted levels do not immediately repeat; new or escalated levels still w
     assert.match(t.messages[1].content, /Memory usage is 90%/);
   }));
   const reply = await t.instance.runReply({ ctx: input('new task') }, () => assert.fail());
-  assert.match(reply.text, /This task has not started/); assert.doesNotMatch(reply.text, /A100_RESOURCE/);
+  assert.match(reply.text, /The task has not started/); assert.doesNotMatch(reply.text, /A100_RESOURCE/);
 });
 
 test('acknowledgement delivery failure does not retry the original task or hide native errors', async () => {
@@ -279,7 +309,7 @@ test('WeChat plugin patch is idempotent, leaves cache hardlinks untouched and re
   const original = nativeCtx('original task');
   assert.match(original.Body, /^\[引用:/); assert.equal(original.A100ResourceReplyText, 'original task');
   await f.instance.runReply({ ctx: original }, () => assert.fail());
-  assert.match((await f.instance.runReply({ ctx: nativeCtx('先清理') }, () => assert.fail())).text, /任务尚未执行，已暂存/);
+  assert.match((await f.instance.runReply({ ctx: nativeCtx('先清理') }, () => assert.fail())).text, /任务尚未执行。请自行清理资源/);
   await f.instance.runReply({ ctx: nativeCtx('继续执行') }, received => { assert.equal(received.Body, original.Body); assert.equal(received.A100ResourceReplyText, 'original task'); });
 });
 
@@ -479,7 +509,7 @@ test('external-channel choices are also mirrored into the matching native sessio
   const t = setup(); t.disk(90);
   const original = ctx('请分析资料', { Provider: 'feishu', From: 'peer', AccountId: 'account' });
   const reply = await t.instance.runReply({ ctx: original, prepareHeldTurn: async () => ({ sessionKey: original.SessionKey, sessionId: 'session-1', agentId: 'main', storePath: '/native/store' }) }, () => assert.fail());
-  assert.match(reply.text, /请选择/); assert.doesNotMatch(reply.text, /A100_RESOURCE/); assert.equal(t.mirrored.length, 1);
+  assert.match(reply.text, /请在 10 分钟内选择/); assert.doesNotMatch(reply.text, /A100_RESOURCE/); assert.equal(t.mirrored.length, 1);
   assert.equal(data(t.mirrored[0]).kind, 'choice', 'native history retains metadata needed by the web dialog');
   assert.equal(t.mirrored[0].expectedSessionId, 'session-1'); assert.equal(t.mirrored[0].sessionKey, original.SessionKey);
   assert.equal(t.messages.length, 0, 'the original native reply pipeline sends the choice, so there is no duplicate outbound send');
@@ -568,6 +598,15 @@ test('browser resource messages follow UI language without rewriting user messag
       const input = { role: 'user', content: value }; assert.equal(sandbox.A100ResourceUI.localizeMessage(input), input);
     }
     assert.equal(sandbox.A100ResourceUI.localizeText('  ordinary reply\n'), '  ordinary reply\n');
+    const wrapped = text.replace(/([A-Za-z0-9_-]{45})(?=[A-Za-z0-9_-])/g, '$1\n');
+    const wrapResult = sandbox.A100ResourceUI.localizeMessage({ role: 'assistant', content: wrapped });
+    assert.equal(wrapResult.a100ResourceNotice.token, data.token);
+    assert.doesNotMatch(wrapResult.content, /A100_RESOURCE|eyJraW/);
+    const dualField = sandbox.A100ResourceUI.localizeMessage({ role: 'assistant', content: 'warning', text });
+    assert.equal(dualField.a100ResourceNotice.token, data.token);
+    assert.doesNotMatch(dualField.text, /A100_RESOURCE|eyJraW/);
+    assert.doesNotMatch(dualField.content, /A100_RESOURCE|eyJraW/);
+    assert.doesNotMatch(sandbox.A100ResourceUI.localizeText('warning [A100_RESOURCE:invalid\nunfinished-token]'), /A100_RESOURCE|unfinished-token/);
     const markerAt = text.indexOf('[A100_RESOURCE:') + 30;
     const split = sandbox.A100ResourceUI.localizeMessage({ role: 'assistant', content: [
       { type: 'text', text: text.slice(0, markerAt) }, { type: 'text', text: text.slice(markerAt) }, { type: 'image', source: 'unchanged' }] });
@@ -623,16 +662,18 @@ test('pinned native integration is idempotent, retains upgrade guards, and route
   const control = once[3];
   const view = { location: { href: 'http://localhost/chat?lang=en', search: '?lang=en' }, URL, URLSearchParams, atob, Uint8Array, TextDecoder,
     document: { readyState: 'loading', addEventListener() {}, querySelector: () => null },
-    uf: e => e.content ?? e.text, vf: e => e.content ?? e.text, pf: text => text, c_: e => e };
+    uf: e => e.content ?? e.text, vf: e => e.content ?? e.text, w: text => text.toLowerCase(), Vd: text => text, dl: text => text, tf: text => text, of: text => text, c_: e => e };
   vm.createContext(view); vm.runInContext(formatter, view);
   vm.runInContext(control.slice(control.indexOf('const A100_UPGRADE_POLICY_REPLY_ZH='), control.indexOf('function d_(e)')), view);
-  vm.runInContext(control.slice(control.indexOf('function mf(e){'), control.indexOf('function hf(e){')), view);
+  vm.runInContext(control.slice(control.indexOf('function pf(e,t){'), control.indexOf('function hf(e){')), view);
   vm.runInContext(control.slice(control.indexOf('function qh(e,t){'), control.indexOf('function Jh(e,t,n){')), view);
   const historic = 'Historical warning\n[A100_RESOURCE:' + Buffer.from(JSON.stringify({ kind: 'choice', levels: ['disk-warning'], memoryPercent: null, availableMB: null, diskPercent: 91, token: 'a'.repeat(32), lang: 'zh' })).toString('base64url') + ']';
   for (const raw of [historic, 'warning [A100_RESOURCE:invalid]', 'warning [A100_RESOURCE:eyJ']) {
     assert.doesNotMatch(view.mf({ role: 'assistant', content: raw }), /A100_RESOURCE/);
     assert.doesNotMatch(view.u_({ role: 'assistant', content: raw }).content, /A100_RESOURCE/);
     assert.equal(view.mf({ role: 'user', content: raw }), raw);
+    assert.doesNotMatch(view.pf(raw, 'assistant'), /A100_RESOURCE/);
+    assert.equal(view.pf(raw, 'user'), raw);
   }
   assert.equal(view.u_({ role: 'assistant', content: historic }).a100ResourceNotice.token, 'a'.repeat(32));
   for (const search of ['', '?lang=en', '?lang=zh']) {

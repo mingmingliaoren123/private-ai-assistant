@@ -404,6 +404,7 @@ case "${1:-}" in
   remove|purge)
 
     rm -f /etc/sudoers.d/a100-private-ai-assistant-offline-upgrade
+    rm -f /etc/sudoers.d/a100-private-ai-assistant-gateway-restart
     if command -v systemctl >/dev/null 2>&1; then
       systemctl disable --now sta100-log-cleanup.timer 2>/dev/null || true
     fi

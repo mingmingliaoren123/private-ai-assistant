@@ -110,6 +110,7 @@ type Service struct {
 	readinessCached   GatewayReadiness
 	readinessAt       time.Time
 	readinessInFlight chan struct{}
+	readinessEpoch    uint64
 	// gatewayControlUnavailableAt starts only after the Gateway has completed
 	// startup but its RPC control plane is still unavailable. It keeps normal
 	// ARM startup transient while allowing the UI to report a real stuck
@@ -121,9 +122,8 @@ type Service struct {
 	gatewayRPCProbe             func(context.Context) bool
 	operationMu                 sync.Mutex
 	currentOperation            *OpenClawOperation
-	restartDone                 chan struct{}
-	restartOutput               []byte
-	restartErr                  error
+	restartRun                  *gatewayRestartRun
+	lastRestart                 *OpenClawOperation
 	runtimeMu                   sync.Mutex
 	runtimeCtx                  context.Context
 	runtimeCancel               context.CancelFunc
@@ -569,50 +569,81 @@ func (s *Service) Status(ctx context.Context) (GatewayStatus, error) {
 	return result, nil
 }
 
-// RunGatewayRestart exposes the bundled OpenClaw gateway restart operation to
-// the local configuration UI.
+type gatewayRestartRun struct {
+	done      chan struct{}
+	output    []byte
+	err       error
+	operation *OpenClawOperation
+}
+
+// RunGatewayRestart exposes full process recovery to the Settings UI. Channel
+// configuration continues to use its separate, less disruptive reload path.
 func (s *Service) RunGatewayRestart(ctx context.Context) ([]byte, error) {
+	output, _, err := s.RunGatewayRestartWithResult(ctx)
+	return output, err
+}
+
+func (s *Service) RunGatewayRestartWithResult(ctx context.Context) (output []byte, operation *OpenClawOperation, restartErr error) {
 	s.operationMu.Lock()
 	if current := s.currentOperation; current != nil {
-		if current.Kind != "gateway-restart" || s.restartDone == nil {
+		if current.Kind != "gateway-restart" || s.restartRun == nil {
 			copy := *current
 			s.operationMu.Unlock()
-			return nil, &ChannelOperationBusyError{Operation: copy}
+			return nil, nil, &ChannelOperationBusyError{Operation: copy}
 		}
-		done := s.restartDone
+		run := s.restartRun
 		s.operationMu.Unlock()
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-done:
+			return nil, nil, ctx.Err()
+		case <-run.done:
 			s.operationMu.Lock()
-			output := append([]byte(nil), s.restartOutput...)
-			err := s.restartErr
+			output := append([]byte(nil), run.output...)
+			err := run.err
 			s.operationMu.Unlock()
-			return output, err
+			return output, run.operation, err
 		}
 	}
 	id := gatewayRequestID()
 	s.currentOperation = &OpenClawOperation{
-		ID: id, Kind: "gateway-restart", Phase: "running", StartedAt: time.Now().Format(time.RFC3339),
+		ID: id, Kind: "gateway-restart", Phase: "running", StartedAt: time.Now().Format(time.RFC3339Nano),
 	}
-	done := make(chan struct{})
-	s.restartDone = done
-	s.restartOutput = nil
-	s.restartErr = nil
+	run := &gatewayRestartRun{done: make(chan struct{})}
+	s.restartRun = run
 	s.operationMu.Unlock()
 	s.invalidateGatewayReadiness()
 
-	var output []byte
-	var restartErr error
 	defer func() {
 		s.operationMu.Lock()
-		s.restartOutput = append([]byte(nil), output...)
-		s.restartErr = restartErr
+		run.output = append([]byte(nil), output...)
+		run.err = restartErr
 		if s.currentOperation != nil && s.currentOperation.ID == id {
+			terminal := *s.currentOperation
+			terminal.Phase = "completed"
+			terminal.CompletedAt = time.Now().Format(time.RFC3339Nano)
+			if restartErr != nil {
+				terminal.Phase = "failed"
+				terminal.Error = restartErr.Error()
+				terminal.ErrorCode = "restart_failed"
+				switch {
+				case errors.Is(restartErr, ErrGatewayControlUnavailable):
+					terminal.ErrorCode = "rpc_unavailable"
+				case errors.Is(restartErr, ErrGatewayFailed):
+					terminal.ErrorCode = "gateway_failed"
+				case errors.Is(restartErr, context.DeadlineExceeded):
+					terminal.ErrorCode = "timeout"
+				case errors.Is(restartErr, ErrGatewayRestartUnconfirmed) && strings.Contains(restartErr.Error(), "A100_GATEWAY_RESTART_NOT_APPLIED:"):
+					terminal.ErrorCode = "restart_not_applied"
+				case errors.Is(restartErr, ErrGatewayRestartUnconfirmed) && strings.Contains(restartErr.Error(), "A100_GATEWAY_FULL_RESTART_DENIED:"):
+					terminal.ErrorCode = "full_restart_denied"
+				}
+			}
+			s.lastRestart = &terminal
+			run.operation = &terminal
+			operation = &terminal
 			s.currentOperation = nil
 		}
-		close(done)
+		close(run.done)
 		s.operationMu.Unlock()
 		s.invalidateGatewayReadiness()
 	}()
@@ -622,21 +653,25 @@ func (s *Service) RunGatewayRestart(ctx context.Context) ([]byte, error) {
 	s.gatewayRecoveryMu.Lock()
 	defer s.gatewayRecoveryMu.Unlock()
 	if launcher := s.releaseGatewayLauncher(); launcher != "" {
-		command := exec.CommandContext(ctx, launcher, "restart-gateway")
+		command := exec.CommandContext(ctx, launcher, "restart-gateway-full")
 		command.Env = s.commandEnv()
 		output, restartErr = command.CombinedOutput()
 		if restartErr != nil {
-			restartErr = fmt.Errorf("A100 Private AI Assistant gateway restart failed: %w: %s", restartErr, tail(string(output), 800))
-			return output, restartErr
+			if ctx.Err() != nil {
+				restartErr = ctx.Err()
+			} else {
+				restartErr = fmt.Errorf("%w: %v: %s", ErrGatewayRestartUnconfirmed, restartErr, tail(string(output), 800))
+			}
+			return output, operation, restartErr
 		}
+		s.markGatewayRestartVerifying(id)
 		restartErr = s.waitForGatewayReadyDuringRestart(ctx)
-		return output, restartErr
+		return output, operation, restartErr
 	}
-	output, restartErr = s.run(ctx, nil, "gateway", "restart")
-	if restartErr == nil {
-		restartErr = s.waitForGatewayReadyDuringRestart(ctx)
-	}
-	return output, restartErr
+	// Only the A100 owner can guarantee process replacement. Do not silently
+	// fall back to a native command that may perform an in-process restart.
+	restartErr = fmt.Errorf("%w: A100 full-process restart launcher is unavailable", ErrGatewayRestartUnconfirmed)
+	return output, operation, restartErr
 }
 
 func (s *Service) parseGatewayStatus(out []byte) (GatewayStatus, error) {
@@ -3953,4 +3988,14 @@ func tail(value string, limit int) string {
 		return value
 	}
 	return value[len(value)-limit:]
+}
+
+func (s *Service) markGatewayRestartVerifying(id string) {
+	s.noteGatewayControlAvailability(false)
+	s.operationMu.Lock()
+	if s.currentOperation != nil && s.currentOperation.ID == id {
+		s.currentOperation.Phase = "verifying"
+	}
+	s.operationMu.Unlock()
+	s.invalidateGatewayReadiness()
 }

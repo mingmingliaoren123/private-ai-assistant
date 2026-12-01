@@ -96,3 +96,30 @@ func TestNormalizeChannelStatusResponseExplainsWeComDuplicateConnection(t *testi
 		t.Fatalf("account error = %q, want %q", got, message)
 	}
 }
+
+func TestChannelRecoveryOverridesHistoricalActivity(t *testing.T) {
+	for _, channel := range []string{"whatsapp", "openclaw-weixin", "wecom", "feishu", "telegram"} {
+		raw := map[string]any{
+			"channels": map[string]any{channel: map[string]any{"configured": true, "connected": true}},
+			"channelAccounts": map[string]any{channel: []any{map[string]any{
+				"accountId": "default", "configured": true, "running": true, "connected": true,
+				"lastInboundAt": float64(1789606800123), "a100RecoveryState": "blocked", "a100RecoveryReason": "relink",
+			}}},
+		}
+		got := normalizeChannelStatusResponse(channel, raw)
+		if got["connected"] != false || got["label"] != "需要处理" {
+			t.Fatalf("%s: %#v", channel, got)
+		}
+	}
+}
+
+func TestChannelRecoveryKeepsOtherHealthyAccountVisible(t *testing.T) {
+	raw := map[string]any{"channelAccounts": map[string]any{"whatsapp": []any{
+		map[string]any{"accountId": "one", "configured": true, "a100RecoveryState": "cooldown", "a100RetryAt": float64(123)},
+		map[string]any{"accountId": "two", "configured": true, "connected": true},
+	}}}
+	got := normalizeChannelStatusResponse("whatsapp", raw)
+	if got["connected"] != true || got["recoveryState"] != "cooldown" {
+		t.Fatal(got)
+	}
+}

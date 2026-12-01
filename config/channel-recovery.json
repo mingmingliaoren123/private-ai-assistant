@@ -1,0 +1,5 @@
+{
+  "retryDelaysMs": [60000, 120000, 300000, 600000, 1800000],
+  "stableResetMs": 120000,
+  "stopGraceMs": 4000
+}

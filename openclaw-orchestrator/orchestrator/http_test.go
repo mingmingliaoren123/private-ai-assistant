@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSetDefaultModelChecksGatewayHotReloadWithoutCLI(t *testing.T) {
@@ -73,8 +74,11 @@ func TestChannelEnabledEndpointUpdatesChannelWithoutCLI(t *testing.T) {
 	}
 	service := New(Config{ConfigPath: configPath, StateDir: dir})
 	service.systemctlProbe = func(context.Context) ([]byte, error) { return []byte("LoadState=not-found\n"), nil }
-	// Keep this endpoint test on the atomic file-mutation path. Gateway
-	// readiness itself is injected separately for the operation gate.
+	// Keep this endpoint test on the atomic file-mutation path.
+	// The last successful readiness check is still cached; a subsequent local
+	// startup check goes down, exercising the existing file fallback.
+	service.readinessCached = GatewayReadiness{State: "ready", Ready: true}
+	service.readinessAt = time.Now()
 	service.startupProbe = func(context.Context) bool { return false }
 	service.readyProbe = func(context.Context) bool { return true }
 	service.gatewayRPCProbe = func(context.Context) bool { return true }

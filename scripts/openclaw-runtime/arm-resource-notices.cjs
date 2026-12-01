@@ -81,6 +81,20 @@ function createResourceNotices({
   const choiceText = ctx => ctx?.Provider === 'openclaw-weixin' && typeof ctx.A100ResourceReplyText === 'string'
     ? ctx.A100ResourceReplyText.trim() : incomingText(ctx);
   function shortAction(text) {
+    // Accept a copied visible option exactly; do not interpret arbitrary
+    // sentences containing an action word as consent.
+    const displayed = text.replace(/^\s*[-•]\s*/, '').trim().toLowerCase();
+    const options = {
+      '继续执行：接受风险，执行原任务。': 'CONTINUE',
+      '先清理：暂不执行，请自行清理资源后再来重试任务。': 'DEFER',
+      '先清理：暂不执行，请自行清理资源。': 'DEFER',
+      '重新检测：清理后检测，资源恢复才执行。': 'RECHECK',
+      'continue: accept the risk and run the original task.': 'CONTINUE',
+      'clean up first: do not run the task yet. free up resources yourself, then retry the task.': 'DEFER',
+      'clean up first: hold the task and free resources yourself.': 'DEFER',
+      'recheck: check after cleanup; run only once resources recover.': 'RECHECK',
+    };
+    if (Object.hasOwn(options, displayed)) return options[displayed];
     const normalized = text.toLowerCase().replace(/[，,；;]/g, ' ').replace(/[。.!！]+$/g, '').replace(/\s+/g, ' ').trim();
     // The displayed option includes a parenthetical explanation. Accept the
     // full copied line as well as its short label, without interpreting an
@@ -130,15 +144,15 @@ function createResourceNotices({
       const available = Number.isFinite(memory.availableMB) ? Math.max(0, Math.floor(memory.availableMB)) : null;
       const minimum = Math.max(0, Math.floor(p.minimumAvailableBytes / 1048576));
       parts.push(zh
-        ? `内存使用率 ${current}%（提醒阈值 ${warning}%，任务确认阈值 ≥${critical}%）${available === null ? '。' : `；可用内存 ${available} MB（低于 ${minimum} MB 需确认后执行新任务）。`}`
-        : `Memory usage is ${current}% (warning at ${warning}%, task confirmation at ≥${critical}%)${available === null ? '.' : `; available memory is ${available} MB (new tasks require confirmation below ${minimum} MB).`}`);
+        ? `内存使用率 ${current}%（提醒阈值 ${warning}%，确认阈值 ${critical}%）${available === null ? '。' : `；可用内存 ${available} MB（确认阈值 <${minimum} MB）。`}`
+        : `Memory usage is ${current}% (warning at ${warning}%, confirmation at ${critical}%)${available === null ? '.' : `; available memory is ${available} MB (confirmation below ${minimum} MB).`}`);
     }
     if (found.includes('disk-warning') && sample?.disk && Number.isFinite(sample.disk.percent)) {
       const current = Math.round(sample.disk.percent);
       const warning = Math.round(p.diskWarningPercent);
       parts.push(zh
-        ? `数据分区使用率 ${current}%（提醒阈值 ${warning}%）。`
-        : `The application data filesystem is ${current}% full (warning at ${warning}%).`);
+        ? `数据分区已使用 ${current}%（提醒阈值 ${warning}%）。`
+        : `Data partition usage: ${current}% (warning at ${warning}%).`);
     }
     return parts;
   }
@@ -152,9 +166,9 @@ function createResourceNotices({
     const tail = {
       choice: reason === 'reading-unavailable'
         ? (zh ? '暂时无法确认资源是否恢复，原任务尚未执行。请稍后重新检测，或明确选择了解风险后继续。' : 'Resource recovery could not be confirmed. The original task has not run. Recheck later, or explicitly accept the risk and continue.')
-        : (zh ? '资源不足，继续执行可能导致任务失败或系统无响应。请选择“了解风险，继续执行”或“暂不执行，先清理”。本任务尚未开始；选择仅对本次任务有效，子 Agent 资源限制仍然生效。' : 'Resources are low. Continuing may cause task failure or make the system unresponsive. Choose “Continue, accepting the risk” or “Not now; clean up first”. This task has not started. The choice applies only to this task; subagent resource limits remain in effect.'),
-      deferred: zh ? '任务尚未执行，已暂存。请自行清理资源；不会自动删除文件或终止进程。清理后选择“重新检测并执行”。' : 'The task has not run and is held temporarily. Free resources yourself; no files will be deleted and no processes terminated automatically. Then choose “Recheck and run”.',
-      notice: zh ? '资源偏高，请留意设备状态。当前任务继续执行，不会自动清理或终止任务。' : 'Resources are high. Watch the device state. The current task continues; no automatic cleanup or task termination will occur.',
+        : (zh ? '任务尚未开始，继续可能导致任务失败或系统无响应。' : 'The task has not started. Continuing may cause task failure or make the system unresponsive.'),
+      deferred: zh ? '任务尚未执行。请自行清理资源，再选择“重新检测”。' : 'The task has not run. Free resources yourself, then select “Recheck”.',
+      notice: zh ? '资源使用偏高，当前任务继续执行。' : 'Resource usage is high. The current task will continue.',
       expired: zh ? '待执行任务已过期或已被处理，请重新发送原任务；未自动执行。' : 'The held task has expired or has already been handled. Send the original task again; it was not started automatically.',
       full: zh ? '待确认任务数量已达到上限，本任务尚未执行。请清理资源后重新发送任务。' : 'The pending confirmation limit has been reached. This task has not run. Free resources and send it again.',
       oversized: zh ? '任务或附件超过资源告警暂存上限，本任务尚未执行。请先清理资源，再重新发送原任务及附件。' : 'The task or attachments exceed the resource-warning holding limit. This task has not run. Free resources, then resend the original task and attachments.',
@@ -162,18 +176,22 @@ function createResourceNotices({
       resumed: zh ? '已确认，正在执行此前暂存的原任务；无需重复发送。' : 'Confirmed. Starting the original held task; do not send it again.',
       handled: zh ? '此前任务已确认执行，请勿重复提交。可查看原任务的执行结果；如需新任务，请发送具体任务内容。' : 'The previous task was already accepted for execution. Do not submit it again. Check its result, or send the details of a new task.',
     }[kind] ?? '';
-    let text = (kind === 'resumed' ? '✅ ' : '⚠️ ') + [...parts, tail].filter(Boolean).join(' ');
+    const expiresAt = id ? pending.get(id)?.created + p.choiceTimeoutSeconds * 1000 : undefined;
+    let text = (kind === 'resumed' ? '✅ ' : '⚠️ ') + [...parts, tail].filter(Boolean).join('\n\n');
     if (reason === 'replaced') text += zh ? ' 此前暂存的未执行任务已由本次新任务替换，旧任务不会执行。' : ' This new task has replaced the previously held task. The previous task will not run.';
     if (reason === 'replacement-too-large') text += zh ? ' 新消息或附件超过暂存上限，未替换此前任务；下方选择仍对应此前暂存的原任务。' : ' The new message or attachments exceed the holding limit. The previous task is retained; these choices still apply to that original task.';
     if (reason === 'unrecognized-choice') text += zh ? ' 未识别本次选择，原任务仍保留，尚未执行。请只回复下列一种选项。' : 'The choice was not recognized. The original task is retained and has not run. Reply with just one of the options below.';
     if (reason === 'still-high') text += zh ? ' 重新检测后资源仍未恢复，原任务尚未执行。' : 'Resources are still low after rechecking. The original task has not run.';
     if (kind === 'replaced') text += zh ? '此前暂存的未执行任务已由本次新任务替换，旧任务不会执行。' : 'This new task has replaced the previously held task. The previous task will not run.';
-    if (id) text += zh ? ' 请在当前提示有效时选择；过期不会自动执行。' : ' Choose while this prompt is active; expiry never starts the task automatically.';
-    if (id) text += zh ? '\n\n请直接回复：\n继续执行（了解风险，仅继续原任务）\n先清理（暂不执行，不会自动清理）\n重新检测（清理后检测，资源恢复才执行）' : '\n\nReply with:\nContinue (accept the risk and run only the original task)\nClean up first (hold the task; no automatic cleanup)\nRecheck (run only after resources recover)';
+    if (Number.isFinite(expiresAt)) {
+      const minutes = Math.max(1, Math.ceil((expiresAt - now()) / 60000));
+      text += zh ? `\n\n请在 ${minutes} 分钟内选择：` : `\n\nChoose within ${minutes} minute${minutes === 1 ? '' : 's'}:`;
+    }
+    if (id) text += zh ? '\n- 继续执行：接受风险，执行原任务。\n- 先清理：暂不执行，请自行清理资源后再来重试任务。\n- 重新检测：清理后检测，资源恢复才执行。' : '\n- Continue: accept the risk and run the original task.\n- Clean up first: do not run the task yet. Free up resources yourself, then retry the task.\n- Recheck: check after cleanup; run only once resources recover.';
     text += '\n' + encode({ kind, levels: found, memoryPercent: sample.memory ? Math.round(sample.memory.percent) : null, availableMB: sample.memory?.availableMB ?? null, diskPercent: sample.disk?.percent ?? null,
       memoryWarningPercent: p?.memoryWarningPercent ?? null, memoryCriticalPercent: p?.memoryCriticalPercent ?? null,
       minimumAvailableMB: p ? Math.floor(p.minimumAvailableBytes / 1048576) : null, diskWarningPercent: p?.diskWarningPercent ?? null,
-      token: id ?? null, lang, reason, expiresAt: id ? pending.get(id)?.created + readPolicy().choiceTimeoutSeconds * 1000 : undefined });
+      token: id ?? null, lang, reason, expiresAt });
     return { text };
   }
   function prune() {

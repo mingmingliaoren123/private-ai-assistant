@@ -30,15 +30,74 @@ test('ARM seeds native defaults without changing permissions, task timeouts or r
   delete config.tools.loopDetection;
   assert.deepEqual(config, original);
   const lines = createPolicy().buildPromptLines().join('\n');
-  assert.match(lines, /Reuse available results/);
+  assert.match(lines, /Reuse relevant results/);
+  assert.match(lines, /refresh results when state may have changed or current information is needed/);
   assert.match(lines, /background process/);
-  assert.ok(lines.length < 500, 'ARM model guidance should remain compact');
+  assert.match(lines, /retain errors and verification evidence/);
+  assert.match(lines, /Expand checks when evidence is insufficient and provide complete content when requested/);
+  assert.equal(lines.split('## ARM execution efficiency').length - 1, 1);
+  assert.ok(lines.length < 750, 'ARM model guidance should remain compact');
+});
+
+test('ARM initialization seeds only approved defaults and preserves explicit settings', () => {
+  const runtime = createPolicy();
+  const config = { agents: { defaults: { maxConcurrent: 4, timeoutSeconds: 600, compaction: { mode: 'safeguard' }, subagents: { runTimeoutSeconds: 1200 } }, list: [
+    { id: 'main', thinkingDefault: 'high', heartbeat: { every: '30m' }, contextTokens: 131072 },
+    { id: 'mail_reader', tools: { alsoAllow: ['a100_mail'] } }
+  ] }, cron: { enabled: true, maxConcurrentRuns: 8 } };
+  const expected = structuredClone(config);
+  Object.assign(expected.agents.defaults, { contextTokens: 131072 });
+  runtime.applyAgentDefaults(config);
+  assert.deepEqual(config, expected);
+  runtime.applyAgentDefaults(config);
+  assert.deepEqual(config, expected);
+  config.agents.defaults.thinkingDefault = 'high';
+  config.agents.defaults.contextTokens = 65536;
+  config.agents.defaults.heartbeat = { every: '1h', target: 'last' };
+  const explicit = structuredClone(config);
+  runtime.applyAgentDefaults(config);
+  assert.deepEqual(config, explicit);
+  const partial = { agents: { defaults: { heartbeat: { target: 'none', lightContext: true } } } };
+  runtime.applyAgentDefaults(partial);
+  assert.deepEqual(partial.agents.defaults.heartbeat, { target: 'none', lightContext: true });
+});
+
+test('ARM policy never seeds thinking or heartbeat and never overwrites user values', t => {
+  const file = path.join(fixture(t), 'thinking-heartbeat.json');
+  fs.writeFileSync(file, JSON.stringify({ ...policy, agentDefaults: {
+    thinkingDefault: 'low', heartbeat: { every: '0m' }, contextTokens: 131072,
+  } }));
+  const runtime = createPolicy({ policyPath: file });
+  const fresh = {};
+  runtime.applyAgentDefaults(fresh);
+  assert.deepEqual(fresh, { agents: { defaults: { contextTokens: 131072 } } });
+  for (const defaults of [
+    { thinkingDefault: 'low', heartbeat: { every: '0m' }, contextTokens: 65536 },
+    { thinkingDefault: 'adaptive', heartbeat: { every: '30m', target: 'last' }, contextTokens: 262144 },
+  ]) {
+    const config = { agents: { defaults: structuredClone(defaults) } };
+    runtime.applyAgentDefaults(config);
+    assert.deepEqual(config.agents.defaults, defaults);
+  }
+});
+
+test('invalid ARM initialization values do not enter OpenClaw configuration', t => {
+  const file = path.join(fixture(t), 'invalid-defaults.json');
+  for (const agentDefaults of [null, [], { thinkingDefault: 'wrong', contextTokens: 100, heartbeat: { every: 'invalid' } }, { contextTokens: 65536.5 }]) {
+    fs.writeFileSync(file, JSON.stringify({ ...policy, agentDefaults }));
+    const config = {};
+    createPolicy({ policyPath: file }).applyAgentDefaults(config);
+    assert.equal(config.agents?.defaults?.thinkingDefault, undefined);
+    assert.equal(config.agents?.defaults?.contextTokens, undefined);
+    assert.equal(config.agents?.defaults?.heartbeat, undefined);
+  }
 });
 
 test('X86 has no new guidance or loop defaults', () => {
   const config = { tools: { profile: 'coding' } };
   const runtime = createPolicy({ arch: 'x64' });
   runtime.applyLoopDetection(config);
+  runtime.applyAgentDefaults(config);
   assert.deepEqual(config, { tools: { profile: 'coding' } });
   assert.deepEqual(runtime.buildPromptLines(), []);
 });
@@ -64,6 +123,7 @@ test('disabled, missing or malformed policy does not prevent existing tasks', t 
     const runtime = createPolicy({ policyPath: file });
     const config = {};
     runtime.applyLoopDetection(config);
+    runtime.applyAgentDefaults(config);
     assert.deepEqual(config, {});
     assert.deepEqual(runtime.buildPromptLines(), []);
   }
@@ -133,6 +193,9 @@ test('full bootstrap seeds ARM settings idempotently and preserves explicit sett
   const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
   assert.deepEqual(config.tools.loopDetection, policy.loopDetection);
   assert.equal(config.tools.profile, 'coding');
+  assert.equal(config.agents.defaults.thinkingDefault, undefined);
+  assert.equal(config.agents.defaults.contextTokens, 131072);
+  assert.equal(config.agents.defaults.heartbeat, undefined);
   const normalized = policyRuntime.normalizeSubagentPolicy(subagentPolicy).policy;
   assert.equal(config.agents.defaults.subagents.maxChildrenPerAgent, normalized.perAgentMaxChildren);
   assert.equal(config.agents.defaults.subagents.maxSpawnDepth, normalized.maxSpawnDepth);
@@ -141,16 +204,39 @@ test('full bootstrap seeds ARM settings idempotently and preserves explicit sett
   run();
   assert.deepEqual(JSON.parse(fs.readFileSync(configPath, 'utf8')), config);
   config.tools.loopDetection = { enabled: false };
+  config.agents.defaults.thinkingDefault = 'high';
+  config.agents.defaults.contextTokens = 65536;
+  config.agents.defaults.heartbeat = { every: '30m', target: 'none' };
+  config.agents.list.find(a => a.id === 'mail_reader').thinkingDefault = 'off';
   fs.writeFileSync(configPath, JSON.stringify(config));
   run();
   assert.deepEqual(JSON.parse(fs.readFileSync(configPath, 'utf8')).tools.loopDetection, { enabled: false });
   const preserved = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  assert.equal(preserved.agents.defaults.thinkingDefault, 'high');
+  assert.equal(preserved.agents.defaults.contextTokens, 65536);
+  assert.deepEqual(preserved.agents.defaults.heartbeat, { every: '30m', target: 'none' });
+  assert.equal(preserved.agents.list.find(a => a.id === 'mail_reader').thinkingDefault, 'off');
   fs.writeFileSync(subagentPolicyPath, JSON.stringify({ enabled: false, runTimeoutSeconds: 600 }));
   run();
   assert.deepEqual(JSON.parse(fs.readFileSync(configPath, 'utf8')).agents.defaults.subagents, preserved.agents.defaults.subagents);
 });
 
 const nativeRoot = process.env.A100_TEST_OPENCLAW_ROOT;
+test('native context guard respects ARM cap and smaller model windows', { skip: !nativeRoot }, async () => {
+  const name = fs.readdirSync(path.join(nativeRoot, 'dist')).find(name => /^context-window-guard-.*\.js$/.test(name)
+    && fs.readFileSync(path.join(nativeRoot, 'dist', name), 'utf8').includes('function resolveContextWindowInfo(params)'));
+  const { s: resolve, r: evaluate } = await import(pathToFileURL(path.join(nativeRoot, 'dist', name)));
+  const config = {};
+  createPolicy().applyAgentDefaults(config);
+  for (const [window, expected] of [[65536, 65536], [200000, 131072], [1000000, 131072]]) {
+    const info = resolve({ cfg: config, provider: 'test', modelId: 'test', modelContextWindow: window });
+    assert.equal(info.tokens, expected);
+    assert.equal(evaluate({ info }).shouldBlock, false);
+  }
+  config.agents.defaults.contextTokens = 65536;
+  assert.equal(resolve({ cfg: config, provider: 'test', modelId: 'test', modelContextWindow: 200000 }).tokens, 65536);
+});
+
 test('native prompt patch is repeatable and includes ARM guidance in full and subagent prompts', { skip: !nativeRoot }, t => {
   const dir = fixture(t);
   const packageRoot = path.join(dir, 'openclaw');
@@ -220,6 +306,8 @@ test('native prompt patch is repeatable and includes ARM guidance in full and su
       assert.ok(result.includes('Preserve this task context.'));
       assert.ok(result.includes('a100_mail'));
       assert.ok(result.includes('do not restart healthy work or spawn unnecessary replacements'));
+      assert.ok(result.includes('refresh results when state may have changed or current information is needed'));
+      assert.ok(result.includes('Expand checks when evidence is insufficient and provide complete content when requested'));
     }
     assert.equal(patched({...base, promptMode:'none'}), original({...base, promptMode:'none'}));
     const {n:recordCall, r:recordOutcome, t:detect} = await import(pathToFileURL(loopPath));

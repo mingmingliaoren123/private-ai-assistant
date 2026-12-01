@@ -88,6 +88,13 @@ if (!uiSource.includes('A100_RESOURCE_STREAM_TEXT')) {
   if (uiSource.split(before).length !== 2) throw Error('unexpected Control UI stream-text extractor');
   uiSource = uiSource.replace(before, before + '/* A100_RESOURCE_STREAM_TEXT */e=globalThis.A100ResourceUI?.visibleStream(e)??e;');
 }
+// Final text rendering is also used outside the message/stream adapters.
+// Filter only assistant output, preserving user input and the raw metadata.
+if (!uiSource.includes('A100_RESOURCE_FINAL_TEXT')) {
+  const before = 'function pf(e,t){';
+  if (uiSource.split(before).length !== 2) throw Error('unexpected Control UI final-text renderer');
+  uiSource = uiSource.replace(before, before + '/* A100_RESOURCE_FINAL_TEXT */if(t===`assistant`)e=globalThis.A100ResourceUI?.visibleStream(e)??e;');
+}
 // Keep the main module URL stable: lazy chunks import that same URL. Adding
 // a query here would evaluate a second copy when those chunks load. The
 // Gateway already serves Control UI assets with Cache-Control: no-cache.

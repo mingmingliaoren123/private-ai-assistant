@@ -38,7 +38,7 @@ test('Google dialog keeps native model testing without catalog discovery in Chro
         function modelProviders(){return ['google','openai'];}
         function renderOpenAIOAuthPanel(){return '';}
         function apiFetch(){requests++; throw new Error('Unexpected catalog request');}
-        ${['providerDisplayName','providerStatusesByKey','providerHasConfiguredModel','modelsForProvider','modelEndpointModeFor','draftModelKey','modelModalBusy','clearModelDraftAPIKey','preserveModelDraftAPIKey','restoreModelDraftAPIKey','beginModelModalOperation','endModelModalOperation','shortModelTestMessage','localizedModelTestMessage','localizedOpenAIBackendError','modelProviderUsesExternalAuth','modelExternalAuthHint','renderModelConfigurationForm','refreshModelConfigurationModal'].map(extract).join('\n')}
+        ${['providerDisplayName','providerStatusesByKey','providerHasConfiguredModel','modelFormProviders','modelsForProvider','modelEndpointModeFor','draftModelKey','modelModalBusy','clearModelDraftAPIKey','preserveModelDraftAPIKey','restoreModelDraftAPIKey','beginModelModalOperation','endModelModalOperation','shortModelTestMessage','localizedModelTestMessage','localizedOpenAIBackendError','modelProviderUsesExternalAuth','modelExternalAuthHint','renderModelConfigurationForm','refreshModelConfigurationModal'].map(extract).join('\n')}
         document.getElementById('modalBody').innerHTML=renderModelConfigurationForm();
       `});
       const key = page.locator('#modelAPIKey');

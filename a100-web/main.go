@@ -288,17 +288,15 @@ func (s *openClawService) restartHandler(w http.ResponseWriter, r *http.Request)
 	if !allowMutation(w, r, http.MethodPost) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	// A browser closing must not abandon a restart after it has stopped the Gateway.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	if _, err := s.service.RunGatewayRestart(ctx); err != nil {
+	_, operation, err := s.service.RunGatewayRestartWithResult(ctx)
+	if err != nil {
 		writeOpenClawError(w, err)
 		return
 	}
-	if err := s.service.WaitForGatewayReady(ctx); err != nil {
-		writeOpenClawError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"restarted": true})
+	writeJSON(w, http.StatusOK, map[string]any{"restarted": true, "operation": operation})
 }
 
 func (s *openClawService) restoreInitialHandler(w http.ResponseWriter, r *http.Request) {
@@ -389,7 +387,7 @@ func (s *openClawService) operationStateHandler(w http.ResponseWriter, r *http.R
 	if !allowMethod(w, r, http.MethodGet) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), orchestrator.GatewayProbeBudget+time.Second)
 	defer cancel()
 	writeJSON(w, http.StatusOK, s.service.OperationState(ctx))
 }
@@ -1216,6 +1214,8 @@ func normalizeChannelStatusResponse(channel string, raw map[string]any) map[stri
 	accountError := ""
 	lastInboundAt := ""
 	lastOutboundAt := ""
+	recoveryState, recoveryReason := "", ""
+	var retryAt any
 	if channelAccounts, ok := raw["channelAccounts"].(map[string]any); ok {
 		if values, ok := channelAccounts[channel].([]any); ok {
 			for _, value := range values {
@@ -1227,6 +1227,13 @@ func normalizeChannelStatusResponse(channel string, raw map[string]any) map[stri
 				accountIsConnected, _ := account["connected"].(bool)
 				accountIsRunning, _ := account["running"].(bool)
 				accountConfigured, _ := account["configured"].(bool)
+				if recovery, _ := account["a100RecoveryState"].(string); recovery != "" {
+					if recoveryState != "blocked" {
+						recoveryState = recovery
+						recoveryReason, _ = account["a100RecoveryReason"].(string)
+						retryAt = account["a100RetryAt"]
+					}
+				}
 				accountLastError, _ := account["lastError"].(string)
 				if channel == "telegram" {
 					accountLastError = telegramChannelDiagnostic(accountLastError)
@@ -1246,6 +1253,9 @@ func normalizeChannelStatusResponse(channel string, raw map[string]any) map[stri
 				accountHasActivity := accountLastInboundAt != "" || accountLastOutboundAt != ""
 				accountIsConnected = normalizedAccountError == "" && (accountIsConnected || accountIsRunning || accountHasActivity ||
 					accountState == "ready" || accountState == "running" || accountState == "connected")
+				if recovery, _ := account["a100RecoveryState"].(string); recovery != "" {
+					accountIsConnected = false
+				}
 				switch {
 				case normalizedAccountError != "":
 					accountLabel = "异常"
@@ -1281,6 +1291,8 @@ func normalizeChannelStatusResponse(channel string, raw map[string]any) map[stri
 					"configured": accountConfigured, "connected": accountIsConnected, "running": accountIsRunning,
 					"lastError": normalizedAccountError, "lastInboundAt": accountLastInboundAt,
 					"lastOutboundAt": accountLastOutboundAt,
+					"recoveryState":  account["a100RecoveryState"], "recoveryReason": account["a100RecoveryReason"],
+					"busy": account["busy"], "activeRuns": account["activeRuns"],
 				})
 			}
 		}
@@ -1298,6 +1310,9 @@ func normalizeChannelStatusResponse(channel string, raw map[string]any) map[stri
 	if strings.TrimSpace(lastError) == "" {
 		lastError = accountError
 	}
+	if recoveryState != "" {
+		connected = accountConnected
+	}
 	label := "未配置"
 	message := "OpenClaw 中尚未配置该通道账号。"
 	switch {
@@ -1310,6 +1325,19 @@ func normalizeChannelStatusResponse(channel string, raw map[string]any) map[stri
 	case queryState != "" && queryState != "ok":
 		label = "状态查询失败"
 		message = firstNonEmptyString(queryMessage, "OpenClaw 状态查询失败，暂时无法确认通道真实状态。")
+	case recoveryState == "blocked":
+		label = "需要处理"
+		switch recoveryReason {
+		case "relink":
+			message = "登录已失效，请重新绑定该通道。"
+		case "credentials":
+			message = "通道认证失败，请检查并更新账号凭据。"
+		default:
+			message = "账号被其他实例占用，请停止其他实例后重新连接。"
+		}
+	case recoveryState == "cooldown" || recoveryState == "reconnecting":
+		label = "正在恢复"
+		message = "连接暂时中断，正在自动恢复。"
 	case strings.TrimSpace(lastError) != "":
 		label = "通道异常"
 		message = lastError
@@ -1337,6 +1365,9 @@ func normalizeChannelStatusResponse(channel string, raw map[string]any) map[stri
 		"lastError":      strings.TrimSpace(lastError),
 		"lastInboundAt":  lastInboundAt,
 		"lastOutboundAt": lastOutboundAt,
+		"recoveryState":  recoveryState,
+		"recoveryReason": recoveryReason,
+		"retryAt":        retryAt,
 		"accounts":       accounts,
 		"checkedAt":      time.Now().Format(time.RFC3339),
 	}
@@ -1475,6 +1506,10 @@ func writeOpenClawError(w http.ResponseWriter, err error) {
 		writeAPIError(w, http.StatusTooManyRequests, "MODEL_TOKEN_PLAN_LIMIT", "已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。 (2056)")
 	case errors.Is(err, orchestrator.ErrProviderQuotaExceeded):
 		writeAPIError(w, http.StatusTooManyRequests, "MODEL_QUOTA_EXHAUSTED", "模型提供商账户余额或额度不足，请充值或更换有额度的凭据")
+	case errors.Is(err, orchestrator.ErrGatewayRestartUnconfirmed) && strings.Contains(err.Error(), "A100_GATEWAY_FULL_RESTART_DENIED:"):
+		writeAPIError(w, http.StatusServiceUnavailable, "OPENCLAW_FULL_RESTART_DENIED", "无法完整重启 OpenClaw 服务，请检查服务重启权限和 Gateway 日志")
+	case errors.Is(err, orchestrator.ErrGatewayRestartUnconfirmed):
+		writeAPIError(w, http.StatusServiceUnavailable, "OPENCLAW_RESTART_UNCONFIRMED", "未能确认 Gateway 本次重启完成，请检查服务权限和 Gateway 日志")
 	case errors.Is(err, orchestrator.ErrGatewayRestarting):
 		w.Header().Set("Retry-After", "3")
 		writeAPIError(w, http.StatusServiceUnavailable, "OPENCLAW_RESTARTING", "OpenClaw 正在重启，请等待重启完成后再操作")

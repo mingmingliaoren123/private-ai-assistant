@@ -658,8 +658,8 @@ func TestRunGatewayRestartUsesPortableReleaseLauncher(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := string(argument); got != "restart-gateway" {
-		t.Fatalf("portable launcher argument = %q, want restart-gateway", got)
+	if got := string(argument); got != "restart-gateway-full" {
+		t.Fatalf("settings launcher argument = %q, want restart-gateway-full", got)
 	}
 }
 

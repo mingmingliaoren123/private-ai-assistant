@@ -44,8 +44,10 @@ c.session.dmScope='per-account-channel-peer';
 // preserving an operator's explicit profile choice.
 c.tools ??= {};
 if (c.tools.profile == null) c.tools.profile='coding';
-// Seed native loop detection on ARM without changing explicit user settings.
-require(path.resolve(process.argv[4])).applyLoopDetection(c);
+// Seed ARM defaults without changing explicit operator or per-agent settings.
+const armExecutionPolicy=require(path.resolve(process.argv[4]));
+armExecutionPolicy.applyLoopDetection(c);
+armExecutionPolicy.applyAgentDefaults(c);
 const stateDir=path.resolve(process.argv[3]);
 const openclawRepo=process.env.OPENCLAW_REPO;
 const sta100Root=openclawRepo?path.resolve(path.dirname(openclawRepo)):'';

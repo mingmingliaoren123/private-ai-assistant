@@ -24,7 +24,9 @@ make_case() {
   cat > "$root/bin/systemctl" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
-  *"InvocationID"*) printf '%s\n' "${GATEWAY_UNIT_INVOCATION_ID:-}" ;;
+  *"InvocationID"*)
+    if [[ -f "${GATEWAY_STARTED}.generation" ]]; then printf 'restart-%s\n' "$(cat "${GATEWAY_STARTED}.generation")";
+    else printf '%s\n' "${GATEWAY_UNIT_INVOCATION_ID:-}"; fi ;;
   *"LoadState"*)
     [[ "${SYSTEMD_MODE:-missing}" == "missing" ]] && printf '%s\n' not-found || printf '%s\n' loaded
     ;;
@@ -37,10 +39,15 @@ case "$*" in
       *) printf '%s\n' inactive ;;
     esac
     ;;
-  *"MainPID"*) printf '%s\n' "${GATEWAY_MAIN_PID:-0}" ;;
+  *"MainPID"*)
+    if [[ -f "${GATEWAY_STARTED}.mainpid" ]]; then cat "${GATEWAY_STARTED}.mainpid";
+    else printf '%s\n' "${GATEWAY_MAIN_PID:-0}"; fi ;;
   *" restart "*)
     [[ "${SYSTEMD_RESTART_DENIED:-0}" == 1 ]] && exit 1
-    :
+    [[ "${SYSTEMD_RESTART_NOOP:-0}" == 1 ]] && exit 0
+    printf '%s\n' 2 > "${GATEWAY_STARTED}.generation"
+    printf '%s\n' 456 > "${GATEWAY_STARTED}.mainpid"
+    : > "${GATEWAY_STARTED}"
     ;;
   *" start "*|start\ *)
     printf '%s\n' start >> "${SYSTEMD_CALLS:?}"
@@ -54,6 +61,14 @@ case "$*" in
   *) exit 0 ;;
 esac
 EOF
+  cat > "$root/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${GATEWAY_STARTED}.sudo"
+[[ "$*" == '-n -- /usr/bin/systemctl --no-ask-password restart a100-openclaw-gateway.service' ]] || exit 2
+[[ "${SYSTEMD_SUDO_DENIED:-1}" == 0 ]] || exit 1
+shift 3
+SYSTEMD_RESTART_DENIED=0 systemctl "$@"
+EOF
 cat > "$root/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 if [[ "$*" == *"/readyz"* && "${GATEWAY_READYZ_FAIL:-0}" == 1 ]]; then
@@ -66,7 +81,13 @@ printf '%s' "$count" > "$CURL_COUNT"
 if [[ "${SYSTEMD_MODE:-missing}" == "activating" && "$count" -ge 2 ]]; then
   exit 0
 fi
-[[ -f "${GATEWAY_STARTED:?}" ]]
+[[ -f "${GATEWAY_STARTED:?}" ]] || exit 1
+if [[ "${GATEWAY_PROBE_BLOCKED_UNTIL_RESTART:-0}" == 1 && ! -f "${GATEWAY_STARTED}.generation" ]]; then exit 1; fi
+if [[ "$*" == *"/startupz"* ]]; then
+  generation=1
+  [[ -f "${GATEWAY_STARTED}.generation" ]] && generation="$(cat "${GATEWAY_STARTED}.generation")"
+  printf '{"ready":true,"instanceId":"%s:%s"}\n' "${GATEWAY_PROBE_PID:-123}" "$generation"
+fi
 EOF
   cat > "$root/openclaw/bin/openclaw" <<'EOF'
 #!/usr/bin/env bash
@@ -95,7 +116,7 @@ EOF
 #!/usr/bin/env bash
 sleep 10
 EOF
-  chmod +x "$root/bin/systemctl" "$root/bin/curl" "$root/openclaw/bin/openclaw" "$root/openclaw/scripts/bootstrap-state.sh"
+  chmod +x "$root/bin/systemctl" "$root/bin/sudo" "$root/bin/curl" "$root/openclaw/bin/openclaw" "$root/openclaw/scripts/bootstrap-state.sh"
   chmod +x "$root/bin/a100-web"
   printf '%s' "$root"
 }
@@ -113,7 +134,11 @@ run_launcher() {
   INVOCATION_ID="${TEST_PROCESS_INVOCATION_ID:-}" \
   GATEWAY_UNIT_INVOCATION_ID="${TEST_GATEWAY_UNIT_INVOCATION_ID:-}" \
   GATEWAY_MAIN_PID="${TEST_GATEWAY_MAIN_PID:-0}" \
+  GATEWAY_PROBE_PID="${TEST_GATEWAY_PROBE_PID:-123}" \
   SYSTEMD_RESTART_DENIED="${TEST_SYSTEMD_RESTART_DENIED:-0}" \
+  SYSTEMD_SUDO_DENIED="${TEST_SYSTEMD_SUDO_DENIED:-1}" \
+  SYSTEMD_RESTART_NOOP="${TEST_SYSTEMD_RESTART_NOOP:-0}" \
+  GATEWAY_PROBE_BLOCKED_UNTIL_RESTART="${TEST_GATEWAY_PROBE_BLOCKED_UNTIL_RESTART:-0}" \
   SYSTEMD_START_DENIED="${TEST_SYSTEMD_START_DENIED:-0}" \
   GATEWAY_READYZ_FAIL="${TEST_GATEWAY_READYZ_FAIL:-0}" \
   PATH="$root/bin:$PATH" \
@@ -171,6 +196,59 @@ wecom_degraded_root="$(make_case wecom-degraded-restart)"
 : > "$wecom_degraded_root/gateway.started"
 TEST_GATEWAY_READYZ_FAIL=1 run_launcher "$wecom_degraded_root" active restart-gateway-for-wecom-config
 
+normal_degraded_root="$(make_case normal-degraded-restart)"
+: > "$normal_degraded_root/gateway.started"
+TEST_GATEWAY_READYZ_FAIL=1 run_launcher "$normal_degraded_root" active restart-gateway
+
+# Settings uses a separate full restart. It works when the old Gateway cannot
+# answer a single startup request and never falls back to in-process signals.
+full_root="$(make_case settings-full-restart)"
+: > "$full_root/gateway.started"
+TEST_GATEWAY_MAIN_PID=123 TEST_GATEWAY_READYZ_FAIL=1 TEST_GATEWAY_PROBE_BLOCKED_UNTIL_RESTART=1 \
+  run_launcher "$full_root" active restart-gateway-full
+[[ "$(cat "$full_root/gateway.started.mainpid")" == 456 ]] || fail "settings restart did not replace the process"
+
+if [[ "$EUID" -ne 0 ]]; then
+  full_sudo_root="$(make_case settings-full-sudo-restart)"
+  : > "$full_sudo_root/gateway.started"
+  TEST_GATEWAY_MAIN_PID=123 TEST_SYSTEMD_RESTART_DENIED=1 TEST_SYSTEMD_SUDO_DENIED=0 \
+    run_launcher "$full_sudo_root" active restart-gateway-full
+  [[ -s "$full_sudo_root/gateway.started.sudo" ]] || fail "full restart did not request its fixed sudo permission"
+fi
+
+full_denied_root="$(make_case settings-full-restart-denied)"
+: > "$full_denied_root/gateway.started"
+if TEST_GATEWAY_MAIN_PID=123 TEST_SYSTEMD_RESTART_DENIED=1 \
+  run_launcher "$full_denied_root" active restart-gateway-full > "$full_denied_root/error.log" 2>&1; then
+  fail "full restart ignored a permission denial"
+fi
+grep -q 'A100_GATEWAY_FULL_RESTART_DENIED' "$full_denied_root/error.log" || fail "missing full restart permission error"
+[[ ! -e "$full_denied_root/gateway.started.generation" ]] || fail "denied full restart fell back to a signal restart"
+
+full_noop_root="$(make_case settings-full-restart-noop)"
+: > "$full_noop_root/gateway.started"
+if TEST_GATEWAY_MAIN_PID=123 TEST_SYSTEMD_RESTART_NOOP=1 \
+  run_launcher "$full_noop_root" active restart-gateway-full > "$full_noop_root/error.log" 2>&1; then
+  fail "unchanged process was reported as a successful full restart"
+fi
+grep -q 'did not create a new service process' "$full_noop_root/error.log" || fail "missing full restart identity error"
+
+full_upgrade_root="$(make_case settings-full-restart-during-upgrade)"
+mkdir -p "$full_upgrade_root/.upgrade/state"
+printf '%s' '{"phase":"applying","id":"test-upgrade"}' > "$full_upgrade_root/.upgrade/state/public-status.json"
+if run_launcher "$full_upgrade_root" active restart-gateway-full > "$full_upgrade_root/error.log" 2>&1; then
+  fail "settings full restart bypassed the active upgrade guard"
+fi
+[[ ! -e "$full_upgrade_root/gateway.started.generation" ]] || fail "full restart changed the service during upgrade"
+
+full_restore_root="$(make_case settings-full-restart-during-restore)"
+mkdir -p "$full_restore_root/.run"
+printf '%s' "$$" > "$full_restore_root/.run/openclaw-restore.active"
+if run_launcher "$full_restore_root" active restart-gateway-full > "$full_restore_root/error.log" 2>&1; then
+  fail "settings full restart bypassed the active restore guard"
+fi
+[[ ! -e "$full_restore_root/gateway.started.generation" ]] || fail "full restart changed the service during restore"
+
 failed_factory_preflight_root="$(make_case failed-factory-preflight)"
 OPENCLAW_GATEWAY_PORT=28991 run_launcher "$failed_factory_preflight_root" failed upgrade-preflight-factory-reset-gateway
 
@@ -212,15 +290,16 @@ run_launcher "$managed_desktop_root" active stop >/dev/null
 managed_restart_root="$(make_case managed-restart-fallback)"
 cat > "$managed_restart_root/openclaw/mock-gateway-process" <<'EOF'
 #!/usr/bin/env bash
-trap 'printf "%s\\n" sigusr1 > "$GATEWAY_SIGNAL_MARKER"' USR1
+trap 'printf "%s\\n" sigusr1 > "$GATEWAY_SIGNAL_MARKER"; printf 2 > "$GATEWAY_GENERATION_MARKER"' USR1
 while :; do sleep 1; done
 EOF
 chmod +x "$managed_restart_root/openclaw/mock-gateway-process"
-GATEWAY_SIGNAL_MARKER="$managed_restart_root/signal.marker" "$managed_restart_root/openclaw/mock-gateway-process" &
+OPENCLAW_STATE_DIR="$managed_restart_root/data/openclaw-state" OPENCLAW_CONFIG_PATH="$managed_restart_root/data/openclaw-state/openclaw.json" \
+  GATEWAY_GENERATION_MARKER="$managed_restart_root/gateway.started.generation" GATEWAY_SIGNAL_MARKER="$managed_restart_root/signal.marker" "$managed_restart_root/openclaw/mock-gateway-process" &
 managed_gateway_pid=$!
 sleep 0.1
 : > "$managed_restart_root/gateway.started"
-TEST_SYSTEMD_RESTART_DENIED=1 TEST_GATEWAY_MAIN_PID="$managed_gateway_pid" \
+TEST_SYSTEMD_RESTART_DENIED=1 TEST_GATEWAY_MAIN_PID="$managed_gateway_pid" TEST_GATEWAY_PROBE_PID="$managed_gateway_pid" \
   GATEWAY_SIGNAL_MARKER="$managed_restart_root/signal.marker" \
   run_launcher "$managed_restart_root" active restart-gateway
 for _ in $(seq 1 30); do
@@ -230,6 +309,59 @@ done
 [[ "$(cat "$managed_restart_root/signal.marker" 2>/dev/null || true)" == sigusr1 ]] || fail "managed restart fallback did not send SIGUSR1"
 kill "$managed_gateway_pid" 2>/dev/null || true
 wait "$managed_gateway_pid" 2>/dev/null || true
+
+# A compile-cache wrapper stays alive as MainPID but does not forward USR1.
+# The fallback must signal its verified Gateway child, never the wrapper.
+wrapped_root="$(make_case managed-wrapped-restart)"
+cp "$managed_restart_root/openclaw/mock-gateway-process" "$wrapped_root/openclaw/mock-gateway-process"
+cat > "$wrapped_root/openclaw/wrapper" <<'EOF'
+#!/usr/bin/env bash
+trap 'printf wrong-target > "$GATEWAY_WRAPPER_MARKER"' USR1
+"$(dirname "$0")/mock-gateway-process" &
+child=$!
+trap 'kill "$child" 2>/dev/null || true; exit' TERM
+printf '%s' "$child" > "$GATEWAY_CHILD_PID_FILE"
+while :; do wait "$child" || true; done
+EOF
+chmod +x "$wrapped_root/openclaw/wrapper"
+OPENCLAW_STATE_DIR="$wrapped_root/data/openclaw-state" OPENCLAW_CONFIG_PATH="$wrapped_root/data/openclaw-state/openclaw.json" \
+  GATEWAY_GENERATION_MARKER="$wrapped_root/gateway.started.generation" GATEWAY_SIGNAL_MARKER="$wrapped_root/signal.marker" \
+  GATEWAY_WRAPPER_MARKER="$wrapped_root/wrapper.marker" GATEWAY_CHILD_PID_FILE="$wrapped_root/child.pid" \
+  "$wrapped_root/openclaw/wrapper" &
+wrapper_pid=$!
+for _ in $(seq 1 30); do [[ -s "$wrapped_root/child.pid" ]] && break; sleep 0.1; done
+child_pid="$(cat "$wrapped_root/child.pid")"
+sleep 0.1
+: > "$wrapped_root/gateway.started"
+TEST_SYSTEMD_RESTART_DENIED=1 TEST_GATEWAY_MAIN_PID="$wrapper_pid" TEST_GATEWAY_PROBE_PID="$child_pid" \
+  run_launcher "$wrapped_root" active restart-gateway
+[[ -s "$wrapped_root/signal.marker" ]] || fail "Gateway child did not receive restart signal"
+[[ ! -e "$wrapped_root/wrapper.marker" ]] || fail "restart signal was sent to the compile-cache wrapper"
+
+# The same validated path is used for WeCom credential rollback/reload.
+printf 1 > "$wrapped_root/gateway.started.generation"
+TEST_SYSTEMD_RESTART_DENIED=1 TEST_GATEWAY_MAIN_PID="$wrapper_pid" TEST_GATEWAY_PROBE_PID="$child_pid" \
+  TEST_GATEWAY_READYZ_FAIL=1 run_launcher "$wrapped_root" active restart-gateway-for-wecom-config
+
+# A reported PID outside the service tree, or a Gateway with another state
+# directory, must be rejected without sending a signal.
+sleep 60 &
+foreign_pid=$!
+if TEST_SYSTEMD_RESTART_DENIED=1 TEST_GATEWAY_MAIN_PID="$wrapper_pid" TEST_GATEWAY_PROBE_PID="$foreign_pid" \
+  run_launcher "$wrapped_root" active restart-gateway > "$wrapped_root/reject.log" 2>&1; then
+  fail "foreign probe process was accepted as this installation's Gateway"
+fi
+grep -q 'cannot verify the current Gateway process' "$wrapped_root/reject.log" || fail "missing ownership failure reason"
+kill -0 "$foreign_pid" || fail "unrelated process was terminated"
+kill "$foreign_pid" "$wrapper_pid" 2>/dev/null || true
+wait "$foreign_pid" 2>/dev/null || true
+wait "$wrapper_pid" 2>/dev/null || true
+
+# An exited probe PID must fail before a signal is sent, not guess MainPID.
+if TEST_SYSTEMD_RESTART_DENIED=1 TEST_GATEWAY_MAIN_PID="$$" \
+  run_launcher "$managed_restart_root" active restart-gateway > "$managed_restart_root/reject.log" 2>&1; then
+  fail "exited or unrelated Gateway probe PID was accepted"
+fi
 
 stopped_restart_root="$(make_case stopped-restart-fallback)"
 if TEST_SYSTEMD_RESTART_DENIED=1 TEST_SYSTEMD_START_DENIED=1 run_launcher "$stopped_restart_root" inactive restart-gateway >/dev/null 2>&1; then

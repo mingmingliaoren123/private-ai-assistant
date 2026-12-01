@@ -59,15 +59,24 @@ function createArmExecutionPolicy({
   function buildPromptLines() {
     const value = readPolicy();
     if (!value?.promptEnabled) return [];
-    // ARM loop detection and resource admission are enforced in code. Keep a
-    // short reminder only; the full eight-line guidance needlessly repeats on
-    // every model request and increases context-token use.
-    return [
-      '## ARM execution efficiency',
-      '- Reuse available results and first-class tools; combine bounded reads and keep mutations separate.',
-      '- Reuse one background process and wait with process polling; do not restart healthy work or spawn unnecessary replacements.',
-      ''
-    ];
+    const instructions = value.instructions;
+    if (!Array.isArray(instructions) || !instructions.length
+      || instructions.some(line => typeof line !== 'string' || !line.trim())) return [];
+    return ['## ARM execution efficiency', ...instructions.map(line => '- ' + line.trim()), ''];
+  }
+
+  // Seed only the missing context cap. Thinking and heartbeat remain owned by
+  // native OpenClaw/user settings; even old policy files must not seed them.
+  // Explicit operator values survive every restart.
+  function applyAgentDefaults(config) {
+    const value = readPolicy()?.agentDefaults;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+    config.agents ??= {};
+    config.agents.defaults ??= {};
+    const target = config.agents.defaults;
+    if (target.contextTokens == null && Number.isSafeInteger(value.contextTokens) && value.contextTokens >= 16384) {
+      target.contextTokens = value.contextTokens;
+    }
   }
 
   function applyLoopDetection(config) {
@@ -101,7 +110,7 @@ function createArmExecutionPolicy({
       && result?.isError !== true && result?.details?.status === 'running';
   }
 
-  return { buildPromptLines, applyLoopDetection, isActiveProcessWait };
+  return { buildPromptLines, applyLoopDetection, applyAgentDefaults, isActiveProcessWait };
 }
 
 module.exports = { ...createArmExecutionPolicy(), createArmExecutionPolicy, normalizeSubagentPolicy, subagentDefaults };

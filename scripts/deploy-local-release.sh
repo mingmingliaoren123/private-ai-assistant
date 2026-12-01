@@ -213,7 +213,7 @@ if [[ -f "$UPGRADE_STATUS_FILE" ]]; then
     ""|committed|rolled_back|failed) ;;
     *)
       case "$CMD" in
-        start|start-gateway|start-gateway-background|restart|restart-gateway|initialize)
+        start|start-gateway|start-gateway-background|restart|restart-gateway|restart-gateway-full|initialize)
           authorized_upgrade_transaction="${A100_UPGRADE_HELPER_TRANSACTION:-}"
           if [[ "$CMD" == initialize && -r "$GATEWAY_START_TRANSACTION_FILE" ]]; then
             read -r marker_transaction marker_helper_pid < "$GATEWAY_START_TRANSACTION_FILE" || true
@@ -255,7 +255,7 @@ if [[ "$CMD" != restore-openclaw && -f "$RUN_DIR/openclaw-restore.active" ]]; th
   restore_owner="$(cat "$RUN_DIR/openclaw-restore.active" 2>/dev/null || true)"
   if [[ "$restore_owner" =~ ^[0-9]+$ && -d "/proc/$restore_owner" ]]; then
     case "$CMD" in
-      start|start-gateway|start-gateway-background|restart|restart-gateway|initialize)
+      start|start-gateway|start-gateway-background|restart|restart-gateway|restart-gateway-full|initialize)
         [[ "${A100_RESTORE_OWNER_PID:-}" == "$restore_owner" ]] || { echo 'OpenClaw recovery is in progress; please wait' >&2; exit 1; } ;;
     esac
   else
@@ -447,8 +447,18 @@ openclaw_gateway_live() {
 }
 
 openclaw_gateway_started() {
+  local snapshot
+  snapshot="$(openclaw_gateway_startup_snapshot)" || return 1
+  [[ "$snapshot" =~ \"ready\"[[:space:]]*:[[:space:]]*true ]]
+}
+
+openclaw_gateway_startup_snapshot() {
   command -v curl >/dev/null 2>&1 || return 1
-  curl -fsS --max-time 2 "http://127.0.0.1:${OPENCLAW_GATEWAY_PORT}/startupz" >/dev/null 2>&1
+  curl -fsS --max-time 2 "http://127.0.0.1:${OPENCLAW_GATEWAY_PORT}/startupz" 2>/dev/null
+}
+
+openclaw_gateway_instance_id() {
+  openclaw_gateway_startup_snapshot | sed -n 's/.*"instanceId"[[:space:]]*:[[:space:]]*"\([0-9][0-9]*:[0-9][0-9]*\)".*/\1/p'
 }
 
 openclaw_gateway_ready() {
@@ -739,7 +749,7 @@ wait_for_openclaw_gateway() {
 # includes third-party channel health, while installation and upgrade only need
 # to know that the owned Gateway has completed its local startup.
 wait_for_openclaw_gateway_started() {
-	local attempts="${1:-30}"
+	local attempts="${1:-30}" previous_instance="${2:-}" snapshot instance
 	for _ in $(seq 1 "$attempts"); do
 		if openclaw_gateway_service_managed; then
 			case "$(systemctl show -p ActiveState --value "$GATEWAY_SERVICE_NAME" 2>/dev/null || true)" in
@@ -747,7 +757,11 @@ wait_for_openclaw_gateway_started() {
 				*) return 1 ;;
 			esac
 		fi
-		openclaw_gateway_started && return 0
+		snapshot="$(openclaw_gateway_startup_snapshot)" || snapshot=''
+    instance="$(printf '%s' "$snapshot" | sed -n 's/.*"instanceId"[[:space:]]*:[[:space:]]*"\([0-9][0-9]*:[0-9][0-9]*\)".*/\1/p')"
+    if [[ "$snapshot" =~ \"ready\"[[:space:]]*:[[:space:]]*true ]] && [[ -n "$instance" ]] && [[ -z "$previous_instance" || "$instance" != "$previous_instance" ]]; then
+      return 0
+    fi
     sleep 1
   done
   return 1
@@ -926,13 +940,44 @@ stop_direct_openclaw_gateway() {
   rm -f "$GATEWAY_SUPERVISOR_SCRIPT" "$GATEWAY_SUPERVISOR_STOP_FILE"
 }
 
+# Resolve only the process reported by our local startup probe. A packaged
+# compile-cache launcher can remain systemd's MainPID while the Gateway runs
+# in its child; SIGUSR1 sent to that wrapper never reaches the Gateway.
+managed_gateway_restart_pid() {
+  local instance="$1" main_pid="$2" pid ancestor parent depth
+  [[ "$instance" =~ ^[1-9][0-9]{0,9}:[0-9]+$ ]] || return 1
+  [[ "$main_pid" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+  pid="${instance%%:*}"
+  [[ "$pid" -gt 1 && "$main_pid" -gt 1 ]] || return 1
+  kill -0 "$pid" 2>/dev/null && kill -0 "$main_pid" 2>/dev/null || return 1
+  # Check both the installation identity and the live service process tree.
+  # Do not search for or signal other Node processes on the machine.
+  grep -Fzxq "OPENCLAW_STATE_DIR=$OPENCLAW_STATE_DIR" "/proc/$pid/environ" 2>/dev/null || return 1
+  grep -Fzxq "OPENCLAW_CONFIG_PATH=$OPENCLAW_CONFIG_PATH" "/proc/$pid/environ" 2>/dev/null || return 1
+  cmp -s "/proc/$pid/cgroup" "/proc/$main_pid/cgroup" || return 1
+  ancestor="$pid"
+  for ((depth=0; depth<64; depth++)); do
+    [[ "$ancestor" == "$main_pid" ]] && break
+    parent="$(awk '/^PPid:/ {print $2; exit}' "/proc/$ancestor/status" 2>/dev/null)" || return 1
+    [[ "$parent" =~ ^[1-9][0-9]{0,9}$ && "$parent" -gt 1 && "$parent" != "$ancestor" ]] || return 1
+    ancestor="$parent"
+  done
+  [[ "$ancestor" == "$main_pid" ]] || return 1
+  # Recheck after /proc reads: a concurrent service restart must not make us
+  # signal an obsolete instance or report that it was successfully restarted.
+  [[ "$(systemd_main_pid "$GATEWAY_SERVICE_NAME")" == "$main_pid" ]] || return 1
+  [[ "$(openclaw_gateway_instance_id)" == "$instance" ]] || return 1
+  printf '%s\n' "$pid"
+}
+
 restart_openclaw_gateway_with_probe() {
-  local probe="$1" success_label="$2"
+  local probe="$1" success_label="$2" previous_instance
+  previous_instance="$(openclaw_gateway_instance_id)" || previous_instance=''
   # OpenClaw's own `gateway restart` intentionally refuses portable state
   # directories. Restart through the release owner instead, keeping the web
   # process alive so a QR authorization request can receive its result.
   if openclaw_gateway_service_managed; then
-    local pid
+    local pid restart_pid
     pid="$(systemd_main_pid "$GATEWAY_SERVICE_NAME")"
     # A root/operator invocation should ask systemd to restart immediately.
     # The desktop UI normally runs without administrative privileges, so use
@@ -944,7 +989,15 @@ restart_openclaw_gateway_with_probe() {
     if systemctl --no-ask-password restart "$GATEWAY_SERVICE_NAME" >/dev/null 2>&1; then
       :
     elif [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
-      if ! kill -USR1 "$pid" 2>/dev/null; then
+      if [[ -z "$previous_instance" ]]; then
+        echo "A100 cannot confirm the current Gateway instance before in-process restart; retry when its startup probe responds" >&2
+        return 1
+      fi
+      restart_pid="$(managed_gateway_restart_pid "$previous_instance" "$pid")" || {
+        echo "A100 cannot verify the current Gateway process belongs to this installation and service; restart was not requested" >&2
+        return 1
+      }
+      if ! kill -USR1 "$restart_pid" 2>/dev/null; then
         echo "A100 Private AI Assistant could not request an in-process Gateway restart" >&2
         return 1
       fi
@@ -957,16 +1010,64 @@ restart_openclaw_gateway_with_probe() {
     start_openclaw_gateway
   fi
   # A bundled gateway can take noticeably longer to reload its plugins on
-  # constrained ARM hardware. The caller chooses whether it needs aggregate
-  # channel readiness or only a completed Gateway lifecycle.
-	if ! "$probe" 180; then
+  # constrained ARM hardware. Only local startup and a new generation complete
+  # this lifecycle wait; callers verify RPC and account authentication separately.
+	if ! "$probe" 180 "$previous_instance"; then
+    local snapshot
+    snapshot="$(openclaw_gateway_startup_snapshot)" || snapshot=''
+    if [[ -n "$previous_instance" && "$snapshot" =~ \"ready\"[[:space:]]*:[[:space:]]*true ]] &&
+      [[ "$(printf '%s' "$snapshot" | sed -n 's/.*"instanceId"[[:space:]]*:[[:space:]]*"\([0-9][0-9]*:[0-9][0-9]*\)".*/\1/p')" == "$previous_instance" ]]; then
+      echo "A100_GATEWAY_RESTART_NOT_APPLIED: the previous Gateway instance is still running; restart has not taken effect" >&2
+      return 1
+    fi
     echo "A100 Private AI Assistant OpenClaw gateway did not become $success_label after restart" >&2
     return 1
   fi
 }
 
 restart_openclaw_gateway() {
-  restart_openclaw_gateway_with_probe wait_for_openclaw_gateway ready
+  restart_openclaw_gateway_with_probe wait_for_openclaw_gateway_started started
+}
+
+# Explicit recovery from Settings must replace the process, including when its
+# event loop cannot answer probes or handle signals. Configuration reloads keep
+# using restart_openclaw_gateway; they must not inherit this stronger action.
+restart_openclaw_gateway_full() {
+  local previous_instance previous_pid previous_invocation current_pid current_invocation
+  previous_instance="$(openclaw_gateway_instance_id)" || previous_instance=''
+  if openclaw_gateway_service_managed; then
+    previous_pid="$(systemd_main_pid "$GATEWAY_SERVICE_NAME")"
+    previous_invocation="$(systemctl show -p InvocationID --value "$GATEWAY_SERVICE_NAME" 2>/dev/null || true)"
+    if ! systemctl --no-ask-password restart "$GATEWAY_SERVICE_NAME"; then
+      # Deb installation grants exactly this command, not arbitrary systemctl
+      # arguments or root execution of the writable application scripts.
+      if [[ "$EUID" -eq 0 ]] || ! command -v sudo >/dev/null 2>&1 ||
+        ! sudo -n -- /usr/bin/systemctl --no-ask-password restart a100-openclaw-gateway.service; then
+        echo "A100_GATEWAY_FULL_RESTART_DENIED: could not restart the Gateway system service; no in-process restart was attempted" >&2
+        return 1
+      fi
+    fi
+    current_pid="$(systemd_main_pid "$GATEWAY_SERVICE_NAME")"
+    current_invocation="$(systemctl show -p InvocationID --value "$GATEWAY_SERVICE_NAME" 2>/dev/null || true)"
+    if [[ ! "$current_pid" =~ ^[1-9][0-9]*$ || "$current_pid" == 1 ]] ||
+      [[ -n "$previous_pid" && "$current_pid" == "$previous_pid" ]] ||
+      [[ -n "$previous_invocation" && "$current_invocation" == "$previous_invocation" ]]; then
+      echo "A100 Gateway full restart did not create a new service process" >&2
+      return 1
+    fi
+  else
+    previous_pid="$(cat "$GATEWAY_PID_FILE" 2>/dev/null || true)"
+    stop_openclaw_gateway
+    if { [[ "$previous_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$previous_pid" 2>/dev/null; } || gateway_port_is_bound; then
+      echo "A100 Gateway old process or listener did not stop; full restart was not confirmed" >&2
+      return 1
+    fi
+    start_openclaw_gateway
+  fi
+  if ! wait_for_openclaw_gateway_started 180 "$previous_instance"; then
+    echo "A100 Gateway did not finish startup after full process restart" >&2
+    return 1
+  fi
 }
 
 # Replacing WeCom credentials must discard a running connector that still owns
@@ -1245,6 +1346,7 @@ TIMER
 	stop_direct_openclaw_gateway || true
 	stop || true
   run_root install -m 0644 "$tmp_gateway" "$SYSTEMD_DIR/$GATEWAY_SERVICE_NAME"
+  install_gateway_restart_permission "$service_user"
   run_root install -m 0644 "$tmp_log_service" "$SYSTEMD_DIR/sta100-log-cleanup.service"
   run_root install -m 0644 "$tmp_log_timer" "$SYSTEMD_DIR/sta100-log-cleanup.timer"
   run_root systemctl disable --now "$SERVICE_NAME" 2>/dev/null || true
@@ -1257,17 +1359,42 @@ TIMER
   echo "user: $service_user"
 }
 
+install_gateway_restart_permission() {
+  local service_user="$1" temporary permission_file=/etc/sudoers.d/a100-private-ai-assistant-gateway-restart
+  case "$service_user" in
+    ''|*[!A-Za-z0-9_.-]*) echo 'Invalid Gateway restart authorization user' >&2; return 1 ;;
+  esac
+  if [[ "$service_user" == root ]]; then
+    run_root rm -f "$permission_file"
+    return
+  fi
+  temporary="$(mktemp)"
+  printf '%s ALL=(root) NOPASSWD: /usr/bin/systemctl --no-ask-password restart a100-openclaw-gateway.service\n' "$service_user" > "$temporary"
+  chmod 0600 "$temporary"
+  if ! visudo -cf "$temporary" >/dev/null; then
+    rm -f "$temporary"
+    return 1
+  fi
+  if ! run_root install -o root -g root -m 0440 "$temporary" "$permission_file"; then
+    rm -f "$temporary"
+    return 1
+  fi
+  rm -f "$temporary"
+}
+
 uninstall_autostart() {
   if command -v systemctl >/dev/null 2>&1; then
     if [[ "$(id -u)" -eq 0 ]]; then
       systemctl disable --now "$GATEWAY_SERVICE_NAME" 2>/dev/null || true
       systemctl disable --now sta100-log-cleanup.timer 2>/dev/null || true
       rm -f "$SYSTEMD_DIR/$SERVICE_NAME" "$SYSTEMD_DIR/$GATEWAY_SERVICE_NAME" "$SYSTEMD_DIR/sta100-log-cleanup.service" "$SYSTEMD_DIR/sta100-log-cleanup.timer"
+      rm -f /etc/sudoers.d/a100-private-ai-assistant-gateway-restart
       systemctl daemon-reload 2>/dev/null || true
     else
       sudo systemctl disable --now "$GATEWAY_SERVICE_NAME" 2>/dev/null || true
       sudo systemctl disable --now sta100-log-cleanup.timer 2>/dev/null || true
       sudo rm -f "$SYSTEMD_DIR/$SERVICE_NAME" "$SYSTEMD_DIR/$GATEWAY_SERVICE_NAME" "$SYSTEMD_DIR/sta100-log-cleanup.service" "$SYSTEMD_DIR/sta100-log-cleanup.timer"
+      sudo rm -f /etc/sudoers.d/a100-private-ai-assistant-gateway-restart
       sudo systemctl daemon-reload 2>/dev/null || true
     fi
   fi
@@ -1283,6 +1410,7 @@ case "$CMD" in
   start-gateway) start_openclaw_gateway; wait_for_openclaw_gateway 180 ;;
   start-gateway-background) start_openclaw_gateway ;;
   restart-gateway) restart_openclaw_gateway ;;
+  restart-gateway-full) restart_openclaw_gateway_full ;;
   restart-gateway-for-wecom-config) restart_openclaw_gateway_for_wecom_config ;;
   upgrade-preflight-gateway) preflight_openclaw_gateway_for_upgrade ;;
   upgrade-preflight-factory-reset-gateway) preflight_openclaw_gateway_for_factory_reset ;;
@@ -1302,7 +1430,7 @@ case "$CMD" in
   logs) logs "${2:-a100-web}" "${3:-80}" ;;
   install-autostart) install_autostart ;;
   uninstall-autostart) uninstall_autostart ;;
-  *) echo "usage: $0 {start|initialize|start-gateway|restart-gateway|restart-gateway-for-wecom-config|upgrade-preflight-gateway|upgrade-preflight-factory-reset-gateway|upgrade-stop-gateway|upgrade-start-gateway|restore-openclaw|recover|upgrade-recover|stop|restart|status|logs [name] [lines]|install-autostart|uninstall-autostart}" ; exit 2 ;;
+  *) echo "usage: $0 {start|initialize|start-gateway|restart-gateway|restart-gateway-full|restart-gateway-for-wecom-config|upgrade-preflight-gateway|upgrade-preflight-factory-reset-gateway|upgrade-stop-gateway|upgrade-start-gateway|restore-openclaw|recover|upgrade-recover|stop|restart|status|logs [name] [lines]|install-autostart|uninstall-autostart}" ; exit 2 ;;
 esac
 EOF
   chmod +x "$RELEASE_DIR/scripts/sta100.sh"
@@ -1483,6 +1611,8 @@ copy_runtime() {
   # Apply the health policy to cached OpenClaw packages as well as freshly
   # prepared dependencies, so an existing x86/ARM cache cannot bypass it.
   "$ROOT/scripts/patch-openclaw-optional-channel-health.sh" "$package_source"
+  python3 "$ROOT/scripts/patch-openclaw-startup-probe.py" "$package_source"
+  python3 "$ROOT/scripts/patch-channel-recovery.py" gateway "$package_source"
   "$ROOT/scripts/patch-openclaw-token-plan-limit.sh" "$package_source"
   if [[ "$GOARCH" == arm64 ]]; then
     "$ROOT/scripts/patch-openclaw-arm-cli-startup.sh" "$package_source"
@@ -1624,31 +1754,27 @@ copy_runtime() {
   # real successful binding.
   require_file "$ROOT/scripts/patch-wecom-auth-status.sh"
   "$ROOT/scripts/patch-wecom-auth-status.sh" "$preinstalled_channel_dir/wecom-openclaw-plugin"
-  # The profile bootstrapper compares this fingerprint before copying bundled
-  # plugins into data/openclaw-state/extensions. Regenerate it after the
-  # WeCom runtime patch so an in-place deployment upgrades the active plugin
-  # copy as well as the immutable preinstalled source.
-  (
-    cd "$preinstalled_channel_dir/wecom-openclaw-plugin"
-    find . -type f ! -name '.sta100-package-fingerprint' -print0 \
-      | sort -z \
-      | xargs -0 sha256sum \
-      | sha256sum \
-      | awk '{print $1}' > .sta100-package-fingerprint
-  )
-  (
-    cd "$preinstalled_channel_dir/whatsapp"
-    find . -type f ! -name '.sta100-package-fingerprint' -print0 \
-      | sort -z \
-      | xargs -0 sha256sum \
-      | sha256sum \
-      | awk '{print $1}' > .sta100-package-fingerprint
-  )
+  python3 "$ROOT/scripts/patch-channel-recovery.py" weixin "$preinstalled_channel_dir/openclaw-weixin"
+  python3 "$ROOT/scripts/patch-channel-recovery.py" whatsapp "$preinstalled_channel_dir/whatsapp"
+  python3 "$ROOT/scripts/patch-channel-recovery.py" feishu "$preinstalled_channel_dir/feishu"
+  python3 "$ROOT/scripts/patch-channel-recovery.py" wecom "$preinstalled_channel_dir/wecom-openclaw-plugin"
   # WhatsApp 2026.06.08 declares its persisted-auth probe relative to the
   # package root although the published module lives under dist/.
   if [[ -f "$preinstalled_channel_dir/whatsapp/dist/auth-presence.js" && ! -f "$preinstalled_channel_dir/whatsapp/auth-presence.js" ]]; then
     printf '%s\n' 'export { hasAnyWhatsAppAuth } from "./dist/auth-presence.js";' > "$preinstalled_channel_dir/whatsapp/auth-presence.js"
   fi
+  # Regenerate every patched channel fingerprint after all runtime changes so
+  # bootstrap installs exactly the bundled source, including recovery fixes.
+  for channel_dir in openclaw-weixin whatsapp feishu wecom-openclaw-plugin; do
+    (
+      cd "$preinstalled_channel_dir/$channel_dir"
+      find . -type f ! -name '.sta100-package-fingerprint' -print0 \
+        | sort -z \
+        | xargs -0 sha256sum \
+        | sha256sum \
+        | awk '{print $1}' > .sta100-package-fingerprint
+    )
+  done
   # WhatsApp must be discovered by OpenClaw as a bundled extension. Materialize
   # the validated package in the immutable distribution tree during publish so
   # an installed package never needs the unprivileged Gateway user to create a

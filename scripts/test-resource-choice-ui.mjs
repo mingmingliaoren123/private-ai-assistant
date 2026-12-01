@@ -99,11 +99,11 @@ test('Chromium resource choices preserve drafts, respect language, defer without
       assert.equal(visible.metadata, 'choice');
       assert.equal(calls, 0);
       if (action === 'continue') {
-        await dialog.getByRole('button', { name: lang === 'zh' ? '了解风险，继续执行' : 'Continue, accepting the risk', exact: true }).click();
+        await dialog.getByRole('button', { name: lang === 'zh' ? '继续执行' : 'Continue', exact: true }).click();
         await page.waitForFunction(() => document.getElementById('render').textContent.includes('A100_RESOURCE:') === false && document.getElementById('render').textContent.length > 0);
       } else {
-        await dialog.getByRole('button', { name: lang === 'zh' ? '暂不执行，先清理' : 'Not now; clean up first', exact: true }).click();
-        await page.waitForFunction(() => document.querySelector('dialog')?.textContent.includes('Recheck and run') || document.querySelector('dialog')?.textContent.includes('重新检测并执行'));
+        await dialog.getByRole('button', { name: lang === 'zh' ? '先清理' : 'Clean up first', exact: true }).click();
+        await page.waitForFunction(() => document.querySelector('dialog')?.textContent.includes('Recheck') || document.querySelector('dialog')?.textContent.includes('重新检测'));
         assert.equal(calls, 0);
         const rejected = await resource.runReply({ ctx: input('replacement'), opts: { images: ['x'.repeat(1100)] } }, run);
         await page.evaluate(reply => {
@@ -114,7 +114,7 @@ test('Chromium resource choices preserve drafts, respect language, defer without
         await page.waitForFunction(() => /未替换此前任务|previous task is retained/.test(document.querySelector('dialog')?.textContent ?? ''));
         assert.equal(calls, 0, 'oversized replacement must not run or discard the original task');
         disk = 50;
-        await page.locator('dialog').getByRole('button', { name: lang === 'zh' ? '重新检测并执行' : 'Recheck and run', exact: true }).click();
+        await page.locator('dialog').getByRole('button', { name: lang === 'zh' ? '重新检测' : 'Recheck', exact: true }).click();
         await page.waitForFunction(() => document.getElementById('render').textContent.includes('A100_RESOURCE:') === false);
       }
       assert.equal(calls, 1);

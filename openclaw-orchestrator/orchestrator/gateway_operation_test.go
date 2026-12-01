@@ -389,3 +389,131 @@ func TestConcurrentGatewayRestartRunsLauncherOnceAndBlocksChannels(t *testing.T)
 		t.Fatalf("launcher calls = %q, want one", got)
 	}
 }
+
+func TestGatewayRestartVerificationReportsRealStateAndRetainsMutationLease(t *testing.T) {
+	service := newReadinessTestService("LoadState=not-found\n", true)
+	service.currentOperation = &OpenClawOperation{ID: "verified-restart", Kind: "gateway-restart", Phase: "verifying"}
+	service.readyProbe = func(context.Context) bool { t.Error("startup succeeded; must not query channel health"); return false }
+	state := service.OperationState(t.Context())
+	if !state.Gateway.Ready || state.Gateway.State != "ready" || state.Operation == nil {
+		t.Fatalf("unexpected verification state: %+v", state)
+	}
+	if err := service.WithChannelOperation(t.Context(), "set-enabled", "feishu", func() error { return nil }); !errors.Is(err, ErrChannelOperationBusy) {
+		t.Fatalf("lost mutation lease: %v", err)
+	}
+}
+
+func TestReadinessShortCallerDoesNotPoisonSharedProbe(t *testing.T) {
+	service := newReadinessTestService("LoadState=not-found\n", true)
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	service.startupProbe = func(ctx context.Context) bool {
+		calls.Add(1)
+		close(started)
+		select {
+		case <-release:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	short, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	first := make(chan GatewayReadiness, 1)
+	go func() { first <- service.GatewayReadiness(short, false) }()
+	<-started
+	if result := <-first; result.State != "unknown" || result.Error == "" {
+		t.Fatalf("short caller: %+v", result)
+	}
+	close(release)
+	if result := service.GatewayReadiness(t.Context(), false); !result.Ready {
+		t.Fatalf("shared result: %+v", result)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("probe calls = %d", calls.Load())
+	}
+}
+
+func TestReadyzCannotSubstituteForStartup(t *testing.T) {
+	service := newReadinessTestService("LoadState=not-found\n", false)
+	service.readyProbe = func(context.Context) bool { return true }
+	service.gatewayRPCProbe = func(context.Context) bool { return true }
+	if got := service.GatewayReadiness(t.Context(), true); got.Ready {
+		t.Fatalf("channel readiness bypassed startup: %+v", got)
+	}
+}
+
+func TestRestartRetainsMatchingTerminalFailure(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "data", "openclaw-state")
+	os.MkdirAll(stateDir, 0700)
+	os.MkdirAll(filepath.Join(root, "scripts"), 0755)
+	config := filepath.Join(stateDir, "openclaw.json")
+	os.WriteFile(config, []byte(`{}`), 0600)
+	os.WriteFile(filepath.Join(root, "scripts", "sta100.sh"), []byte("#!/bin/sh\nexit 1\n"), 0755)
+	service := New(Config{StateDir: stateDir, ConfigPath: config})
+	_, result, err := service.RunGatewayRestartWithResult(t.Context())
+	if !errors.Is(err, ErrGatewayRestartUnconfirmed) || result == nil || result.Phase != "failed" || result.CompletedAt == "" {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	if service.currentOperationSnapshot() != nil {
+		t.Fatal("operation lease leaked")
+	}
+	service.operationMu.Lock()
+	last := *service.lastRestart
+	service.operationMu.Unlock()
+	if last.ID != result.ID || last.ErrorCode != "restart_failed" {
+		t.Fatalf("terminal result=%+v", last)
+	}
+}
+
+func TestRestartUnappliedRetainsFailureInsteadOfClaimingReadyGatewayWasRestarted(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "data", "openclaw-state")
+	os.MkdirAll(stateDir, 0700)
+	os.MkdirAll(filepath.Join(root, "scripts"), 0755)
+	config := filepath.Join(stateDir, "openclaw.json")
+	os.WriteFile(config, []byte(`{}`), 0600)
+	os.WriteFile(filepath.Join(root, "scripts", "sta100.sh"), []byte("#!/bin/sh\necho 'A100_GATEWAY_RESTART_NOT_APPLIED: the previous Gateway instance is still running' >&2\nexit 1\n"), 0755)
+	service := New(Config{StateDir: stateDir, ConfigPath: config})
+	_, result, err := service.RunGatewayRestartWithResult(t.Context())
+	if !errors.Is(err, ErrGatewayRestartUnconfirmed) || result == nil || result.Phase != "failed" || result.ErrorCode != "restart_not_applied" {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	if service.currentOperationSnapshot() != nil {
+		t.Fatal("failed restart retained its mutation lease")
+	}
+}
+
+func TestFullRestartPermissionFailureIsExplicitAndReleasesLease(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "data", "openclaw-state")
+	os.MkdirAll(stateDir, 0700)
+	os.MkdirAll(filepath.Join(root, "scripts"), 0755)
+	config := filepath.Join(stateDir, "openclaw.json")
+	os.WriteFile(config, []byte(`{}`), 0600)
+	os.WriteFile(filepath.Join(root, "scripts", "sta100.sh"), []byte("#!/bin/sh\n[ \"$1\" = restart-gateway-full ] || exit 2\necho 'A100_GATEWAY_FULL_RESTART_DENIED: service permission denied' >&2\nexit 1\n"), 0755)
+	service := New(Config{StateDir: stateDir, ConfigPath: config})
+	_, result, err := service.RunGatewayRestartWithResult(t.Context())
+	if !errors.Is(err, ErrGatewayRestartUnconfirmed) || result == nil || result.ErrorCode != "full_restart_denied" || result.Phase != "failed" {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	if service.currentOperationSnapshot() != nil {
+		t.Fatal("permission failure left the application blocked")
+	}
+}
+
+func TestFullRestartNeverFallsBackToUnmanagedCLI(t *testing.T) {
+	root := t.TempDir()
+	marker := filepath.Join(root, "cli-called")
+	binary := filepath.Join(root, "openclaw")
+	os.WriteFile(binary, []byte("#!/bin/sh\ntouch \""+marker+"\"\n"), 0755)
+	service := New(Config{StateDir: root, ConfigPath: filepath.Join(root, "openclaw.json"), BinaryPath: binary})
+	_, result, err := service.RunGatewayRestartWithResult(t.Context())
+	if !errors.Is(err, ErrGatewayRestartUnconfirmed) || result == nil || result.Phase != "failed" {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("full restart fell back to an uncontrolled CLI restart")
+	}
+}
