@@ -117,8 +117,8 @@ try {
   const expand = template => template.replace(/\$\{OPENCLAW_GATEWAY_PORT\}/g, '18789').replace(/\$\{STA100_ADDR##\*:\}/g, '18080').replace(/\$(ROOT|service_user|service_group|NODE_COMPILE_CACHE)\b/g, (_, key) => variables[key]);
   const units = [
     ['a100-openclaw-gateway.service', /cat > "\$tmp_gateway" <<SERVICE\n([\s\S]*?)\nSERVICE/],
-    ['sta100-log-cleanup.service', /cat > "\$tmp_log_service" <<SERVICE\n([\s\S]*?)\nSERVICE/],
-    ['sta100-log-cleanup.timer', /cat > "\$tmp_log_timer" <<'TIMER'\n([\s\S]*?)\nTIMER/],
+    ['a100-log-cleanup.service', /cat > "\$tmp_log_service" <<SERVICE\n([\s\S]*?)\nSERVICE/],
+    ['a100-log-cleanup.timer', /cat > "\$tmp_log_timer" <<'TIMER'\n([\s\S]*?)\nTIMER/],
   ].map(([name, pattern]) => {
     const match = launcher.match(pattern);
     assert.ok(match, `missing unit ${name}`);
@@ -127,6 +127,16 @@ try {
     return unit;
   });
   execFileSync('systemd-analyze', ['verify', ...units], { stdio: 'pipe' });
+  assert.match(content(units[2]), /^Unit=a100-log-cleanup\.service$/m, 'timer must target the renamed service');
+  assert.match(launcher, /^SERVICE_NAME="a100-web\.service"$/m);
+  assert.match(launcher, /systemctl enable --now a100-log-cleanup\.timer/);
+  assert.match(launcher, /systemctl disable --now "\$SERVICE_NAME"/, 'Web remains on-demand');
+  assert.doesNotMatch(launcher, /systemctl enable(?: --now)? (?:a100-web\.service|"\$SERVICE_NAME")/, 'must not enable Web at boot');
+  assert.match(launcher, /scripts\/sta100\.sh/, 'upgrade launcher path must remain stable');
+  for (const name of ['sta100-web.service', 'sta100-log-cleanup.service', 'sta100-log-cleanup.timer']) {
+    assert.ok(!launcher.includes(name), `obsolete A100 unit reference: ${name}`);
+  }
+
   const packageSource = content(path.join(repo, 'scripts/package-deb.sh'));
   const postinst = packageSource.match(/cat > "\$STAGE\/DEBIAN\/postinst" <<'EOF'\n([\s\S]*?)\nEOF/);
   assert.ok(postinst, 'Deb postinst is missing');
@@ -138,6 +148,10 @@ try {
   const postrm = packageSource.match(/cat > "\$STAGE\/DEBIAN\/postrm" <<'EOF'\n([\s\S]*?)\nEOF/);
   assert.ok(postrm);
   execFileSync('sh', ['-n'], { input: postrm[1] });
+  assert.match(postrm[1], /remove\|purge\)/, 'uninstall only, not upgrade');
+  assert.match(postrm[1], /disable --now a100-log-cleanup\.timer/);
+  assert.match(postrm[1], /rm -f \/etc\/systemd\/system\/a100-log-cleanup\.service \/etc\/systemd\/system\/a100-log-cleanup\.timer/);
+  assert.ok(!postrm[1].includes('sta100-log-cleanup'));
 
   // Exercise the actual cached OpenClaw logger for both target architectures,
   // without patching a cache or any deployed runtime.

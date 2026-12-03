@@ -362,6 +362,8 @@ func TestChannelQRCodeStatusMessagesAreLocalizedForEnglishUI(t *testing.T) {
 		"['微信插件二维码接口不可用:', 'The WeChat plugin QR-code interface is unavailable:']",
 		"['微信绑定会话已取消', 'The WeChat binding session was cancelled.']",
 		"['授权成功，但写入 OpenClaw 配置或启动通道账号失败:', 'Authorization succeeded, but writing the OpenClaw configuration or starting the channel account failed:']",
+		"['授权和配置已保存，正在确认飞书连接…', 'Authorization and settings saved. Checking the Feishu connection…']",
+		"['授权和配置已保存，但尚未确认飞书连接。请稍后刷新通道状态。', 'Authorization and settings saved, but the Feishu connection is not yet confirmed. Refresh the channel status shortly.']",
 		"['飞书授权和配置已保存，但账号在等待时限内未连接就绪，请检查 Gateway 和通道日志后重试', 'Feishu authorization and configuration were saved, but the account did not become ready within the wait limit. Check the Gateway and channel logs, then retry.']",
 	}
 	for _, check := range checks {

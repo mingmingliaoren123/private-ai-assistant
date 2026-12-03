@@ -14,7 +14,7 @@
 - 对应日志首次启用时，固定名称的普通日志文件归档为 `服务名-legacy-最后写入日期.标识.log`，再建立链接。旧文件无法可靠拆分历史日期，以最后写入日期判断保留期限；过期文件在清理时删除。
 - 查看方式例如 `./scripts/sta100.sh logs a100-web 160`、`./scripts/sta100.sh logs openclaw-gateway 160`。
 - 手动清理命令：`./bin/a100-log cleanup --dir ./logs`。
-- 查看自动清理任务：`systemctl status sta100-log-cleanup.timer`。
+- 查看自动清理任务：`systemctl status a100-log-cleanup.timer`。
 - 操作系统 `journalctl` 的保留策略仍由系统管理；不修改全系统 journald 配置。旧版本写到系统临时目录的日志不扫描删除，避免影响独立运行的 OpenClaw 实例。
 
 ## 启动、进程与 ARM

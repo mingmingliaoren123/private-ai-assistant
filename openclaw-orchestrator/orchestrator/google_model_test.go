@@ -70,7 +70,7 @@ func TestGoogleConfigAcceptedByBundledRuntime(t *testing.T) {
 		selected = append(selected, model.Key)
 	}
 	config := map[string]any{}
-	applyModelMutationToConfig(config, ModelConfigMutation{Provider: "google", APIKey: "fake-google-test-key", APIKeyProvided: true, DefaultModel: selected[0], SelectedModels: selected, ConfigureWebSearch: true})
+	applyModelMutationToConfig(config, ModelConfigMutation{Provider: "google", APIKey: "fake-google-test-key", APIKeyProvided: true, DefaultModel: selected[0], SelectedModels: selected})
 	data, _ := json.Marshal(config)
 	path := filepath.Join(dir, "openclaw.json")
 	if err := os.WriteFile(path, data, 0600); err != nil {

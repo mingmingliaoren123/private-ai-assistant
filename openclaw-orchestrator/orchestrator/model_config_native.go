@@ -26,7 +26,6 @@ type ModelConfigMutation struct {
 	BaseURLProvided          bool
 	DefaultModel             string
 	SelectedModels           []string
-	ConfigureWebSearch       bool
 }
 
 type nativeConfigSnapshot struct {
@@ -333,12 +332,6 @@ func applyModelMutationToConfig(config map[string]any, mutation ModelConfigMutat
 			providerConfig["baseUrl"] = baseURL
 		}
 	}
-	if mutation.ConfigureWebSearch && strings.TrimSpace(mutation.APIKey) != "" {
-		applyWebSearchConfigValue(config, provider, mutation.APIKey)
-	}
-	if mutation.ClearProviderCredentials {
-		removeWebSearchCredential(config, provider)
-	}
 	// OpenAI can intentionally have a ChatGPT/Codex OAuth profile and an API
 	// key fallback at the same time. The former is owned by OpenClaw and must
 	// never be removed by an A100 API-key save or model deletion.
@@ -423,40 +416,6 @@ func configStringSlice(value any) []string {
 	default:
 		return nil
 	}
-}
-
-func applyWebSearchConfigValue(config map[string]any, provider, apiKey string) {
-	webSearchProvider, ok := webSearchProviderForModelProvider(provider)
-	if !ok {
-		return
-	}
-	tools := ensureObject(config, "tools")
-	web := ensureObject(tools, "web")
-	search := ensureObject(web, "search")
-	search["enabled"] = true
-	search["provider"] = webSearchProvider
-	if _, ok := search["maxResults"]; !ok {
-		search["maxResults"] = 10
-	}
-	if _, ok := search["timeoutSeconds"]; !ok {
-		search["timeoutSeconds"] = 30
-	}
-	plugins := ensureObject(config, "plugins")
-	entries := ensureObject(plugins, "entries")
-	plugin := ensureObject(entries, provider)
-	plugin["enabled"] = true
-	pluginConfig := ensureObject(plugin, "config")
-	webSearch := ensureObject(pluginConfig, "webSearch")
-	webSearch["apiKey"] = strings.TrimSpace(apiKey)
-}
-
-func removeWebSearchCredential(config map[string]any, provider string) {
-	plugins, _ := config["plugins"].(map[string]any)
-	entries, _ := plugins["entries"].(map[string]any)
-	plugin, _ := entries[provider].(map[string]any)
-	pluginConfig, _ := plugin["config"].(map[string]any)
-	webSearch, _ := pluginConfig["webSearch"].(map[string]any)
-	delete(webSearch, "apiKey")
 }
 
 func removeProviderAuthProfiles(config map[string]any, provider string) {

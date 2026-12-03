@@ -9,6 +9,12 @@ const state = {
   settingsTab: 'model',
   modelConfigured: false,
   openClawStatus: null,
+  webSearch: null,
+  webSearchPromise: null,
+  webSearchError: '',
+  webSearchDraft: null,
+  webSearchBusy: '',
+  longMemory: null, longMemoryPromise: null, longMemoryError: null, longMemoryDraft: null, longMemoryBusy: false, longMemoryTimer: null,
   memoryPluginStatus: null,
   memoryPluginLoading: false,
   openClawStatusLoading: false,
@@ -1235,6 +1241,8 @@ function loadPageOpenClawData() {
     void loadSystemHealth();
   }
   if (state.page === 'settings') {
+    void loadWebSearchSettings();
+    void loadLongMemory();
     void loadOpenClawStatus();
     void loadOpenClawOperationState();
     void loadMemoryPluginStatus();
@@ -1739,6 +1747,8 @@ function renderSettings() {
   const restartState = state.openClawRestart || { phase: 'idle', message: '' };
   return `<section class="panel settings-controls-panel">
     <header class="panel-head"><div><h2>${icon('settings-2')}${text('设置','Settings')}</h2><p>${text('管理 OpenClaw 运行操作。','Manage OpenClaw runtime operations.')}</p></div></header>
+    ${renderWebSearchRow()}
+    ${renderLongMemoryRow()}
     <div class="setting-row"><span class="setting-icon">${icon('bot')}</span><div class="setting-copy"><strong>OpenClaw</strong><span>${state.openClawStatusLoading?text('正在读取状态','Loading status'):status?.available?text('运行中','Running'):escapeHTML(status?.error||text('状态未知','Status unknown'))}</span><small class="setting-inline-help">${text('重启会短暂中断聊天与通道连接。','Restart briefly interrupts chat and channel connections.')}</small>${restartState.phase!=='idle'?`<small class="setting-inline-help restart-status ${escapeAttr(restartState.phase)}">${escapeHTML(restartState.message)}</small>`:''}</div><button class="button small warning ${restartSpinning?'is-loading':''}" data-action="restart-openclaw" ${restartBusy||otherOperationBusy?'disabled':''}>${icon(restartSpinning?'loader-circle':'rotate-cw')}${restartBusy?(restartSpinning?(restartReady?text('处理中','Processing'):text('重启中','Restarting')):text('等待结果','Awaiting result')):text('重启 OpenClaw','Restart OpenClaw')}</button></div>
   </section>`;
 }
@@ -2504,9 +2514,9 @@ function providerEndpointSummary(provider) {
   };
   if (providerKey !== 'minimax') return defaults[providerKey] || text('OpenClaw 默认入口', 'OpenClaw default endpoint');
   const url = state.openClawModels?.providerBaseUrls?.[providerKey] || '';
-  if (url.includes('minimaxi.com')) return text('国内站 api.minimaxi.com', 'China endpoint api.minimaxi.com');
+  if (url.includes('minimaxi.com')) return text('中国站 api.minimaxi.com', 'China site api.minimaxi.com');
   if (url.includes('minimax.io')) return text('国际站 api.minimax.io', 'International endpoint api.minimax.io');
-  return text('自动识别', 'Auto-detected');
+  return url ? text('自定义 API 入口', 'Custom API endpoint') : text('API 入口待检测', 'API endpoint not yet detected');
 }
 function modelEndpointModeFor(provider) {
   const providerKey = String(provider || '').toLowerCase();
@@ -2609,6 +2619,11 @@ function shortModelTestMessage(message) {
       ['模型与 API Key 提供商不一致', 'The selected model and credential provider do not match. Choose a matching model.'],
       ['当前模型提供商尚未接入真实调用探测，不能标记为可用', 'Real-call testing is not supported for this provider. It cannot be marked as available.'],
       ['模型接入区域配置失败', 'Could not resolve the model access region.'],
+      ['API 入口检测超时，请检查网络后重试', 'API endpoint detection timed out. Check the network and try again.'],
+      ['API Key 未通过所选入口的验证，请检查 Key 及所属中国站或国际站', 'The API key was not accepted by the tested endpoint. Check the key and whether it belongs to the China or International site.'],
+      ['服务商限制当前网络出口地区，请检查网络出口及账号支持地区', 'The provider restricts the current network region. Check the network exit and the regions supported by your account.'],
+      ['无法连接 API 服务入口，请检查网络、DNS 或代理', 'Cannot connect to the API endpoint. Check the network, DNS or proxy.'],
+      ['API 入口验证失败，请检查 Key 权限、额度或服务状态', 'API endpoint validation failed. Check key permissions, quota or service status.'],
       ['该提供商需要在 OpenClaw 中完成专用认证和模型配置，当前窗口不支持直接添加或测试；已有配置不受影响', 'This provider requires dedicated authentication and model setup in OpenClaw. Direct addition and testing are unavailable in this dialog; existing configurations are unaffected.'],
       ['模型提供商返回了无效的模型响应，请检查服务入口或代理', 'The provider returned an invalid model response. Check the endpoint or proxy.'],
       ['模型提供商未返回有效的模型调用结果，请检查模型和服务入口', 'The provider returned no valid model result. Check the model and endpoint.'],
@@ -2856,6 +2871,8 @@ function channelLocalizedMessage(message, fallbackZh = '', fallbackEn = '') {
     ['授权服务要求降低轮询频率，正在继续等待', 'The authorization service requested a slower polling interval. Waiting'],
     ['飞书授权失败', 'Feishu authorization failed'],
     ['飞书授权已确认，正在等待 OpenClaw 网关就绪后继续', 'Feishu authorization is confirmed. Waiting for the OpenClaw Gateway before continuing automatically'],
+    ['授权和配置已保存，正在确认飞书连接…', 'Authorization and settings saved. Checking the Feishu connection…'],
+    ['授权和配置已保存，但尚未确认飞书连接。请稍后刷新通道状态。', 'Authorization and settings saved, but the Feishu connection is not yet confirmed. Refresh the channel status shortly.'],
     ['授权成功，但写入 OpenClaw 配置或启动通道账号失败:', 'Authorization succeeded, but writing the OpenClaw configuration or starting the channel account failed:'],
     ['飞书授权和配置已保存，但账号在等待时限内未连接就绪，请检查 Gateway 和通道日志后重试', 'Feishu authorization and configuration were saved, but the account did not become ready within the wait limit. Check the Gateway and channel logs, then retry.'],
     ['通道账号就绪校验缺少通道或账号标识', 'The channel-account readiness check is missing a channel or account identifier.'],
@@ -3110,7 +3127,7 @@ function renderModelConfigurationForm() {
     : externalAuth
     ? modelExternalAuthHint()
     : selectedProvider === 'google'
-    ? text('使用 Google AI Studio / Gemini API Key，不是第三方平台的 Key。已有凭据可留空复用。接入区域选项不改变 Google 的官方入口或地区限制。', 'Use a Google AI Studio / Gemini API key, not a third-party platform key. Leave blank to reuse a saved credential. The access region selector does not change Google’s official endpoint or regional restrictions.')
+    ? text('使用 Google AI Studio / Gemini API Key；已有凭据可留空复用。', 'Use a Google AI Studio / Gemini API key; leave blank to reuse a saved credential.')
     : selectedProvider === 'qwen-oauth'
     ? text('使用 portal.qwen.ai 的 Portal Token，不是百炼 API Key。已有凭据可留空复用。', 'Use the Portal Token from portal.qwen.ai, not a DashScope API key. Leave blank to reuse a saved credential.')
     : selectedProvider !== 'openai' && providerStatus.apiKeyConfigured && providerHasConfiguredModel(selectedProvider)
@@ -3126,10 +3143,10 @@ function renderModelConfigurationForm() {
   return `<div class="form-grid model-modal-form">
     <div class="form-field"><label for="modelProviderSelect">${text('提供商', 'Provider')} <span class="required">*</span></label><select class="select" id="modelProviderSelect" ${selectedProvider==='google' && operation?'disabled':''}>${providerOptions || `<option value="">${text('暂无提供商', 'No provider')}</option>`}</select><small>${text('OpenClaw 原生提供商。', 'Native OpenClaw provider.')}</small></div>
     <div class="form-field"><label for="modelVersionSelect">${text('模型', 'Model')} <span class="required">*</span></label><select class="select" id="modelVersionSelect" ${selectedProvider && !(selectedProvider==='google' && operation)?'':'disabled'}><option value="">${text('请选择模型', 'Select a model')}</option>${modelOptions}</select><small>${text('模型 ID 会同步到 OpenClaw 模型列表和可用模型白名单。', 'The model ID is synchronized with the OpenClaw model catalog and allowlist.')}</small></div>
-    <div class="form-field full"><label for="modelEndpointMode">${text('接入区域', 'Access region')}</label><select class="select" id="modelEndpointMode" ${selectedProvider==='google' && operation?'disabled':''}><option value="auto" ${endpointMode==='auto'?'selected':''}>${text('自动识别', 'Auto')}</option><option value="domestic" ${endpointMode==='domestic'?'selected':''}>${text('国内', 'China')}</option><option value="international" ${endpointMode==='international'?'selected':''}>${text('国际', 'International')}</option></select><small>${text('仅对支持区域切换的 Provider 生效；其他 Provider 使用官方默认入口。', 'Applies only to providers that support regional endpoints; other providers use their official default endpoint.')}</small></div>
+    <div class="form-field full"><label${selectedProvider==='minimax'?' for="modelEndpointMode"':''}>${text('API 服务入口', 'API endpoint')}</label>${selectedProvider==='minimax'?`<select class="select" id="modelEndpointMode" ${operation?'disabled':''}><option value="auto" ${endpointMode==='auto'?'selected':''}>${text('自动检测（推荐）', 'Auto-detect (recommended)')}</option><option value="domestic" ${endpointMode==='domestic'?'selected':''}>${text('中国站', 'China site')}</option><option value="international" ${endpointMode==='international'?'selected':''}>${text('国际站', 'International site')}</option></select><small>${text('按 Key 所属平台选择，与设备所在地无关。', 'Choose by the platform that issued the key, not the device location.')}${test?.ok&&['domestic','international'].includes(test.endpointMode)?` ${text('已验证：','Verified: ')}${test.endpointMode==='domestic'?text('中国站','China site'):text('国际站','International site')}`:''}</small>`:`<span>${text('官方 API 入口', 'Official API endpoint')}</span>`}</div>
     <div class="form-field full"><label for="modelAPIKey">API Key / Token</label><div class="credential-field"><input class="input" id="modelAPIKey" type="password" autocomplete="new-password" ${externalAuth || (selectedProvider==='google' && operation)?'disabled':''} placeholder="${editing?text('留空则使用已保存 Token', 'Leave blank to reuse the saved token'):text('请输入 API Key 或 Token', 'Enter API key or token')}"><button class="icon-button" type="button" data-action="toggle-api-key-input" title="${text('当前已隐藏，点击显示原文', 'Hidden. Show plaintext')}" aria-label="${text('当前已隐藏，点击显示原文', 'Hidden. Show plaintext')}">${icon('eye-off')}</button></div><small>${credentialHint}</small></div>
     ${openAIAuthHint}
-    <div class="model-test-summary full ${test?.ok?'success':test?'warning':''}">${icon(operation?'loader-circle':test?.ok?'badge-check':test?'triangle-alert':'info')}<span>${testText}</span><small class="model-modal-hint">${text('测试：真实调用，不保存。保存：仅保存。验证并保存：测试通过后保存并关闭。', 'Test: real call, no save. Save: save only. Validate & Save: save and close after a passing test.')}</small></div>
+    <div class="model-test-summary full ${test?.ok?'success':test?'warning':''}">${icon(operation?'loader-circle':test?.ok?'badge-check':test?'triangle-alert':'info')}<span>${testText}</span><small class="model-modal-hint">${selectedProvider==='minimax'&&endpointMode==='auto'?text('保存时先检测入口；验证并保存会在成功后关闭。','Save detects the endpoint first; Validate & Save closes after success.'):text('测试：真实调用，不保存。保存：仅保存。验证并保存：测试通过后保存并关闭。', 'Test: real call, no save. Save: save only. Validate & Save: save and close after a passing test.')}</small></div>
   </div>`;
 }
 
@@ -4236,6 +4253,9 @@ function channelQRCloseWarning() {
 }
 
 function requestCloseModal() {
+  if (!confirmMemoryDiscard()) return false;
+  if (state.modalContext?.kind === 'web-search' && state.webSearchBusy) return false;
+  if (['long-memory','memory-editor','memory-files'].includes(state.modalContext?.kind) && memoryBusy()) return false;
   if (telegramAccountModalActive() && telegramPairingApprovalPending()) return false;
   if (state.upgradeImportPending) return false;
   if(state.upgradeInstallPending)return false;
@@ -4279,6 +4299,8 @@ function cancelPendingChannelQR(channel, session) {
 }
 
 function closeModal() {
+  if (state.modalContext?.kind === 'web-search') state.webSearchDraft = null;
+  if (['long-memory','memory-editor','memory-files'].includes(state.modalContext?.kind)){state.longMemoryDraft=null;state.memoryEdit=null;}
   const closedQRChannel = state.modalContext?.kind === 'channel-qr' ? state.modalContext.channel : '';
   const closedTelegramAccount = state.modalContext?.kind === 'channel-account' && state.modalContext.channel === 'telegram';
   const pendingWeixinQR = closedQRChannel === 'openclaw-weixin' ? { ...(state.channelQR || {}) } : null;
@@ -4945,10 +4967,17 @@ async function toggleMemoryPlugin(enabled) {
 
 function switchLanguage(language) {
   if (!['en', 'zh'].includes(language) || language === state.lang) return;
+  if (state.modalContext?.kind === 'web-search') captureWebSearchDraft();
+  if (state.modalContext?.kind === 'long-memory') captureMemoryDraft();
+  captureMemoryEditor();
   state.lang = language;
   localStorage.setItem('a100-lang', language);
   applyTranslations();
   renderPage();
+  if (state.modalContext?.kind === 'web-search') renderWebSearchModal();
+  if (state.modalContext?.kind === 'long-memory') renderLongMemoryModal();
+  if (state.modalContext?.kind === 'memory-editor') renderMemoryEditor();
+  if (state.modalContext?.kind === 'memory-files') renderMemoryFiles();
   toast(text('语言已切换', 'Language switched'), text('当前界面为中文。', 'Interface is now English.'));
 }
 
@@ -5012,6 +5041,26 @@ document.addEventListener('click', e => {
     'delete-channel-skill-route':()=>void deleteChannelSkillRoute(el.dataset.id),
     'refresh-openclaw-system':async()=>{await Promise.all([loadOpenClawStatus(true),loadSystemHealth(true)]);},
     'gateway-open-system':()=>{setPage('system');},
+    'open-long-memory':()=>void openLongMemory(),
+    'memory-settings-tab':()=>returnMemorySettings(),
+    'memory-save':()=>void saveLongMemory(),
+    'memory-rebuild':()=>void saveLongMemory(false,true),
+    'memory-check-status':()=>void recheckMemoryStatus(),
+    'memory-retry-submit':()=>void saveLongMemory(false,false,true),
+    'memory-confirm-disable':()=>void saveLongMemory(true),
+    'memory-cancel-disable':()=>{state.longMemoryDraft.confirming=false;renderLongMemoryModal();},
+    'memory-open-files':()=>void openMemoryFiles(),
+    'memory-review-files':()=>void openMemoryFiles(),
+    'memory-edit-file':()=>void editMemoryFile(el.dataset.path),
+    'memory-new-file':()=>void editMemoryFile('MEMORY.md'),
+    'memory-new-custom-file':()=>{if(memoryBusy())return;state.memoryEdit={agentId:state.memoryFiles.agent,path:'memory/my-notes.md',content:'',revision:'missing',originalPath:'memory/my-notes.md',originalContent:''};renderMemoryEditor();},
+    'memory-write-file':()=>void saveMemoryFile(),
+    'memory-delete-file':()=>void saveMemoryFile(true),
+    'open-web-search':()=>void openWebSearchSettings(),
+    'save-web-search':()=>void saveWebSearchSettings(),
+    'confirm-disable-web-search':()=>void saveWebSearchSettings(true),
+    'cancel-disable-web-search':()=>{state.webSearchDraft.confirming=false;renderWebSearchModal();},
+    'reload-web-search':()=>void reloadWebSearchDraft(),
     'restart-openclaw':()=>void restartOpenClaw(),
     'restore-openclaw':()=>void restoreOpenClawConfiguration(),
     'toggle-memory-plugin':()=>void toggleMemoryPlugin(Boolean(el.checked)),

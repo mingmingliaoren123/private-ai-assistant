@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -125,9 +126,7 @@ func (a *businessAPI) testModelConfigurationNative(w http.ResponseWriter, r *htt
 			message = googleModelFailureMessage(probeErr)
 		}
 		if request.Provider == "minimax" {
-			if modelProbeAuthenticationFailure(probeErr) {
-				message = "模型提供商鉴权失败，请检查 API Key 及国内/国际接入区域是否匹配"
-			}
+			message = miniMaxEndpointFailureMessage(probeErr)
 			var failure *modelProbeHTTPError
 			if errors.As(probeErr, &failure) {
 				endpoint := "custom-endpoint"
@@ -255,6 +254,56 @@ func (a *businessAPI) restartGatewayForProviderPlugin(ctx context.Context) error
 	return a.openClaw.service.WaitForGatewayRPC(ctx)
 }
 
+type modelEndpointDetectionError struct{ cause error }
+
+func (e *modelEndpointDetectionError) Error() string { return miniMaxEndpointFailureMessage(e.cause) }
+func (e *modelEndpointDetectionError) Unwrap() error { return e.cause }
+
+func miniMaxEndpointFailureMessage(err error) string {
+	var network net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &network) && network.Timeout()) {
+		return "API 入口检测超时，请检查网络后重试"
+	}
+	if modelProbeAuthenticationFailure(err) {
+		return "API Key 未通过所选入口的验证，请检查 Key 及所属中国站或国际站"
+	}
+	detail := strings.ToLower(err.Error())
+	if strings.Contains(detail, "unsupported_country") || strings.Contains(detail, "unsupported_region") || strings.Contains(detail, "not available in your region") {
+		return "服务商限制当前网络出口地区，请检查网络出口及账号支持地区"
+	}
+	if errors.As(err, &network) {
+		return "无法连接 API 服务入口，请检查网络、DNS 或代理"
+	}
+	return modelTestFailureMessage(err, "API 入口验证失败，请检查 Key 权限、额度或服务状态")
+}
+
+// Resolve only MiniMax's official Auto endpoints before any write. Explicit
+// choices, custom gateways and other providers keep their existing behavior.
+func resolveModelSaveEndpoint(ctx context.Context, request modelMutationRequest, apiKey string, savedURLs map[string]string) (string, string, bool, error) {
+	mode, endpoint, apply, err := resolveModelProviderEndpoint(request.Provider, request.EndpointMode, apiKey)
+	if err != nil || request.Provider != "minimax" || mode != "auto" {
+		return mode, endpoint, apply, err
+	}
+	target, err := modelProbeTarget("minimax", strings.TrimPrefix(request.Model, "minimax/"), apiKey, mode, savedURLs)
+	if err != nil {
+		return mode, "", false, &modelEndpointDetectionError{err}
+	}
+	if len(target.baseURLs) == 1 && target.baseURLs[0] != "https://api.minimax.io/anthropic" && target.baseURLs[0] != "https://api.minimaxi.com/anthropic" {
+		return mode, endpoint, apply, nil
+	}
+	endpoint, err = probeModelProvider(ctx, request.Model, apiKey, mode, savedURLs)
+	if err != nil {
+		return mode, "", false, &modelEndpointDetectionError{err}
+	}
+	if endpoint == "https://api.minimaxi.com/anthropic" {
+		return "domestic", endpoint, true, nil
+	}
+	if endpoint == "https://api.minimax.io/anthropic" {
+		return "international", endpoint, true, nil
+	}
+	return mode, "", false, &modelEndpointDetectionError{fmt.Errorf("unexpected detected endpoint")}
+}
+
 func (a *businessAPI) saveModelConfigurationNative(w http.ResponseWriter, r *http.Request) {
 	var request modelMutationRequest
 	if err := decodeJSONBody(w, r, &request); err != nil {
@@ -293,6 +342,19 @@ func (a *businessAPI) saveModelConfigurationNative(w http.ResponseWriter, r *htt
 	selectionDefault := ""
 	syncStatus := orchestrator.ModelSyncStatus{}
 	err := a.openClaw.service.WithOpenClawOperation(ctx, "model-config", request.Provider, func() error {
+		models := a.openClaw.service.ModelSnapshot()
+		effectiveAPIKey := request.APIKey
+		if effectiveAPIKey == "" && request.Provider != "" && !deletingModel {
+			effectiveAPIKey, _ = a.openClaw.service.LoadAPIKey(ctx, request.Provider)
+		}
+		endpointApply := false
+		if !deletingModel {
+			var resolveErr error
+			endpointMode, providerBaseURL, endpointApply, resolveErr = resolveModelSaveEndpoint(ctx, request, effectiveAPIKey, models.ProviderBaseURLs)
+			if resolveErr != nil {
+				return resolveErr
+			}
+		}
 		if request.Provider != "" && !deletingModel {
 			changed, err := a.openClaw.service.EnsureProviderPluginState(ctx, request.Provider)
 			if err != nil {
@@ -305,22 +367,10 @@ func (a *businessAPI) saveModelConfigurationNative(w http.ResponseWriter, r *htt
 				}
 			}
 		}
-		effectiveAPIKey := request.APIKey
-		if effectiveAPIKey == "" && request.Provider != "" && !deletingModel {
-			effectiveAPIKey, _ = a.openClaw.service.LoadAPIKey(ctx, request.Provider)
-		}
 		if request.Model == "openai/chat-latest" && effectiveAPIKey == "" && modelProviderHasOAuth(a.openClaw.service.ModelSnapshot(), request.Provider) {
 			return fmt.Errorf("openai/chat-latest 仅支持 OpenAI API Key，不能使用 ChatGPT/Codex OAuth")
 		}
-		endpointApply := false
-		if !deletingModel {
-			var resolveErr error
-			endpointMode, providerBaseURL, endpointApply, resolveErr = resolveModelProviderEndpoint(request.Provider, request.EndpointMode, effectiveAPIKey)
-			if resolveErr != nil {
-				return resolveErr
-			}
-		}
-		models := a.openClaw.service.ModelSnapshot()
+		models = a.openClaw.service.ModelSnapshot()
 		explicitlyClearing := request.Model == "" && request.DefaultModel == "" && request.SelectedModels != nil && len(request.SelectedModels) == 0
 		selectionDefault = request.DefaultModel
 		if selectionDefault == "" && !explicitlyClearing {
@@ -337,7 +387,6 @@ func (a *businessAPI) saveModelConfigurationNative(w http.ResponseWriter, r *htt
 			Provider: request.Provider, APIKey: request.APIKey, APIKeyProvided: request.APIKey != "",
 			ClearProviderCredentials: request.ClearProviderCredentials, BaseURL: providerBaseURL,
 			BaseURLProvided: endpointApply, DefaultModel: selectionDefault, SelectedModels: selectedModels,
-			ConfigureWebSearch: request.APIKey != "",
 		}
 		if err := a.openClaw.service.ApplyModelConfigMutation(ctx, mutation); err != nil {
 			return err
@@ -346,6 +395,11 @@ func (a *businessAPI) saveModelConfigurationNative(w http.ResponseWriter, r *htt
 		return nil
 	})
 	if err != nil {
+		var detection *modelEndpointDetectionError
+		if errors.As(err, &detection) {
+			writeAPIError(w, http.StatusBadRequest, "MODEL_ENDPOINT_DETECTION_FAILED", detection.Error())
+			return
+		}
 		writeOpenClawError(w, err)
 		return
 	}

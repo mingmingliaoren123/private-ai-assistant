@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -471,8 +472,8 @@ func channelPluginMissingFromGateway(err error) bool {
 // channelGatewayRestarting identifies the expected local control-plane
 // disconnect caused by a config patch or service restart. OpenClaw 6.8 can
 // close the old listener before returning its 1012 frame, so the next RPC may
-// observe a loopback connection refusal instead. Generic remote connection
-// failures, EOFs, and timeouts remain real errors.
+// observe a loopback connection refusal or TCP reset instead. Remote connection
+// failures, generic EOFs, and timeouts remain real errors.
 func channelGatewayRestarting(err error) bool {
 	if err == nil {
 		return false
@@ -480,7 +481,16 @@ func channelGatewayRestarting(err error) bool {
 	lower := strings.ToLower(strings.TrimSpace(err.Error()))
 	localRefusal := (strings.Contains(lower, "127.0.0.1") || strings.Contains(lower, "[::1]") || strings.Contains(lower, "localhost")) &&
 		(strings.Contains(lower, "connection refused") || strings.Contains(lower, "connect: connection refused"))
-	return localRefusal || strings.Contains(lower, "websocket: close 1012") ||
+	// gatewayCall retains the underlying network error. Require a real reset
+	// from a loopback TCP peer, not matching words in a provider/API error.
+	var opErr *net.OpError
+	localReset := false
+	if errors.Is(err, syscall.ECONNRESET) && errors.As(err, &opErr) {
+		if addr, ok := opErr.Addr.(*net.TCPAddr); ok {
+			localReset = addr.IP.IsLoopback()
+		}
+	}
+	return localRefusal || localReset || strings.Contains(lower, "websocket: close 1012") ||
 		strings.Contains(lower, "close 1012") && strings.Contains(lower, "restart") ||
 		strings.Contains(lower, "service restart")
 }

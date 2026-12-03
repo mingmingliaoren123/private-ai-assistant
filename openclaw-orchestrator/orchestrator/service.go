@@ -69,6 +69,7 @@ const agentMessageTimeoutSeconds = 300
 const mailAgentMessageTimeoutSeconds = 600
 
 type Service struct {
+	longMemory               memoryState
 	bin                      string
 	configPath               string
 	stateDirPath             string
@@ -82,6 +83,10 @@ type Service struct {
 	whatsappMu               sync.Mutex
 	whatsappSessions         map[string]*whatsAppQRSession
 	whatsappLogout           func(context.Context, string) (bool, error)
+	searchMu                 sync.Mutex
+	searchTest               WebSearchTest
+	searchTestRevision       string
+	searchGatewayCall        func(context.Context, string, any) (json.RawMessage, error)
 	configMu                 sync.Mutex
 	gatewayRecoveryMu        sync.Mutex
 	modelSyncMu              sync.Mutex
@@ -1994,29 +1999,6 @@ func (s *Service) verifyAPIKeyProfile(ctx context.Context, provider string) erro
 	return fmt.Errorf("验证 OpenClaw API Key 失败: provider %q 未在主 Agent 认证库中生效", provider)
 }
 
-func (s *Service) ConfigureWebSearchForModelProvider(ctx context.Context, provider, apiKey string) error {
-	provider = strings.TrimSpace(strings.ToLower(provider))
-	webSearchProvider, ok := webSearchProviderForModelProvider(provider)
-	if !ok {
-		return nil
-	}
-	if !providerPattern.MatchString(provider) {
-		return ErrInvalidProvider
-	}
-	apiKey = strings.TrimSpace(apiKey)
-	if apiKey == "" {
-		savedAPIKey, err := s.LoadAPIKey(ctx, provider)
-		if err != nil {
-			return err
-		}
-		apiKey = savedAPIKey
-	}
-	if len(apiKey) < 8 || len(apiKey) > 8192 || strings.ContainsAny(apiKey, "\r\n\x00") {
-		return ErrInvalidAPIKey
-	}
-	return s.applyWebSearchProviderConfig(provider, webSearchProvider, apiKey)
-}
-
 func (s *Service) LoadAPIKey(ctx context.Context, provider string) (string, error) {
 	provider = strings.TrimSpace(strings.ToLower(provider))
 	if !providerPattern.MatchString(provider) {
@@ -2438,63 +2420,6 @@ func (s *Service) removeOpenAIAPIKeyProfile(ctx context.Context) error {
 	}
 	s.refreshGatewayAuthState(context.Background())
 	s.invalidateReadOnlyCLI("models-status")
-	return nil
-}
-
-func webSearchProviderForModelProvider(provider string) (string, bool) {
-	switch strings.TrimSpace(strings.ToLower(provider)) {
-	case "minimax":
-		return "minimax", true
-	case "xai":
-		return "grok", true
-	case "google":
-		return "gemini", true
-	default:
-		return "", false
-	}
-}
-
-func (s *Service) applyWebSearchProviderConfig(provider, webSearchProvider, apiKey string) error {
-	if s.configPath == "" {
-		return ErrUnavailable
-	}
-	raw, err := os.ReadFile(s.configPath)
-	if err != nil {
-		return err
-	}
-	var config map[string]any
-	if len(strings.TrimSpace(string(raw))) == 0 {
-		config = map[string]any{}
-	} else if err := json.Unmarshal(raw, &config); err != nil {
-		return fmt.Errorf("%w: openclaw config: %v", ErrInvalidResponse, err)
-	}
-	tools := ensureObject(config, "tools")
-	web := ensureObject(tools, "web")
-	search := ensureObject(web, "search")
-	search["enabled"] = true
-	search["provider"] = webSearchProvider
-	if _, ok := search["maxResults"]; !ok {
-		search["maxResults"] = 10
-	}
-	if _, ok := search["timeoutSeconds"]; !ok {
-		search["timeoutSeconds"] = 30
-	}
-
-	plugins := ensureObject(config, "plugins")
-	entries := ensureObject(plugins, "entries")
-	plugin := ensureObject(entries, provider)
-	plugin["enabled"] = true
-	pluginConfig := ensureObject(plugin, "config")
-	webSearch := ensureObject(pluginConfig, "webSearch")
-	webSearch["apiKey"] = apiKey
-	data, err := json.MarshalIndent(config, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := writeFileAtomic(s.configPath, append(data, '\n'), 0o600); err != nil {
-		return err
-	}
-	go s.refreshGatewayAuthState(context.Background())
 	return nil
 }
 

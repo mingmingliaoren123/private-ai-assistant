@@ -289,6 +289,11 @@ if [[ -n "${OPENCLAW_REPO:-}" ]]; then
     chmod -R u+rwX "$target_dir"
     changed=1
   done
+  feishu_registration="unchanged"
+  feishu_registration_ok=1
+  if ! feishu_registration="$(node "$(dirname "${BASH_SOURCE[0]}")/register-feishu-install.mjs" "$OPENCLAW_REPO" "$STATE_DIR" "$CONFIG_PATH")"; then
+    feishu_registration_ok=0
+  fi
   policy_fingerprint="$(node - "$CONFIG_PATH" <<'NODE'
 const fs=require('fs'),crypto=require('crypto'),p=process.argv[2];
 const c=JSON.parse(fs.readFileSync(p,'utf8'));
@@ -301,9 +306,14 @@ NODE
   registry_fingerprint="${registry_fingerprint}policy:${policy_fingerprint};"
   marker="$STATE_DIR/extensions/.sta100-preinstalled-registry"
   registered="$(cat "$marker" 2>/dev/null || true)"
-  if [[ "$changed" == 1 || "$registry_fingerprint" != "$registered" ]]; then
+  if [[ "$feishu_registration" == "updated" ]]; then
+    # The native install-record writer already refreshed this exact registry.
+    printf '%s' "$registry_fingerprint" > "$marker"
+  elif [[ "$changed" == 1 || "$registry_fingerprint" != "$registered" ]]; then
     if "$OPENCLAW_REPO/bin/openclaw" --profile "${OPENCLAW_PROFILE:-a100}" plugins registry --refresh >/dev/null; then
-      printf '%s' "$registry_fingerprint" > "$marker"
+      if [[ "$feishu_registration_ok" == 1 ]]; then
+        printf '%s' "$registry_fingerprint" > "$marker"
+      fi
     else
       echo "warning: OpenClaw channel registry refresh will be retried on next start" >&2
     fi

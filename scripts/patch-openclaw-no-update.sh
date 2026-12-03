@@ -35,7 +35,7 @@ done < <(find "$ROOT/dist" -maxdepth 1 -type f -name 'update-cli-*.js' -print)
   exit 1
 }
 
-node - "${TARGETS[0]}" "${CLI_TARGETS[0]}" "$ROOT" <<'NODE'
+node - "${TARGETS[0]}" "${CLI_TARGETS[0]}" "$ROOT" "$(dirname "${BASH_SOURCE[0]}")/openclaw-runtime/chat-intent-policy.cjs" <<'NODE'
 const fs = require("node:fs");
 const path = require("node:path");
 const gatewayPath = process.argv[2];
@@ -329,10 +329,46 @@ const priorWeixinReturn = '\t\t\t\t\t\tconst contextualBindingRemoval = /(?:删�
 const currentWeixinReturn = '\t\t\t\t\t\tconst contextualBindingRemoval = /(?:删除|移除|解绑|注销|退出登录|delete|remove|unbind|logout|disconnect)[\\s:：]*(?:该|这个|当前|已|the|this|current)?[\\s:：]*(?:绑定|通道|binding|bound|linked|channel)/i.test(text);\n\t\t\t\t\t\treturn action && accountScope && (target || contextualBindingRemoval);';
 if (agentSource.includes(legacyWeixinReturn)) agentSource = agentSource.replace(legacyWeixinReturn, currentWeixinReturn);
 if (agentSource.includes(priorWeixinReturn)) agentSource = agentSource.replace(priorWeixinReturn, currentWeixinReturn);
+// Normalize the actual runtime even when an older package already carries
+// the initial WeChat marker. Marker presence alone never proves gate correctness.
+const intentSource = fs.readFileSync(process.argv[5], 'utf8');
+const intentFunctions = intentSource.slice(intentSource.indexOf('function a100CurrentUserPolicyText('), intentSource.indexOf('\nmodule.exports ='));
+if (!intentSource.includes('function a100CurrentUserPolicyText(') || !intentSource.includes('module.exports =')) throw new Error('missing current-turn intent helpers');
+const intentMarker = 'A100_CURRENT_TURN_INTENT_V1';
+if (!agentSource.includes(intentMarker)) {
+  const begin = agentSource.indexOf('\t\t\t\t\tfunction a100BlocksManagedWeixinRemoval(prompt) {');
+  const end = agentSource.indexOf('\n\t\t\t\t\t// A100_CHAT_UPGRADE_POLICY', begin);
+  if (begin < 0 || end < 0) throw new Error('cannot locate WeChat intent policy');
+  agentSource = agentSource.slice(0, begin) + '\t\t\t\t\t// ' + intentMarker + '\n' + intentFunctions.split('\n').map(line => '\t\t\t\t\t' + line).join('\n') + agentSource.slice(end);
+  const gate = /if \(a100BlocksManagedWeixinRemoval\(promptFor(?:Model|Session)\)\) \{/;
+  if (!gate.test(agentSource)) throw new Error('cannot locate WeChat current-turn gate');
+  agentSource = agentSource.replace(gate,
+    'const a100CurrentPolicyText = a100CurrentUserPolicyText(params);\n\t\t\t\t\tif (a100BlocksManagedWeixinRemoval(a100CurrentPolicyText, params.messageChannel || params.messageProvider, activeSession.messages)) {');
+  const localeStart = agentSource.indexOf('const a100ResolvedWeixinBlockMessage =');
+  const localeEnd = agentSource.indexOf('\n', agentSource.indexOf(': "The WeChat binding is managed', localeStart));
+  if (localeStart < 0 || localeEnd < 0) throw new Error('cannot locate WeChat block message');
+  agentSource = agentSource.slice(0, localeStart) + 'const a100ResolvedWeixinBlockMessage = a100WeixinPolicyMessage(a100CurrentPolicyText);' + agentSource.slice(localeEnd);
+  agentSource = agentSource.replace('} else if (a100BlocksChatRuntimeUpgrade(promptForSession)) {', '} else if (a100BlocksChatRuntimeUpgrade(a100CurrentPolicyText)) {');
+  agentSource = agentSource.replace('a100UpgradeBlockMessageForPrompt(promptForSession);', 'a100UpgradeBlockMessageForPrompt(a100CurrentPolicyText);');
+  // Repair only A100-owned blocked turns. Preserve the existing native lock,
+  // paired user/assistant persistence and orphan handling for every other turn.
+  const repairMessage = 'content: [{ type: "text", text: "无法通过聊天或通道执行 A100/OpenClaw 升级。请在 AI Assistant 的系统设置中导入已签名的离线升级包并确认执行。" }],';
+  if (!agentSource.includes(repairMessage)) throw new Error('cannot locate blocked-turn repair message');
+  agentSource = agentSource.replace(repairMessage, 'content: [{ type: "text", text: blocked.blockedBy === "a100-weixin-policy" ? (/[\\u3400-\\u9fff]/.test(String(params.transcriptPrompt ?? params.prompt ?? "")) ? "微信绑定由 AI Assistant 通道页面管理，不能通过聊天或通道直接删除。请在通道页面执行解绑。" : "The WeChat binding is managed by the AI Assistant Channels page. Chat and channel messages cannot delete it; use the Channels page to unbind it.") : "无法通过聊天或通道执行 A100/OpenClaw 升级。请在 AI Assistant 的系统设置中导入已签名的离线升级包并确认执行。" }],');
+}
+const intentHelperBegin = agentSource.indexOf('\t\t\t\t\t// ' + intentMarker);
+const intentHelperEnd = agentSource.indexOf('\n\t\t\t\t\t// A100_CHAT_UPGRADE_POLICY', intentHelperBegin);
+if (intentHelperBegin < 0 || intentHelperEnd < 0) throw new Error('cannot refresh current-turn intent helpers');
+agentSource = agentSource.slice(0, intentHelperBegin) + '\t\t\t\t\t// ' + intentMarker + '\n' + intentFunctions.split('\n').map(line => '\t\t\t\t\t' + line).join('\n') + agentSource.slice(intentHelperEnd);
+if (!agentSource.includes('if (a100BlocksManagedWeixinRemoval(a100CurrentPolicyText, params.messageChannel || params.messageProvider, activeSession.messages)) {') ||
+    !agentSource.includes('} else if (a100BlocksChatRuntimeUpgrade(a100CurrentPolicyText)) {') ||
+    /if \(a100BlocksManagedWeixinRemoval\(promptFor(?:Model|Session)\)/.test(agentSource)) throw new Error('current-turn intent gates are incomplete');
 if (!agentSource.includes(blockedReplyMarker) || !agentSource.includes(repairMarker) || !agentSource.includes(weixinPolicyMarker)) {
   throw new Error(`A100 chat policy patch is incomplete: ${agentPath}`);
 }
+new (require("node:vm").Script)(intentFunctions);
 fs.writeFileSync(agentPath, agentSource);
+require("node:child_process").execFileSync(process.execPath, ["--check", agentPath]);
 
 if (!agentSource.includes(agentMarker)) throw new Error(`failed to apply pre-Agent upgrade guard: ${agentPath}`);
 const agentGuardIndex = agentSource.indexOf(agentMarker);

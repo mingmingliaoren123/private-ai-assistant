@@ -11,12 +11,11 @@ import (
 func TestApplyModelMutationAddsFirstModelAndNativeCredential(t *testing.T) {
 	config := modelMutationTestConfig()
 	applyModelMutationToConfig(config, ModelConfigMutation{
-		Provider:           "deepseek",
-		APIKey:             "sk-deepseek-test-value",
-		APIKeyProvided:     true,
-		DefaultModel:       "deepseek/deepseek-v4-pro",
-		SelectedModels:     []string{"deepseek/deepseek-v4-pro"},
-		ConfigureWebSearch: true,
+		Provider:       "deepseek",
+		APIKey:         "sk-deepseek-test-value",
+		APIKeyProvided: true,
+		DefaultModel:   "deepseek/deepseek-v4-pro",
+		SelectedModels: []string{"deepseek/deepseek-v4-pro"},
 	})
 
 	defaults := nestedObject(t, nestedObject(t, config, "agents"), "defaults")
@@ -114,12 +113,11 @@ func TestLegacyModelMigrationPreservesMissingReasoningSetting(t *testing.T) {
 func TestModelMutationMatchesConfigIgnoresRedactedAuthProfileAfterRestart(t *testing.T) {
 	config := modelMutationTestConfig()
 	mutation := ModelConfigMutation{
-		Provider:           "minimax",
-		APIKeyProvided:     true,
-		APIKey:             "test-api-key-123456",
-		DefaultModel:       "minimax/MiniMax-M3",
-		SelectedModels:     []string{"minimax/MiniMax-M3"},
-		ConfigureWebSearch: true,
+		Provider:       "minimax",
+		APIKeyProvided: true,
+		APIKey:         "test-api-key-123456",
+		DefaultModel:   "minimax/MiniMax-M3",
+		SelectedModels: []string{"minimax/MiniMax-M3"},
 	}
 	applyModelMutationToConfig(config, mutation)
 	// config.get may redact auth profiles and still be authoritative for the

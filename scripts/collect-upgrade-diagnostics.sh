@@ -83,7 +83,7 @@ run_root "Gateway unit file" systemctl cat "$SERVICE"
 run_root "Gateway unit status" systemctl status "$SERVICE" --no-pager -l
 run_root "Gateway unit properties" systemctl show "$SERVICE" -p LoadState -p ActiveState -p SubState -p Result -p ExecMainCode -p ExecMainStatus -p MainPID -p User -p Group -p FragmentPath -p ExecStart -p ExecStartPre -p Restart -p NRestarts
 run_root "Gateway journal (last 2 hours)" journalctl -u "$SERVICE" --since "2 hours ago" --no-pager -o short-iso
-run_root_shell "A100 Web journal (last 2 hours)" "journalctl -u sta100-web.service --since '2 hours ago' --no-pager -o short-iso 2>&1 || true"
+run_root_shell "A100 Web journal (last 2 hours)" "journalctl -u a100-web.service --since '2 hours ago' --no-pager -o short-iso 2>&1 || true"
 
 run_root_shell "A100 logs" "for f in '$APP_ROOT/logs/a100-web.log' '$APP_ROOT/logs/openclaw-init.log' '$APP_ROOT/logs/openclaw-gateway.log'; do echo ---\"\$f\"; tail -n 500 \"\$f\" 2>&1; done"
 run_root_shell "OpenClaw internal error logs" "find '$APP_ROOT/logs/openclaw' -maxdepth 2 -type f -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -n 8 | cut -d' ' -f2- | while IFS= read -r f; do echo ---\"\$f\"; tail -n 300 \"\$f\" | grep -Eai 'error|warn|fatal|failed|config|plugin|gateway|port|EADDR|permission|a100-mail' | tail -n 160; done"

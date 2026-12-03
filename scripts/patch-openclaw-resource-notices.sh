@@ -38,6 +38,23 @@ for (const [pattern, anchor, wrapper] of [
     source = source.slice(0, begin) + wrapper + source.slice(end + 'async function a100GetReplyWithoutResourceAdmission(ctx, opts, configOverride) {'.length);
   }
   if (!source.includes(marker) || !source.includes('import a100ResourceNotices')) throw Error('resource patch incomplete: ' + file);
+  if (marker === 'A100_RESOURCE_ACTIVE_MONITOR' && !source.includes('A100_RESOURCE_SESSION_WRITER')) {
+    // Keep the vendor lock/fence implementation intact. Start monitoring only
+    // after the attempt has a native transcript owner, and stop before cleanup.
+    const insert = (before, after) => {
+      if (source.split(before).length !== 2) throw Error('unexpected resource session writer anchor: ' + before);
+      source = source.replace(before, after);
+    };
+    insert('\tlet releaseRetainedSessionLock;', '\tlet stopA100ResourceSessionWriter;\n\tlet releaseRetainedSessionLock;');
+    // The native prompt has persisted its user turn before releasing the lock
+    // for the model request. Preserve user-before-notice ordering as well.
+    const bindAnchor = '\t\t\t\t\t\t\treleaseForPrompt: () => sessionLockController.releaseForPrompt(),';
+    insert(bindAnchor, '\t\t\t\t\t\t\treleaseForPrompt: async () => {\n\t\t\t\t\t\t\t\tawait sessionLockController.releaseForPrompt();\n\t\t\t\t\t\t\t\t// A100_RESOURCE_SESSION_WRITER\n\t\t\t\t\t\t\t\tstopA100ResourceSessionWriter ??= a100ResourceNotices.bindSessionWriter((operation, guardWrite) => withOwnedSessionTranscriptWrites({...ownedTranscriptWriteContext, withSessionWriteLock:(write, options)=>guardWrite(()=>sessionLockController.withSessionWriteLock(write, options))}, operation));\n\t\t\t\t\t\t\t},');
+    const cleanupAnchor = '\t\t\tlet cleanupError;';
+    insert(cleanupAnchor, '\t\t\tawait stopA100ResourceSessionWriter?.();\n' + cleanupAnchor);
+    const releaseAnchor = '\t\t\tawait releaseRetainedSessionLock?.();';
+    insert(releaseAnchor, '\t\t\tawait stopA100ResourceSessionWriter?.();\n' + releaseAnchor);
+  }
   edits.push([file, source]);
 }
 const index = path.join(dist, 'control-ui/index.html');

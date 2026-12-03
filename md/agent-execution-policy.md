@@ -45,6 +45,8 @@ Gateway 每个进程加载一次配置，修改后重启 Gateway 生效。配置
 
 同时识别带 `npm --userconfig`、`pip --trusted-host` 等带值参数的安装命令，以及可能下载工具的 `pipx run`、`uv tool run`。明确的离线执行仍沿用现有规则，不扩大为普通查询或执行的拦截。
 
+补齐的系统安装入口包括 `gdebi` / `gdebi-gtk` 安装文件、`pkcon install/install-local/update/upgrade-system/repair`、RPM 安装/升级/重装，以及 `dpkg` 组合安装参数（如 `-Ei`）、`--unpack`、`--configure`、`--triggers-only`。后几项可能执行包维护脚本，因此同样需要一次性确认。支持括号/大括号命令组、BusyBox applet 和常见 `sudo/env/timeout/exec/runuser/su` 包装。`apt-cache`、`dpkg -l/-I`、`rpm -qi`、`pkcon search` 等查询不要求确认；安装器的帮助和纯信息输出也不要求确认。本次不增加下载脚本或任意脚本内部行为的检测。
+
 确认复用 OpenClaw 原生 `exec.approval.request / waitDecision / resolve`，使用 `ask: always`，只提供本次允许与拒绝，不提供永久放行。
 
 - OpenClaw 聊天页面：使用原生待审批界面，展示命令及确认说明。

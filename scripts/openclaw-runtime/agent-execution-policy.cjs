@@ -163,21 +163,53 @@ function createAgentExecutionPolicy({
       }
       if (c === quote) { quote = ''; part += c; continue; }
       if (!quote && (c === "'" || c === '"')) { quote = c; part += c; continue; }
-      if (!quote && [';', '\n', '|', '&'].includes(c)) { if (part.trim()) parts.push(part.trim()); part = ''; continue; }
+      // Grouping operators are shell structure too. Quoted/escaped parentheses
+      // remain ordinary arguments (for example, an installation guide).
+      if (!quote && [';', '\n', '|', '&', '(', ')'].includes(c)) { if (part.trim()) parts.push(part.trim()); part = ''; continue; }
+      if (!quote && (c === '{' || c === '}') && (!part.trim() || /\s$/.test(part)) && (!source[i + 1] || /[\s;]/.test(source[i + 1]))) {
+        if (part.trim()) parts.push(part.trim()); part = ''; continue;
+      }
       part += c;
     }
     if (part.trim()) parts.push(part.trim());
     return { parts, nested };
   }
   function isInstallArgv(argv, depth) {
+    if (depth > 8) return false;
     let args = [...argv];
     while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(args[0] ?? '')) args.shift();
     const name = path.basename(args.shift() ?? '');
-    if (['sudo', 'env', 'command', 'nohup', 'timeout', 'nice', 'stdbuf'].includes(name)) {
-      const valued = new Set(['-u', '-g', '--user', '--group', '-C', '--chdir', '-n', '--adjustment', '-s', '--signal', '-k', '--kill-after', '-o', '-e', '-i']);
-      while (args.length && (args[0].startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(args[0]) || name === 'timeout' && /^\d+(?:[smh])?$/.test(args[0]))) {
-        const flag = args.shift(); if (valued.has(flag) && args.length && !(name === 'sudo' && flag === '-n')) args.shift();
+    if (name === 'busybox') {
+      // BusyBox applets use the same install argument forms as the standalone
+      // tools; help/list invocations do not execute an applet.
+      return args[0]?.startsWith('-') ? false : isInstallArgv(args, depth + 1);
+    }
+    const wrappers = {
+      sudo: ['-u', '-g', '--user', '--group', '-C', '--close-from', '-D', '--chdir', '-h', '--host', '-p', '--prompt', '-R', '--chroot', '-T', '--command-timeout'],
+      env: ['-u', '--unset', '-C', '--chdir'], command: [], nohup: [],
+      timeout: ['-s', '--signal', '-k', '--kill-after'], nice: ['-n', '--adjustment'],
+      stdbuf: ['-o', '--output', '-e', '--error', '-i', '--input'],
+      exec: ['-a'], setsid: [], doas: ['-u', '-C'],
+      runuser: ['-u', '--user', '-g', '--group', '-G', '--supp-group', '-s', '--shell'],
+    };
+    if (name === 'su' || name === 'runuser') {
+      const command = args.findIndex(x => x === '-c' || x === '--command' || x === '--session-command');
+      if (command >= 0) return isPackageInstall(args[command + 1], depth + 1);
+    }
+    if (Object.hasOwn(wrappers, name)) {
+      const valued = new Set(wrappers[name]);
+      if (name === 'command' && /^-[p]*[vV]/.test(args[0] ?? '') || ['--help', '--version'].includes(args[0])) return false;
+      while (args.length && (args[0].startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(args[0]))) {
+        const flag = args.shift();
+        if (flag === '--') break;
+        if (name === 'command' && /^-[p]*[vV]/.test(flag)) return false;
+        if (name === 'env' && (flag === '-S' || flag === '--split-string' || flag.startsWith('--split-string='))) {
+          const value = flag.includes('=') ? flag.slice(flag.indexOf('=') + 1) : args.shift();
+          return isInstallArgv([...(adapters.splitArgs?.(value ?? '') ?? []), ...args], depth + 1);
+        }
+        if (valued.has(flag) && args.length) args.shift();
       }
+      if (name === 'timeout' && /^\d+(?:\.\d+)?[smhd]?$/.test(args[0] ?? '')) args.shift();
       return isInstallArgv(args, depth + 1);
     }
     if (['sh', 'bash', 'dash', 'zsh', 'ksh'].includes(name)) {
@@ -189,11 +221,39 @@ function createAgentExecutionPolicy({
       return index >= 0 && /^pip\d*$/.test(args[index + 1] ?? '') && isInstallArgv(['pip', ...args.slice(index + 2)], depth + 1);
     }
     if (['npx', 'uvx'].includes(name)) return !args.includes('--no-install') && !args.includes('--offline') && !args.some(x => ['--help', '-h', '--version', '-v'].includes(x));
+    if (['dpkg', 'rpm', 'gdebi', 'gdebi-gtk', 'pkcon'].includes(name)) {
+      // Handle these CLIs separately: dpkg/rpm actions are options, whereas
+      // gdebi installs a positional file and pkcon uses a subcommand.
+      const valued = new Set(name === 'dpkg'
+        ? ['--root', '--instdir', '--admindir', '--log', '--status-fd', '--status-logger', '--pre-invoke', '--post-invoke', '--path-exclude', '--path-include', '--ignore-depends', '--force', '--refuse', '-D', '--debug']
+        : name === 'rpm'
+          ? ['--root', '--dbpath', '--rcfile', '--macros', '--define', '-D', '--eval', '-E', '--pipe', '--relocate', '--excludepath', '--target']
+          : name === 'pkcon' ? ['--filter', '--cache-age'] : ['--option', '-o']);
+      let install = false, query = false, operand = false;
+      for (let i = 0; i < args.length; i++) {
+        const flag = args[i];
+        if (['--help', '--version', '--usage'].includes(flag) || ['gdebi', 'gdebi-gtk', 'pkcon'].includes(name) && flag === '-h') return false;
+        if (flag === '--') { operand ||= i + 1 < args.length; break; }
+        if (valued.has(flag)) { i++; continue; }
+        if (name === 'dpkg') {
+          if (/^--(?:install|unpack|configure|triggers-only)(?:=|$)/.test(flag) || /^-[^-]*i/.test(flag)) install = true;
+          // --info/-I are read-only actions, unlike lowercase -i.
+        } else if (name === 'rpm') {
+          if (/^--(?:query|verify|eval)(?:=|$)/.test(flag) || /^-[^-]*[qV]/.test(flag)) query = true;
+          if (/^--(?:install|upgrade|freshen|reinstall)(?:=|$)/.test(flag) || /^-[^-]*[iUF]/.test(flag)) install = true;
+        } else if (name === 'pkcon') {
+          if (!flag.startsWith('-')) return ['install', 'install-local', 'update', 'upgrade-system', 'repair'].includes(flag);
+        } else {
+          if (['--apt-line', '--show-deps', '--show-description'].includes(flag)) query = true;
+          if (!flag.startsWith('-')) operand = true;
+        }
+      }
+      return name === 'rpm' ? install && !query : name === 'dpkg' ? install : name === 'pkcon' ? false : operand && !query;
+    }
     if (!/^(?:apt|apt-get|aptitude|dpkg|npm|pnpm|yarn|bun|pip\d*(?:\.\d+)?|pipx|uv|conda|mamba|snap|flatpak|brew|dnf|yum|pacman|apk|gem|cargo|go)$/.test(name)) return false;
     const valued = new Set(['--registry', '--prefix', '--cache', '--config', '--userconfig', '--globalconfig', '--cwd', '--directory', '-C', '-c', '--index-url', '--extra-index-url', '--trusted-host', '--cert', '--client-cert', '--timeout', '--retries', '--proxy', '--root', '--dir']);
     while (args[0]?.startsWith('-')) {
       const flag = args.shift();
-      if (name === 'dpkg' && /^(?:-i|--install)(?:=|$)/.test(flag)) return true;
       if (name === 'pacman' && /^-[^-]*[SU]/.test(flag)) return true;
       if (valued.has(flag)) args.shift();
     }

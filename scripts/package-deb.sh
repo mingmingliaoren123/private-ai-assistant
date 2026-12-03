@@ -406,9 +406,9 @@ case "${1:-}" in
     rm -f /etc/sudoers.d/a100-private-ai-assistant-offline-upgrade
     rm -f /etc/sudoers.d/a100-private-ai-assistant-gateway-restart
     if command -v systemctl >/dev/null 2>&1; then
-      systemctl disable --now sta100-log-cleanup.timer 2>/dev/null || true
+      systemctl disable --now a100-log-cleanup.timer 2>/dev/null || true
     fi
-    rm -f /etc/systemd/system/sta100-log-cleanup.service /etc/systemd/system/sta100-log-cleanup.timer
+    rm -f /etc/systemd/system/a100-log-cleanup.service /etc/systemd/system/a100-log-cleanup.timer
     if command -v systemctl >/dev/null 2>&1; then
       systemctl daemon-reload 2>/dev/null || true
     fi

@@ -28,6 +28,8 @@ const (
 )
 
 const channelAccountConnectingMessage = "授权已完成，通道账号已连接或正在连接；A100 正在同步 OpenClaw Agent 路由，完成后会自动显示绑定成功。"
+const feishuAccountConnectingMessage = "授权和配置已保存，正在确认飞书连接…"
+const feishuAccountUnconfirmedMessage = "授权和配置已保存，但尚未确认飞书连接。请稍后刷新通道状态。"
 
 type feishuQRSession struct {
 	ID         string
@@ -267,7 +269,7 @@ func (s *Service) completeFeishuRegistration(sessionID, account, domain, appID, 
 	if err != nil {
 		if isChannelAccountReadinessPending(err) {
 			session.Status = "connecting"
-			session.Message = channelAccountConnectingMessage
+			session.Message = feishuAccountConnectingMessage
 			s.qrMu.Unlock()
 			go s.continueFeishuAccountReadiness(sessionID, account)
 			return
@@ -297,7 +299,11 @@ func (s *Service) continueFeishuAccountReadiness(sessionID, account string) {
 		s.qrMu.Lock()
 		if session := s.qrSessions[sessionID]; session != nil && session.Status == "connecting" {
 			session.Status = "error"
-			session.Message = "飞书授权和配置已保存，但账号在等待时限内未连接就绪，请检查 Gateway 和通道日志后重试"
+			if isChannelAccountReadinessPending(err) {
+				session.Message = feishuAccountUnconfirmedMessage
+			} else {
+				session.Message = "飞书授权和配置已保存，但账号在等待时限内未连接就绪，请检查 Gateway 和通道日志后重试"
+			}
 		}
 		s.qrMu.Unlock()
 		return
@@ -416,7 +422,7 @@ func (s *Service) applyFeishuRegistrationWithProgress(ctx context.Context, accou
 		activationCtx, cancel := context.WithTimeout(ctx, channelBindingVerificationTimeout)
 		defer cancel()
 		if progress != nil {
-			progress("OpenClaw 正在等待飞书账号连接就绪")
+			progress(feishuAccountConnectingMessage)
 		}
 		if err := s.activateChannelAccounts(activationCtx, "feishu", []string{account}); err != nil {
 			return err

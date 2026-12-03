@@ -135,6 +135,20 @@
   }
   globalThis.A100ResourceUI = { decode, describe, localizeText, localizeMessage, visibleStream };
   let app, observer, queued = false, dialog, reopen, noticeKey, dismissed = new Set(), expiryTimer, expiryKey;
+  const seenChoicesKey = 'a100-resource-seen-choices';
+  let seenChoices = {};
+  try {
+    const value = JSON.parse(sessionStorage.getItem(seenChoicesKey) || '{}');
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      seenChoices = Object.fromEntries(Object.entries(value).filter(([, expiry]) => Number.isFinite(expiry) && expiry > Date.now()).slice(-128));
+      dismissed = new Set(Object.keys(seenChoices));
+    }
+  } catch { /* Storage is optional; resource choices remain usable. */ }
+  function rememberChoice(key, expiry) {
+    seenChoices[key] = expiry;
+    seenChoices = Object.fromEntries(Object.entries(seenChoices).filter(([, end]) => end > Date.now()).slice(-128));
+    try { sessionStorage.setItem(seenChoicesKey, JSON.stringify(seenChoices)); } catch {}
+  }
   function clearExpiry() { clearTimeout(expiryTimer); expiryTimer = undefined; expiryKey = undefined; }
   function close() { dialog?.close(); dialog?.remove(); dialog = null; noticeKey = null; }
   function clearReopen() { reopen?.remove(); reopen = null; }
@@ -155,7 +169,9 @@
       if (data && ['choice', 'deferred'].includes(data.kind) && /^[a-f0-9]{32}$/.test(data.token ?? '') && Number.isFinite(data.expiresAt)) choice = data;
       break;
     }
-    const key = choice ? `${app.sessionKey}:${choice.token}:${choice.kind}:${choice.reason ?? ''}:${choice.memoryPercent}:${choice.availableMB}:${choice.diskPercent}:${lang(choice.lang)}` : null;
+    // Changing measurements/reason must not reopen the same task's dialog.
+    const choiceKey = choice ? `${app.sessionKey}:${choice.token}:${choice.kind}` : null;
+    const key = choice ? `${choiceKey}:${lang(choice.lang)}` : null;
     if (!choice) { close(); clearReopen(); clearExpiry(); return; }
     const expired = choice.expiresAt <= Date.now();
     if (expired) clearExpiry();
@@ -165,20 +181,22 @@
     }
     // Expiring an open dialog must disable it, but reading old history must
     // not open a stale dialog that the user never had open in this page.
-    if (expired && noticeKey !== key && !dismissed.has(key)) { close(); clearReopen(); return; }
-    if (dismissed.has(key)) {
+    if (expired && noticeKey !== key && !dismissed.has(choiceKey)) { close(); clearReopen(); return; }
+    if (dismissed.has(choiceKey)) {
       close();
       if (reopen?.dataset.key === key && reopen.isConnected) return;
       clearReopen();
       reopen = document.createElement('button'); reopen.type = 'button'; reopen.className = 'btn'; reopen.dataset.key = key;
       reopen.textContent = lang(choice.lang) === 'zh' ? '查看待执行任务的资源选择' : 'Review resource choice for held task';
       reopen.style.cssText = 'position:fixed;right:24px;bottom:24px;z-index:1000;max-width:90vw;';
-      reopen.addEventListener('click', () => { dismissed.delete(key); clearReopen(); schedule(); });
+      reopen.addEventListener('click', () => { dismissed.delete(choiceKey); clearReopen(); schedule(); });
       document.body.append(reopen);
       return;
     }
     clearReopen();
     if (noticeKey === key && dialog?.isConnected) {
+      Object.assign(dialog.a100Choice, choice);
+      dialog.querySelector('[data-resource-description]').textContent = describe(choice);
       if (expired) {
         dialog.querySelectorAll('[data-resource-action]').forEach(button => { button.disabled = true; });
         dialog.querySelector('[role="alert"]').textContent = lang(choice.lang) === 'zh'
@@ -190,12 +208,14 @@
     close();
     const session = app.sessionKey, zh = lang(choice.lang) === 'zh';
     noticeKey = key;
+    rememberChoice(choiceKey, choice.expiresAt);
     dialog = document.createElement('dialog');
+    dialog.a100Choice = choice;
     dialog.className = 'a100-resource-dialog';
     dialog.style.cssText = 'max-width:560px;width:calc(100% - 48px);padding:24px;border:1px solid #9b8548;border-radius:12px;background:var(--bg,#fff);color:var(--text,#222);box-shadow:0 16px 64px #0005;';
     const title = document.createElement('h3');
     title.textContent = zh ? '设备资源提醒' : 'Device resource warning';
-    const content = document.createElement('p'); content.textContent = describe(choice); content.style.cssText = 'line-height:1.65;white-space:pre-line';
+    const content = document.createElement('p'); content.dataset.resourceDescription = ''; content.textContent = describe(choice); content.style.cssText = 'line-height:1.65;white-space:pre-line';
     const actions = document.createElement('div'); actions.style.cssText = 'display:flex;gap:10px;flex-wrap:wrap;margin-top:20px';
     const error = document.createElement('p'); error.setAttribute('role', 'alert');
     for (const [action, label] of choice.kind === 'deferred'
@@ -216,8 +236,8 @@
           // Explicit text overrides do not send or clear the user's draft attachments.
           await app.handleSendChat(`A100_RESOURCE ${choice.token} ${action}`, { restoreDraft: true });
           if (app.lastError) throw Error(app.lastError);
-          dismissed.add(key); close();
-          if (dismissed.size > 128) dismissed = new Set([key]);
+          dismissed.add(choiceKey); close();
+          if (dismissed.size > 128) dismissed = new Set([choiceKey]);
         } catch {
           error.textContent = zh ? '选择提交未确认，请重试；不会自动重复执行任务。' : 'The choice was not confirmed. Retry; the task will not be repeated automatically.';
           actions.querySelectorAll('button').forEach(node => { node.disabled = false; });
@@ -226,10 +246,10 @@
       actions.append(button);
     }
     const dismiss = document.createElement('button'); dismiss.type = 'button'; dismiss.className = 'btn'; dismiss.textContent = zh ? '稍后处理' : 'Decide later';
-    dismiss.addEventListener('click', () => { dismissed.add(key); close(); schedule(); }); actions.append(dismiss);
+    dismiss.addEventListener('click', () => { dismissed.add(choiceKey); close(); schedule(); }); actions.append(dismiss);
     dialog.append(title, content, actions, error);
     if (expired) error.textContent = zh ? '选择已过期，请重新发送原任务；未自动执行。' : 'This choice has expired. Resend the original task; it was not started automatically.';
-    dialog.addEventListener('cancel', () => { dismissed.add(key); schedule(); });
+    dialog.addEventListener('cancel', () => { dismissed.add(choiceKey); schedule(); });
     document.body.append(dialog); dialog.showModal();
   }
   function schedule() { if (!queued) { queued = true; requestAnimationFrame(refresh); } }

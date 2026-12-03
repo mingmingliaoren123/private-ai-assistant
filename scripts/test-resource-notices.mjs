@@ -12,19 +12,26 @@ const require = createRequire(import.meta.url);
 const { createResourceNotices } = require('./openclaw-runtime/arm-resource-notices.cjs');
 const defaults = JSON.parse(fs.readFileSync(new URL('../config/arm-resource-notices.json', import.meta.url)));
 function setup(overrides = {}) {
-  let time = 0, memory = 60, availableMB, disk = 50, token = 0;
+  let time = 0, memory = 60, availableMB, disk = 50, token = 0, memoryUnknown = false;
   const timers = new Map(), messages = [], mirrored = [], diagnostics = [];
   const policy = { ...defaults, ...overrides };
   const instance = createResourceNotices({
     policyPath: '/policy', arch: 'arm64', now: () => time, token: () => (++token).toString(16).padStart(32, '0'),
-    readFile: file => file === '/policy' ? JSON.stringify(policy) : `MemTotal: 4096000 kB\nMemAvailable: ${availableMB === undefined ? Math.round(4096000 * (1 - memory / 100)) : availableMB * 1024} kB\n`,
+    readFile: file => file === '/policy' ? JSON.stringify(policy) : memoryUnknown ? '' : `MemTotal: 4096000 kB\nMemAvailable: ${availableMB === undefined ? Math.round(4096000 * (1 - memory / 100)) : availableMB * 1024} kB\n`,
     statfs: () => ({ blocks: 10000, bfree: 10000 - disk * 100, bavail: 10000 - disk * 100 }),
     setTimer: callback => { const key = {}; timers.set(key, callback); return key; }, clearTimer: key => timers.delete(key),
     log: text => diagnostics.push(text),
   });
   instance.configure({ notify: async value => { messages.push(value); return { ok: true }; }, mirror: async value => { mirrored.push(value); return { ok: true }; } });
+  const monitorRun = instance.monitorRun;
+  // Model the pinned runner binding its native owner after initialization.
+  instance.monitorRun = (params, run) => monitorRun(params, () => {
+    instance.bindSessionWriter((operation, guardWrite) => guardWrite(operation));
+    return run();
+  });
   return { instance, timers, messages, mirrored, diagnostics, policy,
     memory(value) { memory = value; }, available(value) { availableMB = value; }, disk(value) { disk = value; }, advance(ms) { time += ms; },
+    unknownMemory(value) { memoryUnknown = value; },
     async poll() { for (const callback of timers.values()) callback(); await new Promise(resolve => setImmediate(resolve)); },
   };
 }
@@ -446,19 +453,19 @@ test('recovery starts a new task normally and explicitly reports replacement of 
   assert.equal(data(await t.instance.runReply({ ctx: select(held.token) }, () => assert.fail())).kind, 'expired');
 });
 
-test('failed notices retry with a limit and interval; successful notices retain the ten-minute deduplication', async () => {
+test('failed notices retry every minute with a limit and stable delivery identity', async () => {
   const t = setup(); t.memory(78);
   const attempts = [];
   t.instance.configure({ notify: async params => { attempts.push(params); throw Error('offline'); }, mirror: async () => { throw Error('history unavailable'); } });
   await t.instance.runReply({ ctx: ctx('task', { Provider: 'telegram', From: 'peer' }) }, () => t.instance.monitorRun({}, async () => {
     await t.poll(); assert.equal(attempts.length, 1);
-    t.advance(29999); await t.poll(); assert.equal(attempts.length, 1);
+    t.advance(59999); await t.poll(); assert.equal(attempts.length, 1);
     t.advance(1); await t.poll(); assert.equal(attempts.length, 2);
-    t.advance(30000); await t.poll(); assert.equal(attempts.length, 3);
-    t.advance(30000); await t.poll(); assert.equal(attempts.length, 3);
+    t.advance(60000); await t.poll(); assert.equal(attempts.length, 3);
+    t.advance(60000); await t.poll(); assert.equal(attempts.length, 3);
     assert.equal(new Set(attempts.map(item => item.idempotencyKey)).size, 1);
     t.instance.configure({ notify: async params => { attempts.push(params); return { ok: true }; } });
-    t.advance(600000); await t.poll(); assert.equal(attempts.length, 4);
+    t.advance(1800000); await t.poll(); assert.equal(attempts.length, 4);
     t.advance(30000); await t.poll(); assert.equal(attempts.length, 4);
   }));
 });
@@ -489,7 +496,48 @@ test('webchat receives a notice and a persistent history mirror, with no externa
   await t.instance.runReply({ ctx: ctx(), opts: { onBlockReply: reply => seen.push(reply), userTurnTranscriptRecorder: { persistFallback: () => events.push('user-persisted') } } }, () =>
     t.instance.monitorRun({ sessionKey: 'agent:main:main' }, async () => { await t.poll(); assert.equal(t.timers.size, 1); return 'main-result'; }));
   assert.equal(t.messages.length, 0); assert.equal(seen.length, 1); assert.equal(t.mirrored.length, 1);
-  assert.equal(events.length, 1); assert.equal(data(seen[0]).kind, 'notice'); assert.equal(t.timers.size, 0);
+  assert.equal(events.length, 0, 'running notices must not persist user messages'); assert.equal(data(seen[0]).kind, 'notice'); assert.equal(t.timers.size, 0);
+});
+
+test('native owner binding starts monitoring after initialization and drains only active writes', async () => {
+  const t = setup(); t.memory(78);
+  const monitor = createResourceNotices({ arch: 'arm64', policyPath: '/policy',
+    readFile: file => file === '/policy' ? JSON.stringify(defaults) : 'MemTotal: 4096000 kB\nMemAvailable: 900000 kB\n',
+    statfs: () => ({ blocks: 100, bfree: 50, bavail: 50 }),
+    setTimer: callback => { const id = {}; t.timers.set(id, callback); return id; }, clearTimer: id => t.timers.delete(id),
+  });
+  let finish, started, stop;
+  const ready = new Promise(resolve => { started = resolve; });
+  monitor.configure({ mirror: async () => { started(); await new Promise(resolve => { finish = resolve; }); return { ok: true }; } });
+  const result = monitor.runReply({ ctx: ctx(), opts: { userTurnTranscriptRecorder: { persistFallback: () => assert.fail('runtime user fallback') } } }, () =>
+    monitor.monitorRun({ sessionKey: 'agent:main:main' }, async () => {
+      assert.equal(t.timers.size, 0, 'initialization must not start a competing writer');
+      stop = monitor.bindSessionWriter((operation, guard) => guard(operation));
+      await ready;
+      let closed = false;
+      const closing = stop().then(() => { closed = true; });
+      await new Promise(setImmediate);
+      assert.equal(closed, false, 'native owner cannot be disposed during a transcript append');
+      assert.equal(t.timers.size, 0);
+      finish(); await closing;
+      return 'business result';
+    }));
+  assert.equal(await result, 'business result');
+  await stop();
+});
+
+test('a late channel send cannot write through an already closed native session owner', async () => {
+  const t = setup(); t.memory(78);
+  let sent, finish, writes = 0;
+  const ready = new Promise(resolve => { sent = resolve; });
+  t.instance.configure({ notify: () => { sent(); return new Promise(resolve => { finish = resolve; }); },
+    mirror: () => { writes++; return { ok: true }; } });
+  await t.instance.runReply({ ctx: ctx('task', { Provider: 'feishu', From: 'peer' }) }, () =>
+    t.instance.monitorRun({}, async () => { await ready; return 'complete'; }));
+  assert.equal(writes, 0);
+  finish({ ok: true }); await new Promise(setImmediate);
+  assert.equal(writes, 0);
+  assert.equal(t.timers.size, 0);
 });
 
 test('all five external channels retain account, sender, thread and session routes', async () => {
@@ -499,7 +547,8 @@ test('all five external channels retain account, sender, thread and session rout
     await t.instance.runReply({ ctx: original }, () => t.instance.monitorRun({}, () => t.poll()));
     assert.equal(t.messages.length, 1); const reply = t.messages[0];
     assert.equal(reply.channel, channel); assert.equal(reply.to, 'peer-a'); assert.equal(reply.accountId, 'account-a');
-    assert.equal(reply.threadId, 'thread-a'); assert.equal(reply.mirror.sessionKey, original.SessionKey);
+    assert.equal(reply.threadId, 'thread-a'); assert.equal(reply.mirror, undefined);
+    assert.equal(t.mirrored[0].sessionKey, original.SessionKey);
     assert.match(reply.content, /当前任务继续执行/);
     assert.doesNotMatch(reply.content, /A100_RESOURCE/);
   }
@@ -524,7 +573,8 @@ test('active tasks continue, severity escalation is immediate on the next sample
     assert.ok(seen[1].levels.includes('memory-critical'));
     t.disk(90); t.advance(30001); await t.poll(); assert.equal(seen.length, 3);
     assert.ok(seen[2].levels.includes('disk-warning'));
-    t.advance(600001); await t.poll(); assert.equal(seen.length, 4);
+    t.advance(600001); await t.poll(); assert.equal(seen.length, 3);
+    t.advance(1200000); await t.poll(); assert.equal(seen.length, 4);
     assert.ok(seen.every(reply => reply.kind === 'notice'), 'no confirmation gate may interrupt an active task');
   }));
   assert.equal(t.timers.size, 0);
@@ -656,6 +706,27 @@ test('pinned native integration is idempotent, retains upgrade guards, and route
   const once = changed.map(name => fs.readFileSync(path.join(dist, name), 'utf8'));
   execFileSync('bash', [patch, pkg]);
   assert.deepEqual(changed.map(name => fs.readFileSync(path.join(dist, name), 'utf8')), once);
+  const lockRegion = source => source.slice(source.indexOf('//#region src/agents/embedded-agent-runner/run/attempt.session-lock.ts'), source.indexOf('//#region src/agents/embedded-agent-runner/google-prompt-cache.ts'));
+  assert.equal(lockRegion(once[1]), lockRegion(runnerBefore), 'native concurrent-write protection must remain byte-for-byte unchanged');
+  assert.match(once[1], /A100_RESOURCE_SESSION_WRITER/);
+  const releaseBegin = once[1].indexOf('releaseForPrompt: async () => {');
+  const releaseEnd = once[1].indexOf('\n\t\t\t\t\t\t\treacquireAfterPrompt:', releaseBegin);
+  assert.ok(releaseBegin >= 0 && releaseEnd > releaseBegin);
+  const bindingEvents = [];
+  const bindingScope = { sessionLockController: {
+    releaseForPrompt: async () => bindingEvents.push('released'),
+    withSessionWriteLock: (operation, options) => { bindingEvents.push(options?.publishOwnedWrite ? 'owned-write' : 'write'); return operation(); },
+  }, ownedTranscriptWriteContext: { sessionFile: '/native/session', sessionKey: 'session' }, stopA100ResourceSessionWriter: undefined,
+    withOwnedSessionTranscriptWrites: (owner, operation) => owner.withSessionWriteLock(operation, { publishOwnedWrite: true }),
+    a100ResourceNotices: { bindSessionWriter: bind => { bindingEvents.push('bound'); bind(() => bindingEvents.push('notice'), operation => operation()); return () => {}; } },
+  };
+  vm.createContext(bindingScope);
+  vm.runInContext('this.binding = ({' + once[1].slice(releaseBegin, releaseEnd) + '});', bindingScope);
+  await bindingScope.binding.releaseForPrompt();
+  await bindingScope.binding.releaseForPrompt();
+  assert.deepEqual(bindingEvents, ['released', 'bound', 'owned-write', 'notice', 'released'], 'bind once, after native user persistence and lock release');
+  assert.ok(once[1].indexOf('await stopA100ResourceSessionWriter?.();') < once[1].indexOf('const cleanupSessionLock = await sessionLockController.acquireForCleanup'));
+  assert.ok(once[1].lastIndexOf('await stopA100ResourceSessionWriter?.();') < once[1].indexOf('await releaseRetainedSessionLock?.();'));
   assert.match(once[2], /resource-choice-ui\.js\?v=[a-f0-9]+"><\/script>/);
   assert.doesNotMatch(once[2], /assets\/index-[^"?]+\.js\?/, 'main entry must share the same URL as lazy chunk imports');
   const formatter = fs.readFileSync(path.join(root, 'scripts/openclaw-runtime/resource-choice-ui.js'), 'utf8');
@@ -691,7 +762,7 @@ test('pinned native integration is idempotent, retains upgrade guards, and route
   const wrappers = once[0].slice(once[0].indexOf('async function getReplyFromConfig('), once[0].indexOf('async function a100GetReplyWithoutResourceAdmission('))
     + once[1].slice(once[1].indexOf('async function runEmbeddedAttempt('), once[1].indexOf('async function a100RunEmbeddedAttemptWithResourceMonitor('));
   const fixture = setup(); fixture.disk(90); let nativeCalls = 0;
-  let prepared = 0;
+  let prepared = 0, persisted = 0;
   const sandbox = { process: { env: {} }, resolveGetReplyConfig: ({ configOverride }) => configOverride, getRuntimeConfig: () => ({}),
     finalizeInboundContext: value => value, resolveSessionAgentId: () => 'main', initSessionState: () => { prepared++; },
     a100ResourceNotices: fixture.instance, a100RequestDiagnostics: { model: (_params, run) => run() },
@@ -699,8 +770,9 @@ test('pinned native integration is idempotent, retains upgrade guards, and route
     nativeCalls++; assert.equal(input.Body, 'original task'); assert.equal(opts.test, true); assert.equal(cfg.original, true); return 'original reply';
   }, a100RunEmbeddedAttemptWithResourceMonitor: params => params.originalResult };
   vm.createContext(sandbox); vm.runInContext(wrappers, sandbox);
-  const choice = data(await sandbox.getReplyFromConfig(ctx('original task'), { test: true }, { original: true }));
+  const choice = data(await sandbox.getReplyFromConfig(ctx('original task'), { test: true, userTurnTranscriptRecorder: { persistFallback: () => { persisted++; } } }, { original: true }));
   assert.equal(nativeCalls, 0); assert.equal(prepared, 1);
+  assert.equal(persisted, 1, 'pre-task resource admission must retain original user history');
   assert.equal(await sandbox.getReplyFromConfig(select(choice.token), { test: true }, { original: true }), 'original reply');
   assert.equal(nativeCalls, 1);
   assert.equal(await sandbox.runEmbeddedAttempt({ sessionKey: 'agent:main:subagent:child', originalResult: 'native-child' }), 'native-child');
@@ -728,4 +800,68 @@ test('pinned native integration is idempotent, retains upgrade guards, and route
   assert.equal(diskReads, 0, 'the shared disk monitor replaces only the obsolete duplicate warning');
   assert.equal(admission.a100ReadArmSubagentPolicy().queueTimeoutSeconds, 600);
   assert.equal(admission.a100ReadArmSubagentPolicy().runTimeoutSeconds, 1200);
+});
+
+
+test('same-level resource notices back off through 30m, 1h, 3h, 12h and 24h without running tasks again', async () => {
+ const t=setup();t.memory(78);let calls=0;
+ await t.instance.runReply({ctx:ctx('task',{Provider:'telegram'})},()=>t.instance.monitorRun({},async()=>{
+  calls++;await t.poll();assert.equal(t.messages.length,1);
+  for(const seconds of [1800,3600,10800,43200,86400,86400]){
+   const before=t.messages.length;t.advance(seconds*1000-1);await t.poll();assert.equal(t.messages.length,before);
+   t.advance(1);await t.poll();assert.equal(t.messages.length,before+1);
+  }
+ }));assert.equal(calls,1);
+});
+
+test('recovery must be observed for three minutes; brief dips, unknown samples and sampling gaps do not reset cooldown',async()=>{
+ const t=setup();t.memory(78);
+ await t.instance.runReply({ctx:ctx('task',{Provider:'telegram'})},()=>t.instance.monitorRun({},async()=>{
+  await t.poll();assert.equal(t.messages.length,1);
+  t.memory(60);for(let i=0;i<3;i++){t.advance(30000);await t.poll();}
+  t.memory(78);t.advance(30000);await t.poll();assert.equal(t.messages.length,1);
+  t.memory(60);t.advance(30000);await t.poll();t.advance(240000);await t.poll();
+  t.memory(78);t.advance(30000);await t.poll();assert.equal(t.messages.length,1,'unobserved gap is not stable recovery');
+  t.memory(60);for(let i=0;i<7;i++){t.advance(30000);await t.poll();}
+  t.memory(78);t.advance(30000);await t.poll();assert.equal(t.messages.length,2,'stable recovery resets first alert');
+  t.advance(1800000-1);await t.poll();assert.equal(t.messages.length,2);t.advance(1);await t.poll();assert.equal(t.messages.length,3);
+ }));
+});
+
+test('severity fluctuation cannot reset the alert interval, but new resource alerts remain immediate',async()=>{
+ const t=setup();t.memory(78);
+ await t.instance.runReply({ctx:ctx('task',{Provider:'telegram'})},()=>t.instance.monitorRun({},async()=>{
+  await t.poll();assert.equal(t.messages.length,1);
+  t.memory(90);t.advance(30000);await t.poll();assert.equal(t.messages.length,2);
+  t.memory(78);t.advance(30000);await t.poll();t.memory(90);t.advance(30000);await t.poll();assert.equal(t.messages.length,2);
+  t.disk(90);t.advance(30000);await t.poll();assert.equal(t.messages.length,3);
+ }));
+});
+
+test('unknown readings interrupt stable recovery without changing another resource cooldown',async()=>{
+ const t=setup();t.memory(78);
+ await t.instance.runReply({ctx:ctx('task',{Provider:'telegram'})},()=>t.instance.monitorRun({},async()=>{
+  await t.poll();assert.equal(t.messages.length,1);
+  t.disk(90);t.advance(30000);await t.poll();assert.equal(t.messages.length,2);
+  t.memory(60);for(let i=0;i<4;i++){t.advance(30000);await t.poll();}
+  t.unknownMemory(true);t.advance(30000);await t.poll();
+  t.unknownMemory(false);for(let i=0;i<3;i++){t.advance(30000);await t.poll();}
+  t.memory(78);t.advance(30000);await t.poll();assert.equal(t.messages.length,2);
+  t.memory(60);for(let i=0;i<7;i++){t.advance(30000);await t.poll();}
+  t.memory(78);t.advance(30000);await t.poll();assert.equal(t.messages.length,3);
+  // Existing copy includes every currently high resource. Three messages
+  // means disk did not independently emit another alert during memory recovery.
+  assert.ok(t.messages[2].content.includes('Memory usage'));
+ }));
+});
+
+test('cooldown spans consecutive tasks in one scope, never suppresses a new peer or authorizes a new task',async()=>{
+ const t=setup();t.memory(78);
+ const task=fields=>t.instance.runReply({ctx:ctx('task',{Provider:'telegram',...fields})},()=>t.instance.monitorRun({},()=>t.poll()));
+ await task();assert.equal(t.messages.length,1);
+ t.advance(30000);await task();assert.equal(t.messages.length,1);
+ await task({SenderId:'other-user'});assert.equal(t.messages.length,2);
+ t.disk(90);
+ const choice=await t.instance.runReply({ctx:ctx('new task',{Provider:'telegram'})},()=>assert.fail('cooldown authorized new work'));
+ assert.match(choice.text,/The task has not started/);
 });

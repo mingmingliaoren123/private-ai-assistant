@@ -226,6 +226,74 @@ function installGateway(f, { decision = 'allow-once', wait, request } = {}) {
   return calls;
 }
 
+const additionalInstallCommands = [
+  'gdebi app.deb', 'gdebi -n app.deb', 'gdebi -d app.deb', '/usr/bin/gdebi-gtk app.deb',
+  'gdebi --option APT::Architecture=arm64 -- app.deb',
+  'pkcon install firefox', 'pkcon -y install-local app.deb', 'pkcon update',
+  'pkcon --filter installed upgrade-system fedora 41', 'pkcon repair',
+  'rpm -i app.rpm', 'rpm -ivh app.rpm', 'rpm -Uvh app.rpm', 'rpm -Fvh app.rpm',
+  'rpm --root /tmp/root --upgrade app.rpm', 'rpm --reinstall app.rpm',
+  'dpkg -Ei app.deb', 'dpkg -iE app.deb', 'dpkg -E -i app.deb', 'dpkg --debug 2 -i app.deb', 'dpkg --unpack app.deb',
+  'dpkg --configure -a', 'dpkg --pending --configure', 'dpkg --triggers-only -a',
+  'dpkg --root /tmp/root --install=app.deb', 'dpkg --admindir /tmp/admin --unpack app.deb',
+  '(apt install firefox)', '((apt install firefox))', '{ apt install firefox; }',
+  '(apt-cache search firefox; sudo -n apt-get install firefox)',
+  'busybox dpkg -i app.deb', '/bin/busybox sh -c "gdebi app.deb"',
+  'sudo -n apt install firefox', 'sudo --user root -- pkcon install firefox',
+  'env -i PATH=/usr/bin apt install firefox', 'env -u HTTP_PROXY apt install firefox',
+  'env -S "apt install firefox"', 'env --split-string="gdebi app.deb"',
+  'timeout -k 5s 1.5m apt install firefox', 'nice -n 10 gdebi app.deb',
+  'stdbuf -oL apt install firefox', 'nohup apt install firefox',
+  'command -- apt install firefox', 'exec -a installer apt install firefox',
+  'setsid -f pkcon install firefox', 'doas -u root apt install firefox',
+  'runuser -u root -- dpkg --configure -a', 'su - root -c "apt install firefox"',
+  'echo "$(gdebi app.deb)"', 'sh -lc "(rpm -Uvh app.rpm)"',
+];
+
+test('explicit system installers, dpkg phases and grouped/wrapped commands require approval', async t => {
+  const f = fixture(t);
+  for (const command of additionalInstallCommands) {
+    const result = await f.run('exec', { command });
+    assert.equal(result.details.a100ExecutionPolicy, 'package_install', command);
+    assert.equal(result.details.executed, false, command);
+  }
+  assert.equal(f.calls(), 0);
+  for (const command of [
+    'apt-cache search firefox', 'apt-cache policy firefox', 'apt-cache show firefox',
+    'dpkg -l', 'dpkg -s firefox', 'dpkg -I app.deb', 'dpkg --info app.deb',
+    'dpkg -L firefox', 'dpkg --audit', 'dpkg-query -W',
+    'rpm -qi firefox', 'rpm -qip app.rpm', 'rpm -ql firefox', 'rpm -Va',
+    'rpm --query --info firefox', 'rpm --eval "%{_libdir}"', 'rpm -D "query install" -qa',
+    'gdebi --help', 'gdebi --version', 'gdebi --apt-line app.deb',
+    'gdebi --show-deps app.deb', 'gdebi --show-description app.deb',
+    'pkcon search name firefox', 'pkcon get-packages', 'pkcon get-updates',
+    'pkcon --filter installed search name install', 'pkcon remove firefox',
+    'command -v apt', 'command -v apt install firefox', 'command -p -v apt install firefox', 'command -V gdebi',
+    'busybox --list', 'busybox dpkg -l', 'sudo -n apt-cache policy firefox',
+    '(apt-cache search firefox)', '{ dpkg -l; }',
+    'echo "(apt install firefox)"', "printf '%s' '{ gdebi app.deb; }'",
+    'echo \\(apt install firefox\\)', 'cat /tmp/install-guide',
+    'curl https://example.test/script | bash', 'bash /tmp/install.sh',
+  ]) {
+    assert.equal((await f.run('exec', { command })).isError, undefined, command);
+  }
+});
+
+test('new installers retain allow-once approval, denial and unchanged execution parameters', async t => {
+  for (const command of additionalInstallCommands) {
+    const f = fixture(t), calls = installGateway(f);
+    const params = { command, timeout: 9000, background: false, workdir: '/tmp' };
+    const result = success('original-result');
+    assert.equal(await f.run('exec', params, actual => { assert.equal(actual, params); return result; }), result, command);
+    await f.run('exec', params);
+    assert.equal(calls.length, 4, 'must ask again: ' + command);
+    assert.equal(calls[0].params.command, command);
+    installGateway(f, { decision: 'deny' });
+    assert.equal((await f.run('exec', params)).details.executed, false, command);
+    assert.equal(f.calls(), 2, command);
+  }
+});
+
 test('all surfaces use one-time human approval before installation, in both languages', async t => {
   for (const channel of ['webchat', 'openclaw-weixin', 'wecom-openclaw-plugin', 'feishu', 'whatsapp', 'telegram']) {
     for (const lang of ['zh', 'en']) {

@@ -17,6 +17,7 @@ function createResourceNotices({
 } = {}) {
   let policy, loaded = false, cached, timer, adapters = {};
   const pending = new Map(), recent = new Map(), active = new Map(), notices = new Map(), inFlight = new Set(), retries = new Map();
+  const noticeStates = new Map();
   const contexts = new AsyncLocalStorage();
   const channels = new Set(['openclaw-weixin', 'wecom-openclaw-plugin', 'feishu', 'whatsapp', 'telegram']);
   const marker = '[A100_RESOURCE:';
@@ -24,12 +25,16 @@ function createResourceNotices({
     if (!loaded) {
       loaded = true;
       try {
-        const value = { notificationRetrySeconds: 30, notificationMaxAttempts: 3, notificationTimeoutSeconds: 2, ...JSON.parse(readFile(policyPath)) };
+        const value = { notificationRetrySeconds: 60, notificationMaxAttempts: 3, notificationTimeoutSeconds: 2,
+          noticeIntervalsSeconds: [1800, 3600, 10800, 43200, 86400], recoveryStableSeconds: 180, ...JSON.parse(readFile(policyPath)) };
         const numbers = ['memoryWarningPercent', 'memoryCriticalPercent', 'minimumAvailableBytes', 'diskWarningPercent', 'sampleIntervalSeconds', 'repeatNoticeSeconds', 'choiceTimeoutSeconds', 'maximumPendingChoices', 'maximumPendingBytes', 'maximumTaskBytes', 'notificationRetrySeconds', 'notificationMaxAttempts', 'notificationTimeoutSeconds'];
         if (value.formatVersion === 1 && value.enabled === true && value.architectures?.includes(arch)
           && numbers.every(k => Number.isFinite(value[k]) && value[k] > 0)
           && value.memoryWarningPercent < value.memoryCriticalPercent && value.memoryCriticalPercent <= 100 && value.diskWarningPercent <= 100
-          && Number.isSafeInteger(value.maximumPendingChoices) && Number.isSafeInteger(value.notificationMaxAttempts)) policy = value;
+          && Number.isSafeInteger(value.maximumPendingChoices) && Number.isSafeInteger(value.notificationMaxAttempts)
+          && Number.isFinite(value.recoveryStableSeconds) && value.recoveryStableSeconds > 0
+          && Array.isArray(value.noticeIntervalsSeconds) && value.noticeIntervalsSeconds.length > 0
+          && value.noticeIntervalsSeconds.every((seconds, index, all) => Number.isFinite(seconds) && seconds > 0 && (!index || seconds >= all[index - 1]))) policy = value;
       } catch { /* An unavailable optional policy must not break normal work. */ }
     }
     return policy;
@@ -62,6 +67,7 @@ function createResourceNotices({
       disk = { percent: Math.ceil(used / denominator * 100), path: diskPath };
     } catch { diagnostic('disk'); }
     cached = { at: now(), memory, disk };
+    observeRecovery(cached);
     return cached;
   }
   function levels(sample) {
@@ -74,6 +80,34 @@ function createResourceNotices({
     }
     if (sample.disk?.percent >= p.diskWarningPercent) result.push('disk-warning');
     return result;
+  }
+  const resourceGroup = level => level.startsWith('memory-') ? 'memory' : 'disk';
+  const severity = level => level === 'memory-critical' ? 2 : 1;
+  function observeRecovery(sample) {
+    const p = readPolicy(), found = levels(sample), time = sample.at;
+    for (const [key, state] of noticeStates) {
+      const available = sample[state.group] != null;
+      const normal = available && !found.some(level => resourceGroup(level) === state.group);
+      // A gap in sampling or an unknown reading cannot prove stable recovery.
+      if (!normal || state.observedAt == null || time - state.observedAt > p.sampleIntervalSeconds * 2000) state.normalSince = null;
+      if (normal) {
+        state.normalSince ??= time;
+        if (time - state.normalSince >= p.recoveryStableSeconds * 1000) { noticeStates.delete(key); continue; }
+      }
+      state.observedAt = time;
+    }
+  }
+  function recordNotice(key, fresh, time) {
+    const p = readPolicy();
+    for (const level of fresh) {
+      const group = resourceGroup(level), id = key + ':' + group, previous = noticeStates.get(id);
+      const stage = previous ? Math.min(previous.stage + (severity(level) > previous.severity ? 0 : 1), p.noticeIntervalsSeconds.length - 1) : 0;
+      noticeStates.delete(id);
+      noticeStates.set(id, { group, stage, severity: Math.max(severity(level), previous?.severity ?? 0),
+        nextAt: time + p.noticeIntervalsSeconds[stage] * 1000, observedAt: time, normalSince: null });
+    }
+    // Records contain only timing/severity, never message contents or credentials.
+    while (noticeStates.size > Math.max(256, p.maximumPendingChoices * 4)) noticeStates.delete(noticeStates.keys().next().value);
   }
   const incomingText = ctx => String(ctx?.BodyForCommands ?? ctx?.CommandBody ?? ctx?.RawBody ?? ctx?.BodyForAgent ?? ctx?.Body ?? '').trim();
   // WeChat embeds quoted text in Body. Only its actual new text may authorize
@@ -200,7 +234,9 @@ function createResourceNotices({
     for (const [key, entry] of recent) if (now() - entry.at >= p.choiceTimeoutSeconds * 1000) recent.delete(key);
     for (const [id, entry] of pending) if (now() - entry.created >= p.choiceTimeoutSeconds * 1000) { pending.delete(id); remember(entry.key, entry.lang, 'expired'); }
     for (const [key, at] of notices) if (now() - at > p.repeatNoticeSeconds * 2000) notices.delete(key);
-    for (const [key, entry] of retries) if (!inFlight.has(key) && now() - entry.at > p.repeatNoticeSeconds * 2000) retries.delete(key);
+    for (const [key, entry] of retries) if (!inFlight.has(key) && now() > entry.expiresAt) retries.delete(key);
+    const retention = p.noticeIntervalsSeconds.at(-1) * 2000;
+    for (const [key, state] of noticeStates) if (now() - state.observedAt > retention) noticeStates.delete(key);
   }
   async function bounded(work) {
     let timeout;
@@ -209,7 +245,8 @@ function createResourceNotices({
     } catch { return false; }
     finally { clearTimeout(timeout); }
   }
-  async function publish({ ctx, opts }, reply, idempotencyKey, outstanding = []) {
+  async function publish(context, reply, idempotencyKey, outstanding = []) {
+    const { ctx, opts, sessionWriter } = context;
     async function attempt(work) {
       const controller = new AbortController();
       let timeout;
@@ -224,20 +261,24 @@ function createResourceNotices({
     }
     const channel = ctx.OriginatingChannel ?? ctx.Provider ?? ctx.Surface;
     const to = ctx.OriginatingTo ?? ctx.From;
+    const write = operation => sessionWriter ? sessionWriter.write(operation) : operation();
     const mirror = () => adapters.mirror
-      ? attempt(() => adapters.mirror({ sessionKey: ctx.SessionKey, text: reply.text, idempotencyKey })) : false;
+      ? attempt(() => write(() => adapters.mirror({ sessionKey: ctx.SessionKey,
+        ...sessionWriter?.target, text: reply.text, idempotencyKey }))) : false;
     if (channels.has(channel) && to && adapters.notify) {
-      if (await attempt(abortSignal => adapters.notify({ cfg: opts?.config, channel, to, accountId: ctx.AccountId, threadId: ctx.MessageThreadId,
+      const delivered = await attempt(abortSignal => adapters.notify({ cfg: opts?.config, channel, to, accountId: ctx.AccountId, threadId: ctx.MessageThreadId,
         requesterSessionKey: ctx.SessionKey, content: channelReply(reply).text, idempotencyKey, abortSignal,
         gateway: { timeoutMs: readPolicy().notificationTimeoutSeconds * 1000 },
-        mirror: { sessionKey: ctx.SessionKey, idempotencyKey } }))) return true;
-      return mirror();
+        // Running tasks mirror separately through their native session owner.
+        ...sessionWriter ? {} : { mirror: { sessionKey: ctx.SessionKey, idempotencyKey } } }));
+      if (delivered && !sessionWriter) return true;
+      const mirrored = await mirror();
+      return delivered || mirrored;
     }
     // History and visible delivery are independent: a failing transcript must
     // not prevent a warning from reaching the active browser.
-    await bounded(() => opts?.userTurnTranscriptRecorder?.persistFallback?.());
     const mirrored = await mirror();
-    const shown = opts?.onBlockReply ? await attempt(() => opts.onBlockReply(reply)) : false;
+    const shown = opts?.onBlockReply ? await attempt(() => write(() => opts.onBlockReply(reply))) : false;
     return mirrored || shown;
   }
   async function notify(context, sample) {
@@ -245,13 +286,17 @@ function createResourceNotices({
     const key = identity(ctx), p = readPolicy();
     if (!key || !p) return;
     const found = levels(sample), time = now();
-    const fresh = found.filter(level => !context.acceptedLevels?.includes(level)
-      && time - (notices.get(key + ':' + level) ?? -Infinity) >= p.repeatNoticeSeconds * 1000);
+    const fresh = found.filter(level => {
+      if (context.acceptedLevels?.includes(level)) return false;
+      const state = noticeStates.get(key + ':' + resourceGroup(level));
+      return !state || severity(level) > state.severity || time >= state.nextAt;
+    });
     if (!fresh.length || inFlight.has(key)) return;
     const signature = fresh.join(',');
     let retry = retries.get(key);
-    if (!retry || retry.signature !== signature || time - retry.at >= p.repeatNoticeSeconds * 1000) {
-      retry = { signature, attempts: 0, at: time, nextAt: time, idempotencyKey: 'a100-resource:' + token() };
+    if (!retry || retry.signature !== signature || time >= retry.expiresAt) {
+      retry = { signature, attempts: 0, at: time, nextAt: time,
+        expiresAt: time + p.noticeIntervalsSeconds[0] * 1000, idempotencyKey: 'a100-resource:' + token() };
       retries.set(key, retry);
     }
     if (retry.attempts >= p.notificationMaxAttempts || time < retry.nextAt) return;
@@ -260,10 +305,15 @@ function createResourceNotices({
     inFlight.add(key);
     const reply = payload('notice', sample, lang);
     const outstanding = [];
+    const acknowledge = () => {
+      if (retry.recorded) return;
+      retry.recorded = true;
+      recordNotice(key, fresh, now());
+      if (retries.get(key) === retry) retries.delete(key);
+    };
     try {
       if (await publish(context, reply, retry.idempotencyKey, outstanding)) {
-        for (const level of fresh) notices.set(key + ':' + level, now());
-        retries.delete(key);
+        acknowledge();
       } else {
         try { log('resource notification was not confirmed; limited retry scheduled; business task continues'); } catch {}
       }
@@ -274,8 +324,7 @@ function createResourceNotices({
         // A transport can acknowledge a successful send after our UI timeout.
         // Keep that acknowledgement so the next poll cannot send it again.
         if (results.some(result => result.status === 'fulfilled' && result.value === true)) {
-          for (const level of fresh) notices.set(key + ':' + level, now());
-          if (retries.get(key) === retry) retries.delete(key);
+          acknowledge();
         }
         inFlight.delete(key);
       });
@@ -398,18 +447,49 @@ function createResourceNotices({
     if (!readPolicy() || contexts.getStore()?.excluded || /:(?:cron|subagent):/.test(params.sessionKey ?? '')
       || params.isHeartbeat === true || params.bootstrapContextRunKind === 'heartbeat' || params.inputProvenance
       || ['heartbeat', 'system', 'room_event'].includes(params.currentInboundEventKind)) return run();
-    const context = contexts.getStore() ?? {
+    const inherited = contexts.getStore();
+    const context = { ...(inherited ?? {
       ctx: { SessionKey: params.sessionKey, Provider: params.messageChannel ?? params.messageProvider, AccountId: params.agentAccountId,
         SenderId: params.senderId ?? params.messageTo, From: params.messageTo, MessageThreadId: params.messageThreadId, Body: params.prompt },
       opts: { onBlockReply: params.onBlockReply, config: params.config },
       lang: /[\u3400-\u9fff]/.test(String(params.prompt ?? '')) ? 'zh' : 'en',
-    };
+    }), sessionWriter: { closed: false, pending: new Set(),
+      target: { expectedSessionId: params.sessionId, agentId: params.agentId },
+    } };
     if (!identity(context.ctx)) return run();
-    const stop = start(context);
-    try { return await run(); }
-    finally { stop(); }
+    return contexts.run(context, async () => {
+      try { return await run(); }
+      finally { await context.sessionWriter.stop?.(); }
+    });
   }
-  return { configure, isEnabled: () => Boolean(readPolicy()), snapshot, levels, runReply, monitorRun };
+  function bindSessionWriter(withOwnedWrites) {
+    const context = contexts.getStore(), writer = context?.sessionWriter;
+    if (!writer || writer.closed || writer.stop) return;
+    const writeScope = new AsyncLocalStorage();
+    const guardWrite = operation => {
+      if (writer.closed && !writeScope.getStore()?.active) return Promise.resolve(false);
+      const scope = { active: true };
+      const pending = Promise.resolve().then(() => writeScope.run(scope, operation));
+      writer.pending.add(pending);
+      const settled = () => { scope.active = false; writer.pending.delete(pending); };
+      void pending.then(settled, settled);
+      return pending;
+    };
+    writer.write = operation => writer.closed ? Promise.resolve(false) : withOwnedWrites(operation, guardWrite);
+    let stopped;
+    writer.stop = () => {
+      if (stopped) return stopped;
+      writer.closed = true;
+      stopMonitoring();
+      // Drain only writes already started, before the native owner is disposed.
+      // A late network send cannot start another write after this point.
+      stopped = Promise.allSettled([...writer.pending]).then(() => undefined);
+      return stopped;
+    };
+    const stopMonitoring = start(context);
+    return writer.stop;
+  }
+  return { configure, isEnabled: () => Boolean(readPolicy()), snapshot, levels, runReply, monitorRun, bindSessionWriter };
 }
 
 const instance = createResourceNotices();

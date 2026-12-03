@@ -42,6 +42,7 @@ test('Google dialog keeps native model testing without catalog discovery in Chro
         document.getElementById('modalBody').innerHTML=renderModelConfigurationForm();
       `});
       const key = page.locator('#modelAPIKey');
+      assert.equal(await page.locator('#modelEndpointMode').count(),0);
       await key.fill('test-google-key');
       assert.equal(await page.locator('[data-action="discover-google-models"]').count(),0);
       assert.equal(await page.locator('#modelVersionSelect option').count(),3);

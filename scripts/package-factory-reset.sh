@@ -63,6 +63,7 @@ done
 for required in bin/a100-web openclaw/bin/openclaw scripts/sta100.sh runtime/upgrade-trusted-keys.json runtime/managed-agent-plugins.json runtime/arm-subagent-policy.json; do
   [[ -f "$RELEASE_DIR/$required" && ! -L "$RELEASE_DIR/$required" ]] || { echo "release runtime file is missing or unsafe: $required" >&2; exit 1; }
 done
+node "$ROOT/scripts/patch-openclaw-brave-search.mjs" "$RELEASE_DIR/openclaw" --check
 if command -v file >/dev/null; then
   binary_info="$(file -b "$RELEASE_DIR/bin/a100-web")"
   case "$ARCH" in

@@ -55,7 +55,7 @@ case "$*" in
     : > "${GATEWAY_STARTED:?}"
     ;;
   is-active*)
-    [[ "$*" == *"sta100-web.service"* ]] && exit 1
+    [[ "$*" == *"a100-web.service"* ]] && exit 1
     [[ "${SYSTEMD_MODE:-missing}" == "active" ]]
     ;;
   *) exit 0 ;;

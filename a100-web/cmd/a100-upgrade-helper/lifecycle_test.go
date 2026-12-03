@@ -99,6 +99,24 @@ func TestPreserveLifecycleWithRealWeb(t *testing.T) {
 			if err := os.WriteFile(userStatePath, userState, 0600); err != nil {
 				t.Fatal(err)
 			}
+			// Memory configuration, source files, index and job belong to persistent data.
+			memoryFiles := map[string]string{
+				"data/openclaw-state/openclaw.json":              `{"agents":{"defaults":{"memorySearch":{"enabled":true,"provider":"none","store":{"path":"memory/main.sqlite"}}}}}`,
+				"data/openclaw-state/a100-memory-success.json":   `{"id":"success-fixture","phase":"completed"}`,
+				"data/openclaw-state/a100-memory-job.json":       `{"id":"memory-fixture","phase":"completed"}`,
+				"data/openclaw-state/memory/main.sqlite":         "memory-index-fixture",
+				"data/openclaw-home/workspace/MEMORY.md":         "User prefers concise replies.",
+				"data/openclaw-home/workspace/memory/project.md": "Project memory survives preserve upgrades.",
+			}
+			for name, value := range memoryFiles {
+				p := filepath.Join(root, name)
+				if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(value), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			// Every side-effect path points into this fixture.
 			for name, value := range map[string]string{
 				"STA100_DB_PATH": databasePath, "OPENCLAW_BIN": filepath.Join(root, "openclaw", "bin", "openclaw"),
@@ -280,6 +298,12 @@ fi
 			preserved, err := os.ReadFile(userStatePath)
 			if err != nil || string(preserved) != string(userState) {
 				t.Fatal("user configuration changed")
+			}
+			for name, want := range memoryFiles {
+				got, err := os.ReadFile(filepath.Join(root, name))
+				if err != nil || string(got) != want {
+					t.Fatalf("memory data changed during %s: %s, %v", scenario, name, err)
+				}
 			}
 			if info, err := os.Stat(filepath.Join(state, "public-status.json")); err != nil || info.Mode().Perm() != 0644 {
 				t.Fatalf("public progress unreadable: %v, %v", info, err)

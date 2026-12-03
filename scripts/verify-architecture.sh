@@ -52,6 +52,7 @@ case "$TARGET:$host_arch" in
     ;;
 esac
 check_no_portable_link_placeholders "$RELEASE_DIR/openclaw/node_modules"
+node "$ROOT/scripts/patch-openclaw-brave-search.mjs" "$RELEASE_DIR/openclaw" --check
 for builtin_plugin in minimax deepseek telegram; do
   manifest="$RELEASE_DIR/openclaw/dist/extensions/$builtin_plugin/openclaw.plugin.json"
   [[ -f "$manifest" ]] || { echo "missing bundled OpenClaw plugin: $manifest" >&2; exit 1; }

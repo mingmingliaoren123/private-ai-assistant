@@ -107,3 +107,69 @@ func TestModelProbeFailuresRedactEchoedCredentialsAndKeepNativeAuthClassificatio
 		t.Fatalf("other provider auth classification changed: %s", got)
 	}
 }
+
+func TestMiniMaxAutoSavePinsVerifiedEndpointAndPreservesInput(t *testing.T) {
+	original := http.DefaultTransport
+	defer func() { http.DefaultTransport = original }()
+	var calls []string
+	http.DefaultTransport = minimaxTestTransport(func(r *http.Request) (*http.Response, error) {
+		calls = append(calls, r.URL.Host)
+		status, body := 200, `{"type":"message","content":[{"type":"text","text":"ok"}]}`
+		if r.URL.Host == "api.minimaxi.com" {
+			status, body = 401, `{"error":{"type":"authentication_error","message":"invalid api key"}}`
+		}
+		return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})
+	saved := map[string]string{"minimax": "https://api.minimaxi.com/anthropic"}
+	request := modelMutationRequest{Provider: "minimax", Model: "minimax/MiniMax-M3", EndpointMode: "auto"}
+	mode, endpoint, apply, err := resolveModelSaveEndpoint(context.Background(), request, "sk-cp-test-key", saved)
+	if err != nil || mode != "international" || endpoint != "https://api.minimax.io/anthropic" || !apply {
+		t.Fatalf("auto save: %s %s %v %v", mode, endpoint, apply, err)
+	}
+	if !reflect.DeepEqual(calls, []string{"api.minimaxi.com", "api.minimax.io"}) {
+		t.Fatal(calls)
+	}
+	if saved["minimax"] != "https://api.minimaxi.com/anthropic" {
+		t.Fatal("resolution mutated stored URL")
+	}
+	calls = nil
+	for _, provider := range []string{"minimax", "google", "openai", "anthropic", "deepseek"} {
+		request.Provider = provider
+		request.Model = provider + "/test"
+		request.EndpointMode = "international"
+		if _, _, _, err := resolveModelSaveEndpoint(context.Background(), request, "test-key", saved); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request.Provider = "minimax"
+	request.Model = "minimax/MiniMax-M3"
+	request.EndpointMode = "auto"
+	saved["minimax"] = "https://custom.example/anthropic"
+	mode, _, apply, err = resolveModelSaveEndpoint(context.Background(), request, "test-key", saved)
+	if err != nil || mode != "auto" || apply || len(calls) != 0 {
+		t.Fatal("explicit or custom endpoint unexpectedly probed")
+	}
+}
+
+func TestMiniMaxAutoSaveFailureDoesNotResolveEndpointOrLeakCredential(t *testing.T) {
+	original := http.DefaultTransport
+	defer func() { http.DefaultTransport = original }()
+	http.DefaultTransport = minimaxTestTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 401, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"error":{"type":"authentication_error","message":"private-key-value"}}`)), Request: r}, nil
+	})
+	request := modelMutationRequest{Provider: "minimax", Model: "minimax/MiniMax-M3", EndpointMode: "auto"}
+	_, endpoint, apply, err := resolveModelSaveEndpoint(context.Background(), request, "private-key-value", nil)
+	var detection *modelEndpointDetectionError
+	if !errors.As(err, &detection) || endpoint != "" || apply {
+		t.Fatalf("failure resolved endpoint: %s %v %v", endpoint, apply, err)
+	}
+	if strings.Contains(err.Error(), "private-key-value") || !strings.Contains(err.Error(), "API Key 未通过") {
+		t.Fatal("unclear or unsafe failure")
+	}
+	if got := miniMaxEndpointFailureMessage(context.DeadlineExceeded); got != "API 入口检测超时，请检查网络后重试" {
+		t.Fatal(got)
+	}
+	if got := miniMaxEndpointFailureMessage(errors.New("unsupported_country_region_territory")); got != "服务商限制当前网络出口地区，请检查网络出口及账号支持地区" {
+		t.Fatal(got)
+	}
+}

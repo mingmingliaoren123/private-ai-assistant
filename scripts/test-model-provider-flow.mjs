@@ -47,6 +47,11 @@ test('model application errors have complete English translations and preserve C
     '模型提供商鉴权失败，请检查 API Key 及国内/国际接入区域是否匹配',
     '所选模型在当前接入区域已不可用，请选择其他模型后重试',
     'OpenAI OAuth 认证失败，请重新登录 ChatGPT/Codex',
+    'API 入口检测超时，请检查网络后重试',
+    'API Key 未通过所选入口的验证，请检查 Key 及所属中国站或国际站',
+    '服务商限制当前网络出口地区，请检查网络出口及账号支持地区',
+    '无法连接 API 服务入口，请检查网络、DNS 或代理',
+    'API 入口验证失败，请检查 Key 权限、额度或服务状态',
   ];
   for (const error of errors) {
     assert.doesNotMatch(context.localizedModelTestMessage(error), /[\u3400-\u9fff]/, error);
@@ -69,6 +74,25 @@ test('new MiniMax drafts default to Auto instead of inheriting the saved region'
   context.state.modelDraftMode = 'edit';
   context.state.modelDraftEndpointMode = '';
   assert.match(context.renderModelConfigurationForm(), /value="domestic" selected/);
+});
+
+test('only MiniMax shows an API endpoint selector and explains the key issuer, in both languages', () => {
+  for (const lang of ['en','zh']) {
+    const context=sandbox(lang);
+    for (const provider of ['openai','google','anthropic','deepseek','minimax']) {
+      context.state.modelProviderSelection=provider;
+      const html=context.renderModelConfigurationForm();
+      if(provider==='minimax') {
+        assert.match(html,/id="modelEndpointMode"/);
+        assert.ok(html.includes(lang==='en'?'Auto-detect (recommended)':'自动检测（推荐）'));
+        assert.ok(html.includes(lang==='en'?'not the device location':'与设备所在地无关'));
+      } else {
+        assert.doesNotMatch(html,/id="modelEndpointMode"/);
+        assert.ok(html.includes(lang==='en'?'Official API endpoint':'官方 API 入口'));
+      }
+      if(lang==='en')assert.doesNotMatch(html,/[\u3400-\u9fff]/);
+    }
+  }
 });
 
 test('create dialog exposes only the five approved providers without filtering the native catalog', () => {
@@ -212,7 +236,8 @@ test('retrying clears stale feedback immediately, preserves the draft, and shows
       assert.doesNotMatch(html, /previous-attempt-failed|model-test-summary full warning/);
       assert.ok(html.includes(progress[lang][operation]));
       assert.match(html, /value="openai\/test-model" selected/);
-      assert.match(html, /value="international" selected/);
+      assert.doesNotMatch(html, /id="modelEndpointMode"/);
+      assert.equal(context.state.modelDraftEndpointMode, 'international');
       assert.equal(inputs.modelAPIKey.value, 'unsaved-test-credential');
       assert.equal((inputs.modalFooter.innerHTML.match(/ disabled/g) || []).length, 3);
       if (lang === 'en') assert.doesNotMatch(html, /[\u3400-\u9fff]/);

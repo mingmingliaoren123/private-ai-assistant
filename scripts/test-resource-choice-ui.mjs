@@ -126,3 +126,34 @@ test('Chromium resource choices preserve drafts, respect language, defer without
     }
   } finally { await browser.close(); }
 });
+
+test('same held task stays dismissed across measurement changes and page reload; a new task still opens',async()=>{
+ const browser=await chromium.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+ try{
+  for(const lang of ['zh','en']){
+   const page=await browser.newPage();
+   await page.route('http://resource-repeat.test/**',r=>r.fulfill({contentType:'text/html',body:'<openclaw-app><div id="render"></div></openclaw-app>'}));
+   const seed=async token=>page.evaluate(({token,lang})=>{
+    Object.assign(document.querySelector('openclaw-app'),{tab:'chat',connected:true,sessionKey:'session',settings:{locale:lang},chatMessages:[{role:'assistant',a100ResourceNotice:{kind:'choice',lang,token,expiresAt:Date.now()+600000,levels:['disk-warning'],diskPercent:90}}]});
+   },{token,lang});
+   await page.goto('http://resource-repeat.test/');await seed('a'.repeat(32));
+   await page.addScriptTag({path:new URL('./openclaw-runtime/resource-choice-ui.js',import.meta.url).pathname});
+   await page.locator('dialog').waitFor();
+   await page.locator('dialog').getByRole('button',{name:lang==='zh'?'稍后处理':'Decide later',exact:true}).click();
+   await page.evaluate(()=>{const app=document.querySelector('openclaw-app');app.chatMessages[0].a100ResourceNotice.diskPercent=94;document.getElementById('render').textContent='update';});
+   await page.waitForTimeout(60);assert.equal(await page.locator('dialog').count(),0);
+   await page.reload();await seed('a'.repeat(32));
+   await page.addScriptTag({path:new URL('./openclaw-runtime/resource-choice-ui.js',import.meta.url).pathname});
+   await page.waitForFunction(()=>document.querySelector('button')?.textContent.includes('resource choice')||document.querySelector('button')?.textContent.includes('资源选择'));
+   assert.equal(await page.locator('dialog').count(),0);
+   await page.getByRole('button',{name:lang==='zh'?'查看待执行任务的资源选择':'Review resource choice for held task',exact:true}).click();
+   await page.locator('dialog').waitFor();
+   await page.evaluate(()=>{window.sameDialog=document.querySelector('dialog');const app=document.querySelector('openclaw-app');app.chatMessages[0].a100ResourceNotice.diskPercent=96;document.getElementById('render').textContent='new reading';});
+   await page.waitForFunction(()=>document.querySelector('dialog')?.textContent.includes('96%'));
+   assert.equal(await page.evaluate(()=>window.sameDialog===document.querySelector('dialog')),true);
+   await page.locator('dialog').getByRole('button',{name:lang==='zh'?'稍后处理':'Decide later',exact:true}).click();
+   await seed('b'.repeat(32));await page.evaluate(()=>document.getElementById('render').textContent='new task');await page.locator('dialog').waitFor();
+   await page.close();
+  }
+ }finally{await browser.close();}
+});

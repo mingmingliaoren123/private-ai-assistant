@@ -186,7 +186,7 @@ GATEWAY_PID_FILE="$RUN_DIR/openclaw-gateway.pid"
 GATEWAY_SUPERVISOR_SCRIPT="$RUN_DIR/openclaw-gateway-supervisor.sh"
 GATEWAY_SUPERVISOR_STOP_FILE="$RUN_DIR/openclaw-gateway-supervisor.stop"
 BIN="$ROOT/bin/a100-web"
-SERVICE_NAME="sta100-web.service"
+SERVICE_NAME="a100-web.service"
 GATEWAY_SERVICE_NAME="a100-openclaw-gateway.service"
 SYSTEMD_DIR="/etc/systemd/system"
 SERVICE_USER_FILE="$UPGRADE_STATE_DIR/service-user"
@@ -1335,7 +1335,7 @@ Description=A100 daily log retention
 OnCalendar=*-*-* 00:05:00
 Persistent=true
 RandomizedDelaySec=30
-Unit=sta100-log-cleanup.service
+Unit=a100-log-cleanup.service
 
 [Install]
 WantedBy=timers.target
@@ -1347,13 +1347,13 @@ TIMER
 	stop || true
   run_root install -m 0644 "$tmp_gateway" "$SYSTEMD_DIR/$GATEWAY_SERVICE_NAME"
   install_gateway_restart_permission "$service_user"
-  run_root install -m 0644 "$tmp_log_service" "$SYSTEMD_DIR/sta100-log-cleanup.service"
-  run_root install -m 0644 "$tmp_log_timer" "$SYSTEMD_DIR/sta100-log-cleanup.timer"
+  run_root install -m 0644 "$tmp_log_service" "$SYSTEMD_DIR/a100-log-cleanup.service"
+  run_root install -m 0644 "$tmp_log_timer" "$SYSTEMD_DIR/a100-log-cleanup.timer"
   run_root systemctl disable --now "$SERVICE_NAME" 2>/dev/null || true
   run_root rm -f "$SYSTEMD_DIR/$SERVICE_NAME"
   run_root systemctl daemon-reload
   run_root systemctl enable "$GATEWAY_SERVICE_NAME"
-  run_root systemctl enable --now sta100-log-cleanup.timer
+  run_root systemctl enable --now a100-log-cleanup.timer
   run_root systemctl restart "$GATEWAY_SERVICE_NAME"
   echo "autostart installed for $GATEWAY_SERVICE_NAME only"
   echo "user: $service_user"
@@ -1386,14 +1386,14 @@ uninstall_autostart() {
   if command -v systemctl >/dev/null 2>&1; then
     if [[ "$(id -u)" -eq 0 ]]; then
       systemctl disable --now "$GATEWAY_SERVICE_NAME" 2>/dev/null || true
-      systemctl disable --now sta100-log-cleanup.timer 2>/dev/null || true
-      rm -f "$SYSTEMD_DIR/$SERVICE_NAME" "$SYSTEMD_DIR/$GATEWAY_SERVICE_NAME" "$SYSTEMD_DIR/sta100-log-cleanup.service" "$SYSTEMD_DIR/sta100-log-cleanup.timer"
+      systemctl disable --now a100-log-cleanup.timer 2>/dev/null || true
+      rm -f "$SYSTEMD_DIR/$SERVICE_NAME" "$SYSTEMD_DIR/$GATEWAY_SERVICE_NAME" "$SYSTEMD_DIR/a100-log-cleanup.service" "$SYSTEMD_DIR/a100-log-cleanup.timer"
       rm -f /etc/sudoers.d/a100-private-ai-assistant-gateway-restart
       systemctl daemon-reload 2>/dev/null || true
     else
       sudo systemctl disable --now "$GATEWAY_SERVICE_NAME" 2>/dev/null || true
-      sudo systemctl disable --now sta100-log-cleanup.timer 2>/dev/null || true
-      sudo rm -f "$SYSTEMD_DIR/$SERVICE_NAME" "$SYSTEMD_DIR/$GATEWAY_SERVICE_NAME" "$SYSTEMD_DIR/sta100-log-cleanup.service" "$SYSTEMD_DIR/sta100-log-cleanup.timer"
+      sudo systemctl disable --now a100-log-cleanup.timer 2>/dev/null || true
+      sudo rm -f "$SYSTEMD_DIR/$SERVICE_NAME" "$SYSTEMD_DIR/$GATEWAY_SERVICE_NAME" "$SYSTEMD_DIR/a100-log-cleanup.service" "$SYSTEMD_DIR/a100-log-cleanup.timer"
       sudo rm -f /etc/sudoers.d/a100-private-ai-assistant-gateway-restart
       sudo systemctl daemon-reload 2>/dev/null || true
     fi
@@ -1608,6 +1608,7 @@ copy_runtime() {
     "$ROOT/scripts/prepare-openclaw-deps.sh" "$GOARCH"
   fi
   require_file "$package_source/openclaw.mjs"
+  node "$ROOT/scripts/patch-openclaw-brave-search.mjs" "$package_source"
   # Apply the health policy to cached OpenClaw packages as well as freshly
   # prepared dependencies, so an existing x86/ARM cache cannot bypass it.
   "$ROOT/scripts/patch-openclaw-optional-channel-health.sh" "$package_source"
@@ -1619,9 +1620,11 @@ copy_runtime() {
     "$ROOT/scripts/patch-openclaw-openai-oauth-browser.sh" "$package_source"
   fi
   copy_tree_fast "$package_source" "$RELEASE_DIR/openclaw"
+  node "$ROOT/scripts/patch-openclaw-brave-search.mjs" "$RELEASE_DIR/openclaw" --check
   mkdir -p "$RELEASE_DIR/openclaw/bin" "$RELEASE_DIR/openclaw/scripts"
   install -m 0755 "$ROOT/scripts/openclaw-runtime/openclaw" "$RELEASE_DIR/openclaw/bin/openclaw"
   install -m 0755 "$ROOT/scripts/openclaw-runtime/bootstrap-state.sh" "$RELEASE_DIR/openclaw/scripts/bootstrap-state.sh"
+  install -m 0644 "$ROOT/scripts/openclaw-runtime/register-feishu-install.mjs" "$RELEASE_DIR/openclaw/scripts/register-feishu-install.mjs"
   install -m 0644 "$ROOT/scripts/openclaw-runtime/arm-execution-policy.cjs" "$RELEASE_DIR/openclaw/scripts/arm-execution-policy.cjs"
   install -m 0644 "$ROOT/scripts/openclaw-runtime/agent-execution-policy.cjs" "$RELEASE_DIR/openclaw/scripts/agent-execution-policy.cjs"
   install -m 0644 "$ROOT/scripts/openclaw-runtime/arm-resource-notices.cjs" "$RELEASE_DIR/openclaw/scripts/arm-resource-notices.cjs"

@@ -45,6 +45,7 @@ rm -rf "$PACKAGE_DEST/node_modules"
 # permanently unready or triggering a health-monitor restart loop.
 "$ROOT/scripts/patch-openclaw-optional-channel-health.sh" "$PACKAGE_DEST"
 "$ROOT/scripts/patch-openclaw-token-plan-limit.sh" "$PACKAGE_DEST"
+node "$ROOT/scripts/patch-openclaw-brave-search.mjs" "$PACKAGE_DEST"
 if [[ "$TARGET" == arm64 ]]; then
   "$ROOT/scripts/patch-openclaw-arm-cli-startup.sh" "$PACKAGE_DEST"
   "$ROOT/scripts/patch-openclaw-openai-oauth-browser.sh" "$PACKAGE_DEST"
