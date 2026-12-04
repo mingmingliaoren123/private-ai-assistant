@@ -177,6 +177,8 @@ function createAgentExecutionPolicy({
   function isInstallArgv(argv, depth) {
     if (depth > 8) return false;
     let args = [...argv];
+    // These tokens introduce shell command lists; inspect the actual command.
+    while (['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!'].includes(args[0])) args.shift();
     while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(args[0] ?? '')) args.shift();
     const name = path.basename(args.shift() ?? '');
     if (name === 'busybox') {
@@ -221,6 +223,14 @@ function createAgentExecutionPolicy({
       return index >= 0 && /^pip\d*$/.test(args[index + 1] ?? '') && isInstallArgv(['pip', ...args.slice(index + 2)], depth + 1);
     }
     if (['npx', 'uvx'].includes(name)) return !args.includes('--no-install') && !args.includes('--offline') && !args.some(x => ['--help', '-h', '--version', '-v'].includes(x));
+    // Exempt only documented, side-effect-free modes of known installers.
+    // Tool runners (npx/uvx/npm exec) may install before forwarding --help.
+    if (/^(?:apt|apt-get|aptitude|dpkg|rpm|gdebi|gdebi-gtk|pkcon|pip\d*(?:\.\d+)?|uv|dnf|yum|apk|brew)$/.test(name)) {
+      if (args.includes('--help')) return false;
+      if (['apt', 'apt-get', 'aptitude'].includes(name) && args.some(a => ['--simulate', '--just-print', '--dry-run', '--no-act'].includes(a) || /^-[^-]*s/.test(a))) return false;
+      if (name === 'rpm' && args.includes('--test')) return false;
+      if (/^pip/.test(name) && args.includes('--dry-run')) return false;
+    }
     if (['dpkg', 'rpm', 'gdebi', 'gdebi-gtk', 'pkcon'].includes(name)) {
       // Handle these CLIs separately: dpkg/rpm actions are options, whereas
       // gdebi installs a positional file and pkcon uses a subcommand.

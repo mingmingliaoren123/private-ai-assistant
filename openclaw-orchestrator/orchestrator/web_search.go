@@ -268,6 +268,11 @@ func (s *Service) WebSearchSettings() (WebSearchSettings, error) {
 		return WebSearchSettings{}, err
 	}
 	settings := projectWebSearch(config)
+	// This is A100 UI state, kept outside OpenClaw's native config schema.
+	if _, err := os.Stat(filepath.Join(filepath.Dir(s.configPath), "a100-web-search-configured")); err == nil {
+		settings.InitialModel.Eligible = false
+		settings.InitialModel.Reusable = false
+	}
 	settings.Available = map[string]bool{}
 	for _, id := range managedSearchProviders {
 		settings.Available[id] = s.webSearchProviderAvailable(id)
@@ -480,6 +485,9 @@ func (s *Service) SaveWebSearch(ctx context.Context, update WebSearchUpdate) (We
 				return WebSearchSettings{}, searchError("SEARCH_SAVE_UNCONFIRMED")
 			}
 		}
+	}
+	if err := writeFileAtomic(filepath.Join(filepath.Dir(s.configPath), "a100-web-search-configured"), []byte("1\n"), 0600); err != nil {
+		return WebSearchSettings{}, searchError("SEARCH_SAVE_UNCONFIRMED")
 	}
 	return s.WebSearchSettings()
 }

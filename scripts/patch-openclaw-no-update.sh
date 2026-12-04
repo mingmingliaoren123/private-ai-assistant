@@ -103,6 +103,17 @@ if (!execSource.includes(execMarker)) {
   execSource = execSource.replace(helperNeedle, helper);
   fs.writeFileSync(execPath, execSource);
 }
+if (!execSource.includes('import * as a100UpgradeGuardFS from "node:fs";')) {
+ execSource = 'import * as a100UpgradeGuardFS from "node:fs";\n' + execSource;
+}
+// Replace the helper deterministically so repeated packaging gets the current policy.
+{
+ const start = execSource.indexOf('function a100BlocksRuntimeUpgradeCommand(command)');
+ const end = execSource.indexOf('\n/** Creates an exec tool instance', start);
+ if (start < 0 || end < 0) throw new Error('cannot locate runtime upgrade guard');
+ execSource = execSource.slice(0, start) + "function a100BlocksRuntimeUpgradeCommand(command) {\n const normalized = String(command ?? '').toLowerCase();\n // Ordinary, explicit workspace file operations are not runtime upgrades.\n // Keep compound commands, substitutions, unknown targets and sensitive files\n // on the existing protection path; do not exempt the complete data directory.\n function ordinaryWorkspaceFiles() {\n  const input = String(command ?? '');\n  if (/[;&|<>`$*?\\n\\r]/.test(input)) return false;\n  const tokens = input.match(/\"[^\"\\n]*\"|'[^'\\n]*'|[^\\s\"']+/g) || [];\n  if (tokens.join(' ').replace(/\\s+/g,' ').trim() !== input.replace(/\\s+/g,' ').trim()) return false;\n  const args = tokens.map(x => /^['\"]/.test(x) ? x.slice(1,-1) : x);\n  if (args[0] === 'sudo') args.shift();\n  const operation = args.shift();\n  if (!['cp','mv','rm','tee'].includes(operation)) return false;\n  const safeFlags = new Set(['--', '-f', '-v', '--force', '--verbose', '-n', '--no-clobber']);\n  if (args.some(x => x.startsWith('-') && !safeFlags.has(x))) return false;\n  const files = args.filter(x => !x.startsWith('-'));\n  if (!files.length) return false;\n  const runtimeFiles = files.filter(x => /openclaw|a100/i.test(x));\n  if (!runtimeFiles.length) return false;\n  return runtimeFiles.every(file => {\n   const resolved = path.resolve(file);\n   const match = resolved.match(/^(.*\\/data\\/openclaw-home\\/\\.openclaw\\/workspace)\\/(.+)$/);\n   if (!match || /(^|\\/)(?:\\.|[^/]*(?:credential|secret|auth|token|cookie|session)[^/]*)/i.test(match[2])) return false;\n   // Reject symlink escapes, including when the final destination is new.\n   try {\n    const base = a100UpgradeGuardFS.realpathSync(match[1]);\n    let ancestor = resolved;\n    while (!a100UpgradeGuardFS.existsSync(ancestor) && ancestor !== match[1]) ancestor = path.dirname(ancestor);\n    const actual = a100UpgradeGuardFS.realpathSync(ancestor);\n    if (ancestor === resolved) { const st = a100UpgradeGuardFS.statSync(resolved); if (!st.isFile() || st.nlink > 1) return false; }\n    if (actual !== base && !actual.startsWith(base + path.sep)) return false;\n   } catch { return false; }\n   return true;\n  });\n }\n if (ordinaryWorkspaceFiles()) return false;\n const hasRuntimeTarget = /(?:openclaw|a100(?:-private-ai-assistant|-upgrade-(?:helper|authorize))?|\\/opt\\/a100-private-ai-assistant(?:\\/|\\b)|\\/usr\\/libexec\\/a100-private-ai-assistant(?:\\/|\\b)|factory-reset|package-(?:offline-upgrade|factory-reset))/i.test(normalized);\n const hasMutation = /(?:^|[\\s;&|])(sudo\\s+)?(?:apt(?:-get)?|aptitude|dpkg|npm|pnpm|yarn|bun|snap)\\s+(?:[^;&|\\n]*\\s+)?(?:install|update|upgrade|full-upgrade|dist-upgrade|remove|purge|reinstall|downgrade|add|global)(?:\\s|$)/i.test(normalized) || /(?:^|[\\s;&|])(?:curl|wget)\\b[^\\n;&|]*(?:openclaw|a100|upgrade|update)[^\\n;&|]*(?:\\||&&)\\s*(?:sudo\\s+)?(?:sh|bash|zsh|dash)\\b/i.test(normalized) || /(?:^|[\\s;&|])(?:git\\s+(?:pull|fetch|checkout|reset)|(?:cp|mv|rm|install|tar|unzip|tee|dd)\\b)/i.test(normalized);\n const directUpgrade = /(?:^|[\\s;&|])(?:sudo\\s+)?(?:openclaw(?:\\.mjs)?|a100-(?:upgrade-helper|upgrade-authorize)|[^\\s;&|]*(?:openclaw|a100)[^\\s;&|]*)(?:\\s+[^\\n;&|]*)?\\b(?:self-?update|update|upgrade|factory-reset)\\b/i.test(normalized);\n const systemWideUpgrade = /(?:^|[\\s;&|])(?:sudo\\s+)?(?:apt(?:-get)?|aptitude)\\s+(?:[^;&|\\n]*\\s+)?(?:upgrade|full-upgrade|dist-upgrade)\\b/i.test(normalized);\n return directUpgrade || systemWideUpgrade || hasRuntimeTarget && hasMutation;\n}\n" + execSource.slice(end);
+ fs.writeFileSync(execPath, execSource);
+}
 if (!execSource.includes(execMarker)) throw new Error(`failed to apply Agent exec upgrade guard: ${execPath}`);
 const execGuardIndex = execSource.indexOf(execMarker);
 const executeIndex = execSource.indexOf('execute: async (_toolCallId, args, signal, onUpdate) => {');
@@ -116,7 +127,7 @@ if (!execSource.includes('function a100BlocksRuntimeUpgradeCommand(command)')) {
 const helperStart = execSource.indexOf('function a100BlocksRuntimeUpgradeCommand(command)');
 const helperEnd = execSource.indexOf('\n/** Creates an exec tool instance', helperStart);
 if (helperStart < 0 || helperEnd < 0) throw new Error(`cannot isolate Agent exec guard helper: ${execPath}`);
-const blocksRuntimeUpgrade = new Function(`${execSource.slice(helperStart, helperEnd)}\nreturn a100BlocksRuntimeUpgradeCommand;`)();
+const blocksRuntimeUpgrade = new Function("a100UpgradeGuardFS", "path", `${execSource.slice(helperStart, helperEnd)}\nreturn a100BlocksRuntimeUpgradeCommand;`)(fs, path);
 const blockedCommands = [
   'openclaw update',
   'sudo apt-get install openclaw',

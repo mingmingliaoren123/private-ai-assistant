@@ -1,9 +1,34 @@
 // Independent memory settings. Opening the page never starts an index or a model call.
-function memoryMessage(code) {
+function memoryResourceDetails(limits) {
+ if(!Array.isArray(limits))return '';
+ const parts=[];
+ for(const limit of limits){
+  if(!limit||!Number.isFinite(limit.value)||!Number.isFinite(limit.threshold)||limit.value<0||limit.threshold<=0)continue;
+  const low=limit.kind==='available_memory';
+  if(low?limit.value>=limit.threshold:limit.value<limit.threshold)continue;
+  const value=Number(limit.value.toFixed(2)),threshold=Number(limit.threshold.toFixed(2));
+  if(limit.kind==='memory_percent')parts.push(text(`运行内存使用率 ${value}%（限制阈值 ≥${threshold}%）。`,`Memory usage: ${value}% (limit: ≥${threshold}%).`));
+  else if(low)parts.push(text(`可用运行内存 ${value} MiB（限制阈值 <${threshold} MiB）。`,`Available memory: ${value} MiB (limit: <${threshold} MiB).`));
+  else if(limit.kind==='disk_percent')parts.push(text(`数据分区使用率 ${value}%（限制阈值 ≥${threshold}%）。`,`Data partition usage: ${value}% (limit: ≥${threshold}%).`));
+ }
+ return parts.join(' ');
+}
+function memoryMessage(code,resourceLimits) {
+ if(code==='MEMORY_RESOURCE_LIMIT'){
+  const details=memoryResourceDetails(resourceLimits);
+  if(details)return details+' '+text('请清理后重试。原始记忆文件保留。','Free resources and retry. Source memory files are preserved.');
+ }
  const m={MEMORY_NOT_SUBMITTED:['上次请求未被受理，可重新提交。','The previous request was not accepted. You can submit it again.'],MEMORY_STATUS_PENDING:['暂时无法确认操作结果，请重新检测。请勿重复提交。','The operation result is unconfirmed. Check again; do not resubmit.'],MEMORY_STATUS_RETRYING:['暂时无法读取进度，正在重新查询。','Progress is temporarily unavailable. Retrying the status check.'],MEMORY_REBUILD_DIRTY:['请先保存并检测修改后的配置，再重建索引。','Save and check the changed settings before rebuilding the index.'],MEMORY_CONFIRM_DISABLE:['请确认关闭长期记忆。','Confirm disabling long-term memory.'],MEMORY_BUSY:['另一项记忆操作正在进行，请完成后重试。','Another memory operation is in progress. Retry after it finishes.'],MEMORY_RESOURCE_LIMIT:['设备内存或磁盘空间不足，请清理后重试。原始记忆保留。','Device memory or disk space is low. Free resources and retry. Source memories remain.'],MEMORY_RESOURCE_UNKNOWN:['无法确认设备可用资源，请检查系统后重试。','Cannot determine available resources. Check the system and retry.'],MEMORY_FILE_TOO_LARGE:['记忆文件不能超过 256 KiB（按 UTF-8 字节计算）。','Memory files must not exceed 256 KiB of UTF-8 data.'],MEMORY_PERMISSION:['记忆目录不可读写，请检查权限。','Cannot access the memory directory. Check its permissions.'],MEMORY_DISK_FULL:['磁盘空间不足，请清理后重试。','Disk space is insufficient. Free space and retry.'],MEMORY_STATE_WRITE:['无法保存操作记录，请检查数据目录权限和剩余空间。','Could not save the operation record. Check data directory permissions and free space.'],MEMORY_SAVED_CHECK_PENDING:['配置已保存，Gateway 恢复后请重新检测。','Settings were saved. Check again after the Gateway recovers.'],MEMORY_AUTH:['记忆服务鉴权失败，请检查 API Key 和权限。','Memory service authentication failed. Check the API key and permissions.'],MEMORY_QUOTA:['记忆服务额度不足或触发限流，请检查账户后重试。','The memory service quota or rate limit was reached. Check your account and retry.'],MEMORY_TIMEOUT:['操作超时；原有记忆保留，可重新检测。','The operation timed out. Existing memories remain; you can check again.'],MEMORY_NETWORK:['无法连接记忆服务，请检查网络和服务地址。','Cannot connect to the memory service. Check the network and endpoint.'],MEMORY_CONFLICT:['配置或记忆内容已变化，请重新打开后再操作。','Settings or memory content changed. Reopen before trying again.'],MEMORY_KEY:['请输入记忆服务 API Key，或选择可用的已有凭据。','Enter a memory service API key or select available credentials.'],MEMORY_PROVIDER:['当前安装不支持该记忆服务。','This memory provider is unavailable in this installation.'],MEMORY_MODEL:['检索模型不可用，请检查模型名称。','The embedding model is unavailable. Check its name.'],MEMORY_ENDPOINT:['请填写有效的 HTTPS 服务地址。','Enter a valid HTTPS endpoint.'],MEMORY_CUSTOM_CONFIG:['当前使用独立智能体或自定义记忆配置，请在 OpenClaw 中管理。','This configuration uses per-agent or custom memory settings. Manage it in OpenClaw.'],MEMORY_PLUGIN_DISABLED:['所需插件已禁用，请先在 OpenClaw 中启用。','A required plugin is disabled. Enable it in OpenClaw first.'],MEMORY_GATEWAY:['Gateway 尚未就绪，请恢复后重新检测。','The Gateway is not ready. Check again after it recovers.'],MEMORY_SAVE_UNCONFIRMED:['保存结果暂时无法确认，请重新读取配置。','The save result is unconfirmed. Reload settings.'],MEMORY_INTERRUPTED:['上次操作被中断。原始记忆保留，请重新检测。','The previous operation was interrupted. Source memories remain. Check again.'],MEMORY_PATH:['只能管理当前智能体的普通记忆文件。','Only regular memory files in the selected agent workspace can be managed.'],MEMORY_AGENT:['该智能体已不存在，请重新打开。','This agent no longer exists. Reopen the dialog.'],MEMORY_PROVIDER_RESPONSE:['记忆服务返回异常，请检查模型、地址和服务权限。','The memory service returned an invalid response. Check the model, endpoint and permissions.'],MEMORY_OPERATION_FAILED:['操作未完成，原始记忆保留，请检查后重试。','The operation did not complete. Source memories remain. Check and retry.']};
  return m[code]?text(...m[code]):text('操作未完成，请重新打开后重试。','The operation did not complete. Reopen and retry.');
 }
-function memoryStatusText(s){return ({unconfigured:text('尚未配置','Not configured'),needs_check:text('需要检测','Check required'),needs_rebuild:text('需要重建索引','Index rebuild required'),ready:text('检索检测通过','Memory retrieval check passed'),awaiting_activation:text('配置与索引已保存，Gateway 生效尚待确认，请重新检测。','Settings and index saved; Gateway activation is unconfirmed. Check again.'),disabled:text('已关闭','Disabled'),testing:text('正在检测连接','Checking connection'),building:text('正在建立索引','Building index'),saving:text('正在保存配置','Saving settings'),failed:memoryMessage(s?.job?.code)+' '+text('原始记忆文件保留。','Source memory files are preserved.'),interrupted:memoryMessage('MEMORY_INTERRUPTED')})[s?.status]||text('状态未知','Unknown status');}
+function memoryFailureText(job) {
+ const message=memoryMessage(job?.code,job?.resourceLimits);
+ // These messages already state preservation. Add the shared assurance only
+ // for errors whose own text does not contain it, in either UI language.
+ return ['MEMORY_RESOURCE_LIMIT','MEMORY_TIMEOUT','MEMORY_INTERRUPTED','MEMORY_OPERATION_FAILED'].includes(job?.code)
+  ? message : message+' '+text('原始记忆文件保留。','Source memory files are preserved.');
+}
+function memoryStatusText(s){return ({unconfigured:text('尚未配置','Not configured'),needs_check:text('需要检测','Check required'),needs_rebuild:text('需要重建索引','Index rebuild required'),ready:text('检索检测通过','Memory retrieval check passed'),awaiting_activation:text('配置与索引已保存，Gateway 生效尚待确认，请重新检测。','Settings and index saved; Gateway activation is unconfirmed. Check again.'),disabled:text('已关闭','Disabled'),testing:text('正在检测连接','Checking connection'),building:text('正在建立索引','Building index'),saving:text('正在保存配置','Saving settings'),failed:memoryFailureText(s?.job),interrupted:memoryMessage('MEMORY_INTERRUPTED')})[s?.status]||text('状态未知','Unknown status');}
 async function memoryRequest(path,options={}){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),options.method||path.includes('/files')?55000:15000);try{return await apiFetch(path,{...options,signal:controller.signal});}catch(e){if(e.name==='AbortError')throw Object.assign(new Error('MEMORY_TIMEOUT'),{code:'MEMORY_TIMEOUT'});throw e;}finally{clearTimeout(timer);}}
 async function loadLongMemory(force=false){if(state.longMemoryPromise)return state.longMemoryPromise;if(state.longMemory&&!force)return state.longMemory;state.longMemoryPromise=(async()=>{try{state.longMemory=await memoryRequest('/api/v1/openclaw/long-memory'+(state.memorySubmission?'?requestId='+encodeURIComponent(state.memorySubmission.requestId):''));state.longMemoryError=null;return state.longMemory;}catch(e){state.longMemoryError=e;return null;}finally{state.longMemoryPromise=null;if(state.page==='settings')renderPage();}})();return state.longMemoryPromise;}
 function renderLongMemoryRow(){const s=state.longMemory;return `<div class="setting-row"><span class="setting-icon">${icon('brain')}</span><div class="setting-copy"><strong>${text('长期记忆','Long-term memory')}</strong><span>${escapeHTML(s?memoryStatusText(s):text('正在读取配置','Loading settings'))}</span><small class="setting-inline-help">${text('保存偏好和重要信息，独立于聊天模型。','Remember preferences and important information independently of the chat model.')}</small></div><button class="button small" data-action="open-long-memory">${icon('settings-2')}${text('配置','Configure')}</button></div>`;}
@@ -18,6 +43,7 @@ async function openLongMemory(){
  const s=await loadLongMemory(true);
  if(!s){toast(text('读取失败','Could not load settings'),memoryMessage(state.longMemoryError?.code),'warning');return;}
  resetMemoryDraft(s);state.memoryView={};state.memoryFiles=null;
+ if(!memoryJobRunning()&&!memorySubmissionPending())state.memorySubmittedRequestId=null;
  if(state.memorySubmission){reconcileMemorySubmission(s);if(memorySubmissionPending())state.longMemoryDraft.error='MEMORY_STATUS_PENDING';}
  renderLongMemoryModal();if(memoryJobRunning()||memorySubmissionPending())scheduleMemoryPoll();
 }
@@ -33,7 +59,7 @@ function renderMemoryCheckStatus(s,d){
  const message=(d.error?memoryMessage(d.error):'')||(memoryBusy()?text('正在处理，请稍候','Processing; please wait'):memoryStatusText(s));
  const time=s.status==='ready'&&s.job?.phase==='completed'&&s.job?.completedAt?new Date(s.job.completedAt):null;
  const review=tone==='success'&&s.enabled&&d.enabled?`<div class="memory-content-review" data-memory-content-review><p class="settings-brief">${text('请到“我的记忆”添加或检查内容，确保准确且属于你；内容为空时，无记忆可供检索。','Add or review content in “My memories” to ensure it is yours and accurate. Empty memories have nothing to retrieve.')}</p><button class="button ghost small" data-action="memory-review-files">${icon('file-text')}${text('查看我的记忆','View my memories')}</button></div>`:'';
- return `<div class="long-memory-status" data-tone="${tone}" role="${tone==='error'?'alert':'status'}" aria-live="polite"><span class="long-memory-status-icon" aria-hidden="true">${icon(symbol)}</span><div><strong>${escapeHTML(message)}</strong>${time&&!Number.isNaN(time.getTime())?`<time datetime="${escapeAttr(s.job.completedAt)}">${escapeHTML(time.toLocaleString(state.lang==='en'?'en-US':'zh-CN'))}</time>`:''}${s.job&&['failed','interrupted'].includes(s.job.phase)&&['ready','awaiting_activation'].includes(s.currentStatus)?`<p>${text('最近一次操作未完成：','The last operation did not complete: ')}${escapeHTML(memoryMessage(s.job.code))}</p>`:''}${s.job?.configSaved&&s.job?.phase==='failed'?`<p>${text('配置已保存，请重新检测生效状态。','Settings were saved. Check again to confirm activation.')}</p>`:''}${previous?`<p>${text('当前修改尚未检测，以上为上次已保存配置的结果。','Current changes have not been checked. The result above applies to the previously saved settings.')}</p>`:''}</div></div>${review}${d.error&&['MEMORY_STATUS_PENDING','MEMORY_STATUS_RETRYING'].includes(d.error)||state.longMemoryError?`<button class="button ghost" data-action="memory-check-status" ${memoryBusy()?'disabled':''}>${icon('refresh-cw')}${text('重新检测','Check again')}</button>${state.memorySubmission&&s.submissionState==='not_received'?`<button class="button ghost" data-action="memory-retry-submit" ${memoryBusy()?'disabled':''}>${text('重试原提交','Retry original submission')}</button>`:''}`:''}`;
+ return `<div class="long-memory-status" data-tone="${tone}" role="${tone==='error'?'alert':'status'}" aria-live="polite"><span class="long-memory-status-icon" aria-hidden="true">${icon(symbol)}</span><div><strong>${escapeHTML(message)}</strong>${time&&!Number.isNaN(time.getTime())?`<time datetime="${escapeAttr(s.job.completedAt)}">${escapeHTML(time.toLocaleString(state.lang==='en'?'en-US':'zh-CN'))}</time>`:''}${s.job&&['failed','interrupted'].includes(s.job.phase)&&['ready','awaiting_activation'].includes(s.currentStatus)?`<p>${text('最近一次操作未完成：','The last operation did not complete: ')}${escapeHTML(memoryMessage(s.job.code,s.job.resourceLimits))}</p>`:''}${s.job?.configSaved&&s.job?.phase==='failed'?`<p>${text('配置已保存，请重新检测生效状态。','Settings were saved. Check again to confirm activation.')}</p>`:''}${previous?`<p>${text('当前修改尚未检测，以上为上次已保存配置的结果。','Current changes have not been checked. The result above applies to the previously saved settings.')}</p>`:''}</div></div>${review}${s.status==='awaiting_activation'||d.error&&['MEMORY_STATUS_PENDING','MEMORY_STATUS_RETRYING'].includes(d.error)||state.longMemoryError?`<button class="button ghost" data-action="memory-check-status" ${memoryBusy()?'disabled':''}>${icon('refresh-cw')}${text('重新检测','Check again')}</button>${state.memorySubmission&&s.submissionState==='not_received'?`<button class="button ghost" data-action="memory-retry-submit" ${memoryBusy()?'disabled':''}>${text('重试原提交','Retry original submission')}</button>`:''}`:''}`;
 }
 // Keep layout changes scoped to memory dialogs, including the editor.
 function memorySettingsViewKey(){return JSON.stringify([state.lang,state.longMemory]);}
@@ -130,8 +156,9 @@ function applyMemoryPoll(s){
  if(d){
   if(['MEMORY_STATUS_PENDING','MEMORY_STATUS_RETRYING'].includes(d.error))d.error='';
   if(!memoryJobRunning()&&!memorySubmissionPending()&&d.error!=='MEMORY_NOT_SUBMITTED'){
-   if(['completed','awaiting_activation'].includes(s.job?.phase))resetMemoryDraft(s);
+   if(['completed','awaiting_activation'].includes(s.job?.phase)&&state.memorySubmittedRequestId&&s.job?.requestId===state.memorySubmittedRequestId){resetMemoryDraft(s);state.memorySubmittedRequestId=null;}
    else if(s.job?.configSaved&&s.job?.revision===s.revision)d.revision=s.revision;
+   else if(['completed','awaiting_activation'].includes(s.job?.phase)&&!memoryDraftChanged(s,d)&&s.status==='ready')d.revision=s.revision;
   }
  }
 }
@@ -142,6 +169,7 @@ async function saveLongMemory(confirmDisable=false,rebuild=false,retrySubmission
  if(!d.enabled&&state.longMemory.enabled&&!confirmDisable){d.confirming=true;renderLongMemoryModal();return;}
  const requestId=retrySubmission?state.memorySubmission.requestId:Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
  const payload=retrySubmission?state.memorySubmission.payload:{enabled:d.enabled,provider:d.provider,model:d.model,baseUrl:d.baseUrl,apiKey:d.apiKey,credentialProvider:d.credentialProvider,revision:d.revision,confirmDisable,rebuild,requestId};
+ state.memorySubmittedRequestId=requestId;
  state.memorySubmission={requestId,payload};d.confirming=false;state.longMemoryBusy=true;renderLongMemoryModal();
  try{
   const job=await memoryRequest('/api/v1/openclaw/long-memory',{method:'PUT',body:JSON.stringify(payload)});
@@ -172,13 +200,20 @@ async function pollMemoryStatus(failures=0){
  }else{
   applyMemoryPoll(s);
   if(memoryJobRunning())scheduleMemoryPoll();
-  else if(before&&before===s.job?.id)toast(text('长期记忆','Long-term memory'),s.job?.phase==='failed'?memoryMessage(s.job.code):memoryStatusText(s),s.job?.phase==='completed'?'success':'warning');
+  else if(before&&before===s.job?.id)toast(text('长期记忆','Long-term memory'),s.job?.phase==='failed'?memoryMessage(s.job.code,s.job.resourceLimits):memoryStatusText(s),s.job?.phase==='completed'?'success':'warning');
  }
  if(state.modalContext?.kind==='long-memory')renderLongMemoryModal();
 }
 async function recheckMemoryStatus(){
- if(memoryBusy())return;clearTimeout(state.longMemoryTimer);state.longMemoryBusy=true;
- try{await pollMemoryStatus(0);}finally{state.longMemoryBusy=false;if(state.modalContext?.kind==='long-memory')renderLongMemoryModal();}
+ if(memoryBusy())return;captureMemoryDraft();clearTimeout(state.longMemoryTimer);state.longMemoryBusy=true;
+ try{
+  if(!memoryJobRunning()&&!memorySubmissionPending()&&state.longMemory?.status==='awaiting_activation'){
+   state.longMemory=await memoryRequest('/api/v1/openclaw/long-memory/check',{method:'POST'});
+   state.longMemoryError=null;
+   if(state.longMemoryDraft)state.longMemoryDraft.error='';
+  }else await pollMemoryStatus(0);
+ }catch(e){if(state.longMemoryDraft)state.longMemoryDraft.error=e.code||'MEMORY_OPERATION_FAILED';}
+ finally{state.longMemoryBusy=false;if(state.modalContext?.kind==='long-memory')renderLongMemoryModal();}
 }
 function memoryTabs(active,disabled=''){return `<nav class="tabs memory-tabs" aria-label="${escapeAttr(text('长期记忆页面','Long-term memory pages'))}"><button type="button" class="${active==='settings'?'active':''}" data-action="memory-settings-tab" ${disabled} ${active==='settings'?'aria-current="page"':''}>${text('记忆设置','Memory settings')}</button><button type="button" class="${active==='files'?'active':''}" data-action="memory-open-files" ${disabled} ${active==='files'?'aria-current="page"':''}>${text('我的记忆','My memories')}</button></nav>`;}
 function returnMemorySettings(){if(memoryBusy()||!confirmMemoryDiscard()||state.modalContext?.kind==='long-memory')return;state.memoryEdit=null;const shell=memoryTabShell();if(shell?.memorySettingsKey===memorySettingsViewKey()&&activateMemoryTab('long-memory'))return;renderLongMemoryModal();}
@@ -199,15 +234,25 @@ async function openMemoryFiles(agent){
  }catch(e){state.memoryFiles.loading=false;state.memoryFiles.error=e.code||'MEMORY_OPERATION_FAILED';}
  finally{clearTimeout(loadingTimer);state.longMemoryBusy=false;renderMemoryFiles();}
 }
+function memoryFileUsageSummary(){return text('长期偏好放在主要记忆，项目和记录按主题保存为分类笔记。','Keep lasting preferences in Main memory, and organize project details and records in topic notes.');}
+function renderMemoryFileHelp(){return `<details class="settings-disclosure" data-settings-detail="memory-file-help" ${state.memoryView?.['memory-file-help']?'open':''}><summary>${text('如何使用','How to use')}</summary>
+ <p>${text('主要记忆示例：在 MEMORY.md 中记录“报价默认使用美元，尺寸使用毫米”。','Main memory example: record “Use US dollars for quotations and millimeters for dimensions” in MEMORY.md.')}</p>
+ <p>${text('分类笔记示例：在 memory/德国展会.md 中记录展会计划和进展。','Topic note example: record trade show plans and progress in memory/germany-trade-show.md.')}</p>
+ <p>${text('两类文件都可供当前智能体检索；保存后不保证每次回答都会引用。','Both file types can be retrieved by the current agent; saving them does not guarantee they will be used in every reply.')}</p></details>`;}
 function renderMemoryFiles(){
  const f=state.memoryFiles,pending=f.loading||f.reading;
  const status=pending&&f.showLoading?`<div class="long-memory-status" data-tone="info" role="status" aria-live="polite"><span class="long-memory-status-icon is-loading">${icon('loader-circle')}</span><strong>${f.reading?text('正在读取记忆内容','Loading memory content'):text('正在读取记忆列表','Loading memories')}</strong></div>`:f.error?`<div class="long-memory-status" data-tone="error" role="alert">${escapeHTML(memoryMessage(f.error))}</div>`:'';
  const agent=f.ids.length>1?`<label class="form-field">${text('智能体','Agent')}<select id="memoryFileAgent" class="input">${f.ids.map(id=>`<option ${id===f.agent?'selected':''}>${escapeHTML(id)}</option>`).join('')}</select></label>`:'';
- const files=`${f.truncated?`<p role="status">${text('仅显示前 500 个记忆文件，其余文件仍保留并可由 OpenClaw 使用。','Showing the first 500 memory files. Other files remain available to OpenClaw.')}</p>`:''}<div class="memory-file-list">${f.files.length?f.files.map(v=>`<div class="memory-file-row"><button class="button ghost" data-action="memory-edit-file" data-path="${escapeAttr(v.path)}" ${v.readOnly?'data-memory-read-only="true" disabled':''}>${icon('file-text')}${v.path==='MEMORY.md'?text('主要记忆','Main memory'):escapeHTML(v.path)}</button>${v.path==='MEMORY.md'?'<small>MEMORY.md</small>':''}${v.readOnly?`<small>${escapeHTML(memoryMessage(v.code))}</small>`:''}</div>`).join(''):(!pending||f.loaded)&&!f.error?`<p>${text('尚未保存记忆','No saved memories yet')}</p>`:''}</div>`;
+ const files=`${f.truncated?`<p role="status">${text('仅显示前 500 个记忆文件，其余文件仍保留并可由 OpenClaw 使用。','Showing the first 500 memory files. Other files remain available to OpenClaw.')}</p>`:''}<div class="memory-file-list">${f.files.length?f.files.map(v=>{
+  const main=v.path==='MEMORY.md';
+  return `<div class="memory-file-row"><button class="button ghost" data-action="memory-edit-file" data-path="${escapeAttr(v.path)}" ${v.readOnly?'data-memory-read-only="true" disabled':''}>${icon('file-text')}${main?text('主要记忆','Main memory'):text('分类笔记','Topic note')}</button><small class="memory-file-path">${escapeHTML(v.path)}</small><small class="memory-file-purpose">${main?text('个人偏好、工作背景和常用约定','Preferences, background and recurring conventions'):text('按主题保存项目资料和记录','Project details and records organized by topic')}</small>${v.readOnly?`<small>${escapeHTML(memoryMessage(v.code))}</small>`:''}</div>`;
+ }).join(''):(!pending||f.loaded)&&!f.error?`<p>${text('尚未保存记忆','No saved memories yet')}</p>`:''}</div>`;
  const actions=f.error?`<button class="button ghost" data-action="memory-open-files">${icon('refresh-cw')}${text('重试','Retry')}</button>`:(!f.loading||f.loaded)?`<button class="button" data-action="${f.files.some(v=>v.path==='MEMORY.md')?'memory-new-custom-file':'memory-new-file'}">${icon('plus')}${text('新增记忆','Add memory')}</button>`:'';
  if(state.modalContext?.kind!=='memory-files'||!document.getElementById('memoryFilesStatus')){
-  openMemoryModal({title:text('长期记忆','Long-term memory'),body:`${memoryTabs('files')}<div class="long-memory-layout"><div id="memoryFilesAgent"></div><p class="settings-brief">${text('保存偏好或重要信息，供当前智能体后续查找。','Save preferences or important information for this agent to recall later.')}</p><div id="memoryFilesStatus"></div><div id="memoryFilesContent"></div><div id="memoryFilesActions"></div></div>`,footer:`<button class="button ghost" data-action="close-modal">${text('关闭','Close')}</button>`,context:{kind:'memory-files'},dismissOnBackdrop:false},true);
+  openMemoryModal({title:text('长期记忆','Long-term memory'),body:`${memoryTabs('files')}<div class="long-memory-layout"><div id="memoryFilesAgent"></div><p class="settings-brief" id="memoryFilesSummary">${memoryFileUsageSummary()}</p><div id="memoryFilesHelp"></div><div id="memoryFilesStatus"></div><div id="memoryFilesContent"></div><div id="memoryFilesActions"></div></div>`,footer:`<button class="button ghost" data-action="close-modal">${text('关闭','Close')}</button>`,context:{kind:'memory-files'},dismissOnBackdrop:false},true);
  }
+ const help=document.getElementById('memoryFilesHelp');
+ if(help.memoryLanguage!==state.lang){help.innerHTML=renderMemoryFileHelp();help.memoryLanguage=state.lang;}
  // Keep unchanged DOM (including focus and scroll) during asynchronous reads.
  for(const [id,html] of Object.entries({memoryFilesAgent:agent,memoryFilesStatus:status,memoryFilesContent:files,memoryFilesActions:actions})){
   const el=document.getElementById(id);
@@ -218,7 +263,7 @@ function renderMemoryFiles(){
  for(const [action,label] of [['memory-settings-tab',text('记忆设置','Memory settings')],['memory-open-files',text('我的记忆','My memories')]])tabs.querySelector(`[data-action="${action}"]`).textContent=label;
  tabs.setAttribute('aria-label',text('长期记忆页面','Long-term memory pages'));
  document.getElementById('modalTitle').textContent=text('长期记忆','Long-term memory');
- document.querySelector('.memory-dialog-content .settings-brief').textContent=text('保存偏好或重要信息，供当前智能体后续查找。','Save preferences or important information for this agent to recall later.');
+ document.getElementById('memoryFilesSummary').textContent=memoryFileUsageSummary();
  document.querySelector('#modalFooter [data-action="close-modal"]').textContent=text('关闭','Close');
  for(const el of document.querySelectorAll('#modalBody button,#modalBody select,#modalFooter button'))el.disabled=memoryBusy()||el.dataset.memoryReadOnly==='true';
  document.getElementById('memoryFilesContent').setAttribute('aria-busy',pending?'true':'false');
@@ -257,4 +302,4 @@ function captureMemoryEditor(){if(state.modalContext?.kind==='memory-editor'&&st
 function confirmMemoryDiscard(){if(state.modalContext?.kind!=='memory-editor'||!state.memoryEdit)return true;captureMemoryEditor();const d=state.memoryEdit;if(d.content===(d.originalContent||'')&&d.path===(d.originalPath||'MEMORY.md'))return true;return window.confirm(text('记忆内容尚未保存，是否放弃修改？取消可继续编辑。','Discard unsaved memory changes? Cancel to continue editing.'));}
 
 // Disclosure state belongs to this dialog only, never to saved configuration.
-document.addEventListener('toggle',event=>{const id=event.target?.dataset?.settingsDetail;if(event.target.isConnected&&id?.startsWith('memory-')&&['long-memory','memory-editor'].includes(state.modalContext?.kind))(state.memoryView ||= {})[id]=event.target.open;},true);
+document.addEventListener('toggle',event=>{const id=event.target?.dataset?.settingsDetail;if(event.target.isConnected&&id?.startsWith('memory-')&&['long-memory','memory-editor','memory-files'].includes(state.modalContext?.kind))(state.memoryView ||= {})[id]=event.target.open;},true);

@@ -49,6 +49,7 @@ test('search settings isolate secrets, confirm disable, preserve drafts and loca
   await revealSearchKey(page);await page.locator('#webSearchKey').waitFor();
   assert.match(await page.locator('#modalBody').innerText(),lang==='en'?/Specific web pages can still be read when disabled/:/关闭后仍可读取指定网页/);
   assert.equal(await page.locator('#webSearchKey').inputValue(),'');
+  assert.equal(await page.locator('#webSearchProvider option[value="duckduckgo"]').count(),0);
   assert.equal(await page.locator('#webSearchMode').count(),0);assert.equal(await page.locator('#webSearchProvider').count(),1);
   assert.equal(await page.locator('#webSearchCheckStatus [data-tone]').getAttribute('data-tone'),'success');
   await page.setViewportSize({width:390,height:780});
@@ -123,7 +124,7 @@ test('search settings isolate secrets, confirm disable, preserve drafts and loca
   assert.equal(writes.at(-1).modelRevision,'model-one');
   assert.equal(await page.locator('#webSearchReuseModel').count(),0);
   await revealSearchKey(page);assert.equal(await page.locator('#webSearchKey').inputValue(),'');
-  for(const provider of ['parallel-free','duckduckgo']) {
+  for(const provider of ['parallel-free']) {
    await page.locator('#webSearchKey').fill('must-not-leak-to-free-provider');
    await page.locator('#webSearchProvider').selectOption(provider);
    assert.equal(await page.locator('#webSearchKey').count(),0);
@@ -144,32 +145,28 @@ test('search settings isolate secrets, confirm disable, preserve drafts and loca
    await page.locator('#webSearchProvider').selectOption('minimax');
    await revealSearchKey(page);assert.equal(await page.locator('#webSearchKey').inputValue(),'');
   }
-  // A challenge must retain the chosen provider and saved state, issue only
-  // one test, and explain the same failure in both languages.
-  duckChallenge=true;
-  await page.locator('#webSearchProvider').selectOption('duckduckgo');
-  const challengeEvents=events.length,challengeTests=tests;
-  await page.locator('[data-action="save-web-search"]').click();
-  await page.waitForFunction(()=>!state.webSearchBusy);
-  assert.equal(tests,challengeTests+1);
-  assert.deepEqual(events.slice(challengeEvents),['save','test']);
+  // A previously saved hidden provider must not silently change on open.
+  settings={...settings,provider:'duckduckgo',mode:'pinned',test:{status:'failed',code:'SEARCH_DUCKDUCKGO_CHALLENGE'}};
+  await page.evaluate(()=>reloadWebSearchDraft());
+  const hiddenProvider=page.locator('#webSearchProvider option[value="duckduckgo"]');
+  assert.equal(await hiddenProvider.evaluate(el=>el.hidden&&el.disabled),true);
   assert.equal(await page.locator('#webSearchProvider').inputValue(),'duckduckgo');
-  for(const challengeLang of ['en','zh']) {
-   await page.evaluate(lang=>switchLanguage(lang),challengeLang);
-   const status=await page.locator('#webSearchCheckStatus').innerText();
-   assert.match(status,challengeLang==='en'?/DuckDuckGo requires human verification/:/DuckDuckGo 要求人机验证/);
-   assert.match(status,challengeLang==='en'?/Settings saved; the search test did not pass/:/配置已保存，测试未通过/);
-   assert.equal(await page.locator('#webSearchCheckStatus [data-tone]').getAttribute('data-tone'),'error');
-   if(challengeLang==='en')assert.doesNotMatch(status,/[\u3400-\u9fff]/);
+  const hiddenWrites=writes.length,hiddenTests=tests;
+  for(const displayLang of ['en','zh']) {
+   await page.evaluate(lang=>switchLanguage(lang),displayLang);
+   assert.equal(await page.locator('#webSearchProvider option[value="duckduckgo"]').evaluate(el=>el.hidden&&el.disabled),true);
+   assert.equal(await page.locator('#webSearchProvider').inputValue(),'duckduckgo');
   }
-  assert.equal(tests,challengeTests+1,'rendering or language changes must not retry');
-  assert.equal(writes.at(-1).provider,'duckduckgo');
-  duckChallenge=false;
+  assert.equal(writes.length,hiddenWrites);assert.equal(tests,hiddenTests);
+  await page.locator('#webSearchProvider').selectOption('parallel-free');
+  assert.equal(await page.locator('#webSearchProvider option[value="duckduckgo"]').count(),0);
   const currentLang=await page.evaluate(()=>state.lang);
   settings.available.openai=true;
   settings.native={model:'openai/gpt-5.5',authMode:'api_key',compatible:true};
   await page.evaluate(()=>reloadWebSearchDraft());
+  assert.equal(await page.locator('#webSearchProvider option[value="__native"]').evaluate(el=>el.disabled),false);
   await page.locator('#webSearchProvider').selectOption('__native');
+  assert.match(await page.locator('#modalBody').innerText(),currentLang==='en'?/Current default model: gpt-5.5/:/当前默认模型：gpt-5.5/);
   assert.equal(await page.locator('#webSearchKey').count(),0);
   await page.locator('[data-settings-detail="search-native"] > summary').click();assert.match(await page.locator('#modalBody').innerText(),/API Key/);
   await page.locator('[data-action="save-web-search"]').click();
@@ -183,13 +180,37 @@ test('search settings isolate secrets, confirm disable, preserve drafts and loca
   settings.native={model:'openai/gpt-5.5',authMode:'oauth',compatible:true};
   await page.evaluate(()=>reloadWebSearchDraft());
   await page.locator('[data-settings-detail="search-native"] > summary').click();assert.match(await page.locator('#modalBody').innerText(),/ChatGPT\/Codex/);
-  settings.native={model:'deepseek/deepseek-chat',authMode:'unconfigured',compatible:false,code:'SEARCH_NATIVE_MODEL_REQUIRED'};
+  const beforeWrites=writes.length,beforeTests=tests;
+  // Stored native search remains visible after a model switch, but cannot be
+  // newly selected. Opening/re-rendering does not change stored configuration.
+  for(const model of ['minimax/MiniMax-M2.7','deepseek/deepseek-chat','']) {
+   settings.native={model,authMode:'unconfigured',compatible:false,code:'SEARCH_NATIVE_MODEL_REQUIRED'};
+   for(const displayLang of ['zh','en']) {
+    await page.evaluate(lang=>switchLanguage(lang),displayLang);
+    await page.evaluate(()=>reloadWebSearchDraft());
+    assert.equal(await page.locator('#webSearchProvider').inputValue(),'__native');
+    const nativeOption=page.locator('#webSearchProvider option[value="__native"]');
+    assert.equal(await nativeOption.evaluate(el=>el.disabled),true,JSON.stringify(await page.evaluate(()=>({native:state.webSearch.native,draft:state.webSearchDraft,html:document.querySelector('#webSearchProvider').outerHTML}))));
+    assert.match(await nativeOption.innerText(),displayLang==='en'?/Requires an OpenAI default model/:/需 OpenAI 默认模型/);
+    const body=await page.locator('#modalBody').innerText();
+    assert.match(body,displayLang==='en'?/Current default model:/:/当前默认模型：/);
+    if(model)assert.ok(body.includes(model.split('/').slice(1).join('/')));
+    assert.doesNotMatch(body,/Not confirmed|尚未确认|Uses the current OpenAI model|使用当前 OpenAI 模型/);
+    assert.equal(await page.locator('[data-settings-detail="search-native"]').count(),0);
+    assert.doesNotMatch(body,/Configuration check passed|配置检查通过/);
+    await page.locator('[data-action="save-web-search"]').click();
+    assert.equal(writes.length,beforeWrites);assert.equal(tests,beforeTests);
+    const status=await page.locator('#webSearchCheckStatus').innerText();
+    assert.match(status,displayLang==='en'?(model?/current default model is/:/No default model is configured/):(model?/当前默认模型为/:/尚未配置默认模型/));
+    if(displayLang==='en')assert.doesNotMatch(body,/[\u3400-\u9fff]/);
+   }
+  }
+  settings.native={model:'openai/gpt-5.5',authMode:'unconfigured',compatible:false,code:'SEARCH_NATIVE_ROUTE_UNSUPPORTED'};
   await page.evaluate(()=>reloadWebSearchDraft());
-  const beforeWrites=writes.length;
-  await page.locator('[data-action="save-web-search"]').click();
-  assert.equal(writes.length,beforeWrites);
-  assert.match(await page.locator('#modalBody').innerText(),currentLang==='en'?/Select an OpenAI default model/:/请先选择 OpenAI 默认模型/);
-  if(currentLang==='en')assert.doesNotMatch(await page.locator('#modal').innerText(),/[\u3400-\u9fff]/);
+  assert.equal(await page.locator('#webSearchProvider option[value="__native"]').evaluate(el=>el.disabled),true);
+  assert.match(await page.locator('#webSearchCheckStatus').innerText(),/endpoint or protocol does not support/);
+  assert.equal(await page.locator('[data-settings-detail="search-native"]').count(),0);
+  await page.evaluate(lang=>switchLanguage(lang),currentLang);
   await page.locator('#webSearchProvider').selectOption('parallel-free');
   await page.locator('[data-action="save-web-search"]').click();
   await page.waitForFunction(()=>!state.webSearchBusy);

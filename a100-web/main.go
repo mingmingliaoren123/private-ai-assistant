@@ -129,6 +129,7 @@ func main() {
 	protectedAPI.HandleFunc("/api/v1/openclaw/memory-plugin", openClaw.memoryPluginHandler)
 	protectedAPI.HandleFunc("/api/v1/openclaw/memory-core", openClaw.memoryCoreHandler)
 	protectedAPI.HandleFunc("/api/v1/openclaw/long-memory", openClaw.longMemoryHandler)
+	protectedAPI.HandleFunc("/api/v1/openclaw/long-memory/check", openClaw.memoryCheckHandler)
 	protectedAPI.HandleFunc("/api/v1/openclaw/long-memory/files", openClaw.memoryFilesHandler)
 	protectedAPI.HandleFunc("/api/v1/openclaw/dashboard", openClaw.dashboardHandler)
 	protectedAPI.HandleFunc("/api/v1/openclaw/providers", openClaw.providersHandler)
@@ -168,6 +169,9 @@ func main() {
 		// executable. Wait for Shutdown as well, so accepted writes are drained
 		// or explicitly timed out before the process reports itself stopped.
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		if err := openClaw.service.StopMemoryTasks(shutdownCtx); err != nil {
+			log.Printf("[WARN] memory task shutdown: %v", err)
+		}
 		err := server.Shutdown(shutdownCtx)
 		cancel()
 		if err != nil {

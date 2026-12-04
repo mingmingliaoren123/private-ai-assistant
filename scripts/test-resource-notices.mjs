@@ -691,7 +691,11 @@ test('pinned native integration is idempotent, retains upgrade guards, and route
   const toolsName = selectFile(/^openclaw-tools-.*\.js$/, 'async function spawnSubagentDirect(params, ctx)');
   const registryName = selectFile(/^subagent-registry-.*\.js$/, 'function countActiveRunsForSession(requesterSessionKey)');
   const abortName = selectFile(/^abort-.*\.js$/, 'function stopSubagentsForRequester(params) {');
-  for (const name of [replyName, runnerName, toolsName, registryName, abortName, selectFile(/^task-registry-delivery-runtime-.*\.js$/, 'export { sendMessage }'), selectFile(/^transcript\.runtime-.*\.js$/, 'appendAssistantMessageToSessionTranscript')]) {
+  const processName = selectFile(/^bash-process-registry-.*\.js$/, 'function markBackgrounded(session) {');
+  for (const name of [replyName, runnerName, toolsName, registryName, abortName, processName,
+    selectFile(/^task-registry-delivery-runtime-.*\.js$/, 'export { sendMessage }'),
+    selectFile(/^transcript\.runtime-.*\.js$/, 'appendAssistantMessageToSessionTranscript'),
+    selectFile(/^transcript-events-.*\.js$/, 'function emitSessionTranscriptUpdate(')]) {
     fs.copyFileSync(path.join(native, 'dist', name), path.join(dist, name));
   }
   const asset = fs.readdirSync(path.join(native, 'dist/control-ui/assets')).find(name => /^index-.*\.js$/.test(name));
@@ -702,7 +706,7 @@ test('pinned native integration is idempotent, retains upgrade guards, and route
   execFileSync('bash', [path.join(root, 'scripts/patch-openclaw-arm-subagent-policy.sh'), pkg]);
   const patch = path.join(root, 'scripts/patch-openclaw-resource-notices.sh');
   execFileSync('bash', [patch, pkg]);
-  const changed = [replyName, runnerName, 'control-ui/index.html', 'control-ui/assets/' + asset, 'control-ui/resource-choice-ui.js'];
+  const changed = [replyName, runnerName, processName, 'control-ui/index.html', 'control-ui/assets/' + asset, 'control-ui/resource-choice-ui.js'];
   const once = changed.map(name => fs.readFileSync(path.join(dist, name), 'utf8'));
   execFileSync('bash', [patch, pkg]);
   assert.deepEqual(changed.map(name => fs.readFileSync(path.join(dist, name), 'utf8')), once);
@@ -727,14 +731,23 @@ test('pinned native integration is idempotent, retains upgrade guards, and route
   assert.deepEqual(bindingEvents, ['released', 'bound', 'owned-write', 'notice', 'released'], 'bind once, after native user persistence and lock release');
   assert.ok(once[1].indexOf('await stopA100ResourceSessionWriter?.();') < once[1].indexOf('const cleanupSessionLock = await sessionLockController.acquireForCleanup'));
   assert.ok(once[1].lastIndexOf('await stopA100ResourceSessionWriter?.();') < once[1].indexOf('await releaseRetainedSessionLock?.();'));
-  assert.match(once[2], /resource-choice-ui\.js\?v=[a-f0-9]+"><\/script>/);
-  assert.doesNotMatch(once[2], /assets\/index-[^"?]+\.js\?/, 'main entry must share the same URL as lazy chunk imports');
+  assert.match(once[3], /resource-choice-ui\.js\?v=[a-f0-9]+"><\/script>/);
+  assert.doesNotMatch(once[3], /assets\/index-[^"?]+\.js\?/, 'main entry must share the same URL as lazy chunk imports');
+  assert.match(once[2], /a100ResourceNotices\.trackProcess\(session\)/);
+  assert.match(once[2], /a100ResourceNotices\.finishProcess\(session\)/);
+  assert.match(once[2], /a100ResourceNotices\.finishProcess\(id\)/);
   const formatter = fs.readFileSync(path.join(root, 'scripts/openclaw-runtime/resource-choice-ui.js'), 'utf8');
-  const control = once[3];
+  const control = once[4];
   const view = { location: { href: 'http://localhost/chat?lang=en', search: '?lang=en' }, URL, URLSearchParams, atob, Uint8Array, TextDecoder,
     document: { readyState: 'loading', addEventListener() {}, querySelector: () => null },
     uf: e => e.content ?? e.text, vf: e => e.content ?? e.text, w: text => text.toLowerCase(), Vd: text => text, dl: text => text, tf: text => text, of: text => text, c_: e => e };
   vm.createContext(view); vm.runInContext(formatter, view);
+  const live = { globalThis: { A100ResourceUI: { receiveLiveMessage: (app, event) => { app.seen = event; return true; } } }, HL: () => true, UL: () => true };
+  vm.createContext(live);
+  vm.runInContext(control.slice(control.indexOf('function aR('), control.indexOf('function oR(')), live);
+  const liveApp = { chatRunId: 'still-running', chatStream: 'unfinished reply' }, liveEvent = { sessionKey: 'agent:main:main', message: { role: 'assistant', content: 'notice' } };
+  live.aR(liveApp, liveEvent);
+  assert.equal(liveApp.seen, liveEvent); assert.equal(liveApp.chatRunId, 'still-running'); assert.equal(liveApp.chatStream, 'unfinished reply');
   vm.runInContext(control.slice(control.indexOf('const A100_UPGRADE_POLICY_REPLY_ZH='), control.indexOf('function d_(e)')), view);
   vm.runInContext(control.slice(control.indexOf('function pf(e,t){'), control.indexOf('function hf(e){')), view);
   vm.runInContext(control.slice(control.indexOf('function qh(e,t){'), control.indexOf('function Jh(e,t,n){')), view);
@@ -864,4 +877,16 @@ test('cooldown spans consecutive tasks in one scope, never suppresses a new peer
  t.disk(90);
  const choice=await t.instance.runReply({ctx:ctx('new task',{Provider:'telegram'})},()=>assert.fail('cooldown authorized new work'));
  assert.match(choice.text,/The task has not started/);
+});
+
+test('history fallback never starts delivery cooldown; channel retries retain one identity', async()=>{
+ const t=setup();t.memory(78);let sends=0;const ids=[];
+ t.instance.configure({notify:async value=>{sends++;ids.push(value.idempotencyKey);return false;},mirror:async value=>{t.mirrored.push(value);return {ok:true};}});
+ await t.instance.runReply({ctx:ctx('task',{Provider:'feishu'})},()=>t.instance.monitorRun({},async()=>{
+  await t.poll();assert.equal(sends,1);assert.equal(t.mirrored.length,1);
+  t.advance(60000);await t.poll();assert.equal(sends,2);
+  t.advance(60000);await t.poll();assert.equal(sends,3);
+  t.advance(60000);await t.poll();assert.equal(sends,3);
+  assert.equal(new Set(ids).size,1);
+ }));
 });

@@ -158,7 +158,7 @@ func (a *businessAPI) emailRouter(w http.ResponseWriter, r *http.Request, parts 
 		if len(to) == 0 {
 			to = []string{settings.FromEmail}
 		}
-		if err := sendSMTPMessage(settings, to, nil, "A100 SMTP Connection Test", "A100 Private AI Assistant SMTP connection test\n\n"+time.Now().Format(time.RFC3339)); err != nil {
+		if err := sendSMTPMessageContext(r.Context(), settings, to, nil, "A100 SMTP Connection Test", "A100 Private AI Assistant SMTP connection test\n\n"+time.Now().Format(time.RFC3339)); err != nil {
 			writeAPIError(w, 502, "EMAIL_TEST_FAILED", err.Error())
 			return
 		}
@@ -182,7 +182,7 @@ func (a *businessAPI) emailRouter(w http.ResponseWriter, r *http.Request, parts 
 			writeAPIError(w, 400, "EMAIL_RECIPIENT_REQUIRED", "至少需要一个收件人")
 			return
 		}
-		if err := sendSMTPMessage(settings, request.To, request.Cc, request.Subject, request.Body); err != nil {
+		if err := sendSMTPMessageContext(r.Context(), settings, request.To, request.Cc, request.Subject, request.Body); err != nil {
 			writeAPIError(w, 502, "EMAIL_SEND_FAILED", err.Error())
 			return
 		}
@@ -209,13 +209,21 @@ func validateEmailSettings(s EmailSettings) error {
 }
 
 func sendSMTPMessage(settings EmailSettings, to, cc []string, subject, body string) error {
-	_, err := sendSMTPMessageWithAttachments(settings, to, cc, subject, body, nil)
+	return sendSMTPMessageContext(context.Background(), settings, to, cc, subject, body)
+}
+
+func sendSMTPMessageContext(ctx context.Context, settings EmailSettings, to, cc []string, subject, body string) error {
+	_, err := sendSMTPMessageWithAttachmentsContext(ctx, settings, to, cc, subject, body, nil)
 	return err
 }
 
 // sendSMTPMessageWithAttachments is deliberately separate from the existing
 // sender so all legacy SMTP callers retain their exact plain-text behavior.
 func sendSMTPMessageWithAttachments(settings EmailSettings, to, cc []string, subject, body string, attachments []emailAttachment) (smtpDeliveryResult, error) {
+	return sendSMTPMessageWithAttachmentsContext(context.Background(), settings, to, cc, subject, body, attachments)
+}
+
+func sendSMTPMessageWithAttachmentsContext(ctx context.Context, settings EmailSettings, to, cc []string, subject, body string, attachments []emailAttachment) (smtpDeliveryResult, error) {
 	all := append(append([]string{}, to...), cc...)
 	for _, address := range all {
 		if !emailAddressPattern.MatchString(strings.TrimSpace(address)) {
@@ -230,11 +238,13 @@ func sendSMTPMessageWithAttachments(settings EmailSettings, to, cc []string, sub
 		return smtpDeliveryResult{}, err
 	}
 	hostPort := net.JoinHostPort(settings.Host, fmt.Sprintf("%d", settings.Port))
-	client, err := smtpClient(settings, hostPort)
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	client, conn, cleanup, err := smtpClientContext(ctx, settings, hostPort)
 	if err != nil {
 		return smtpDeliveryResult{}, err
 	}
-	defer client.Close()
+	defer cleanup()
 	auth := smtp.PlainAuth("", settings.Username, settings.Password, settings.Host)
 	if settings.Username != "" {
 		if err := client.Auth(auth); err != nil {
@@ -261,40 +271,55 @@ func sendSMTPMessageWithAttachments(settings EmailSettings, to, cc []string, sub
 	if err = writer.Close(); err != nil {
 		return smtpDeliveryResult{}, err
 	}
+	// DATA's final successful response confirms SMTP acceptance. A failed QUIT
+	// cannot undo it and must not invite another send of the same message.
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
 	if err := client.Quit(); err != nil {
-		return smtpDeliveryResult{}, err
+		fmt.Fprintln(os.Stderr, "SMTP accepted message; connection shutdown was not confirmed")
 	}
 	return smtpDeliveryResult{MessageID: messageID}, nil
 }
 
-func smtpClient(settings EmailSettings, address string) (*smtp.Client, error) {
-	if settings.Security == "tls" {
-		conn, err := tls.Dial("tcp", address, mailTLSConfig(settings.Host))
-		if err != nil {
-			return nil, fmt.Errorf("SMTP TLS 连接失败：%w", err)
-		}
-		client, err := smtp.NewClient(conn, settings.Host)
-		if err != nil {
-			_ = conn.Close()
-			return nil, err
-		}
-		return client, nil
-	}
-	client, err := smtp.Dial(address)
+func smtpClientContext(ctx context.Context, settings EmailSettings, address string) (*smtp.Client, net.Conn, func(), error) {
+	dialer := &net.Dialer{Timeout: 15 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", address)
 	if err != nil {
-		return nil, fmt.Errorf("SMTP 连接失败：%w", err)
+		return nil, nil, nil, fmt.Errorf("SMTP 连接失败：%w", err)
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	cleanup := func() { stop(); _ = conn.Close() }
+	fail := func(err error) (*smtp.Client, net.Conn, func(), error) {
+		cleanup()
+		return nil, nil, nil, err
+	}
+	deadline := time.Now().Add(90 * time.Second)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		return fail(err)
+	}
+	var transport net.Conn = conn
+	if settings.Security == "tls" {
+		tlsConn := tls.Client(conn, mailTLSConfig(settings.Host))
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			return fail(fmt.Errorf("SMTP TLS 连接失败：%w", err))
+		}
+		transport = tlsConn
+	}
+	client, err := smtp.NewClient(transport, settings.Host)
+	if err != nil {
+		return fail(err)
 	}
 	if settings.Security == "starttls" {
 		if ok, _ := client.Extension("STARTTLS"); !ok {
-			_ = client.Close()
-			return nil, fmt.Errorf("SMTP 服务器不支持 STARTTLS")
+			return fail(fmt.Errorf("SMTP 服务器不支持 STARTTLS"))
 		}
 		if err := client.StartTLS(mailTLSConfig(settings.Host)); err != nil {
-			_ = client.Close()
-			return nil, err
+			return fail(err)
 		}
 	}
-	return client, nil
+	return client, conn, cleanup, nil
 }
 
 func buildMIMEMessage(settings EmailSettings, to, cc []string, subject, body string) []byte {

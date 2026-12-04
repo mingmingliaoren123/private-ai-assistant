@@ -133,7 +133,25 @@
     }
     return visible;
   }
-  globalThis.A100ResourceUI = { decode, describe, localizeText, localizeMessage, visibleStream };
+  function receiveLiveMessage(target, event) {
+    const message = event?.message;
+    if (!message || message.role !== 'assistant') return false;
+    const data = message.a100ResourceNotice ?? decode(textOf(message));
+    // Intercept only advisory notices. Choice and ordinary message handling
+    // retain the pinned UI's existing lifecycle, refresh and selection rules.
+    if (data?.kind !== 'notice') return false;
+    const projected = localizeMessage(message);
+    const id = message.idempotencyKey ?? event.messageId;
+    const messages = [...(target.chatMessages ?? [])];
+    const index = messages.findIndex(value => id && (value.a100ResourceMessageId === id || value.id === id || value.idempotencyKey === id));
+    projected.a100ResourceMessageId = id;
+    if (index >= 0) messages[index] = projected; else messages.push(projected);
+    target.chatMessages = messages;
+    // Never clear or replace the current model stream, run ID or composer.
+    target.requestUpdate?.();
+    return true;
+  }
+  globalThis.A100ResourceUI = { decode, describe, localizeText, localizeMessage, visibleStream, receiveLiveMessage };
   let app, observer, queued = false, dialog, reopen, noticeKey, dismissed = new Set(), expiryTimer, expiryKey;
   const seenChoicesKey = 'a100-resource-seen-choices';
   let seenChoices = {};
@@ -218,9 +236,11 @@
     const content = document.createElement('p'); content.dataset.resourceDescription = ''; content.textContent = describe(choice); content.style.cssText = 'line-height:1.65;white-space:pre-line';
     const actions = document.createElement('div'); actions.style.cssText = 'display:flex;gap:10px;flex-wrap:wrap;margin-top:20px';
     const error = document.createElement('p'); error.setAttribute('role', 'alert');
-    for (const [action, label] of choice.kind === 'deferred'
-      ? [['RECHECK', zh ? '重新检测' : 'Recheck'], ['CONTINUE', zh ? '继续执行' : 'Continue']]
-      : [['CONTINUE', zh ? '继续执行' : 'Continue'], ['DEFER', zh ? '先清理' : 'Clean up first']]) {
+    for (const [action, label] of [
+      ['CONTINUE', zh ? '继续执行' : 'Continue'],
+      ['DEFER', zh ? '先清理' : 'Clean up first'],
+      ['RECHECK', zh ? '重新检测' : 'Recheck'],
+    ]) {
       const button = document.createElement('button'); button.type = 'button'; button.className = 'btn'; button.textContent = label;
       button.dataset.resourceAction = action;
       button.disabled = expired;
@@ -245,8 +265,6 @@
       });
       actions.append(button);
     }
-    const dismiss = document.createElement('button'); dismiss.type = 'button'; dismiss.className = 'btn'; dismiss.textContent = zh ? '稍后处理' : 'Decide later';
-    dismiss.addEventListener('click', () => { dismissed.add(choiceKey); close(); schedule(); }); actions.append(dismiss);
     dialog.append(title, content, actions, error);
     if (expired) error.textContent = zh ? '选择已过期，请重新发送原任务；未自动执行。' : 'This choice has expired. Resend the original task; it was not started automatically.';
     dialog.addEventListener('cancel', () => { dismissed.add(choiceKey); schedule(); });

@@ -70,5 +70,7 @@ if (detector.includes('path.join(stateDir, "agents")')) {
 }
 NODE
 
-node --check "$(node -e 'const fs=require("node:fs"),p=require("node:path"),d=process.argv[1];const a=fs.readdirSync(d).filter(n=>/^config-guard-[A-Za-z0-9_-]+\\.js$/.test(n));if(a.length!==1)process.exit(2);process.stdout.write(p.join(d,a[0]))' "$ROOT/dist")"
+CHECK_FILE="$(node -e 'const fs=require("node:fs"),p=require("node:path"),d=process.argv[1];const a=fs.readdirSync(d).filter(n=>/^config-guard-[A-Za-z0-9_-]+\.js$/.test(n));if(a.length!==1)process.exit(2);process.stdout.write(p.join(d,a[0]))' "$ROOT/dist")"
+[[ -n "$CHECK_FILE" && -f "$CHECK_FILE" ]] || { echo "OpenClaw config guard is missing" >&2; exit 1; }
+node --check "$CHECK_FILE" </dev/null
 echo "ARM read-only agents-list startup path patched: $ROOT"

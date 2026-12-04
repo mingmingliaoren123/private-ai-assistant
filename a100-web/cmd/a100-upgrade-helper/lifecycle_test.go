@@ -103,6 +103,7 @@ func TestPreserveLifecycleWithRealWeb(t *testing.T) {
 			memoryFiles := map[string]string{
 				"data/openclaw-state/openclaw.json":              `{"agents":{"defaults":{"memorySearch":{"enabled":true,"provider":"none","store":{"path":"memory/main.sqlite"}}}}}`,
 				"data/openclaw-state/a100-memory-success.json":   `{"id":"success-fixture","phase":"completed"}`,
+				"data/openclaw-state/a100-web-search-configured": "1\n",
 				"data/openclaw-state/a100-memory-job.json":       `{"id":"memory-fixture","phase":"completed"}`,
 				"data/openclaw-state/memory/main.sqlite":         "memory-index-fixture",
 				"data/openclaw-home/workspace/MEMORY.md":         "User prefers concise replies.",

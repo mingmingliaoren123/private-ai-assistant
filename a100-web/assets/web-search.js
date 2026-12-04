@@ -5,9 +5,18 @@ function webSearchProviderName(id) {
 function freeWebSearchProvider(id) {
   return id==='parallel-free'||id==='duckduckgo';
 }
+function webSearchDefaultModelName(settings=state.webSearch) {
+  const model=settings?.native?.model||'';
+  return model.includes('/')?model.slice(model.indexOf('/')+1):model;
+}
 function webSearchMessage(code) {
+  if(code==='SEARCH_NATIVE_MODEL_REQUIRED') {
+    const model=webSearchDefaultModelName();
+    return model
+      ? text(`当前默认模型为 ${model}，无法使用 OpenAI 原生搜索。请选择其他搜索服务。`,`The current default model is ${model} and cannot use OpenAI native search. Choose another search service.`)
+      : text('尚未配置默认模型。使用 OpenAI 原生搜索需先设置兼容的 OpenAI 默认模型，或选择其他搜索服务。','No default model is configured. Set a compatible OpenAI default model to use OpenAI native search, or choose another search service.');
+  }
   const messages = {
-    SEARCH_NATIVE_MODEL_REQUIRED:['请先选择 OpenAI 默认模型，或改用独立搜索提供商。','Select an OpenAI default model first, or choose an independent search provider.'],
     SEARCH_NATIVE_ROUTE_UNSUPPORTED:['当前模型接入地址或协议不支持 OpenAI 原生搜索，请改用独立搜索提供商。','The current model endpoint or protocol does not support OpenAI native search. Choose an independent search provider.'],
     SEARCH_NATIVE_CONFIGURED:['配置检查通过；尚未验证网页搜索、账户权限或额度。请在聊天中提出需要联网的问题验证。','Configuration check passed; web search, account access and quota have not been verified. Test with a question requiring web search in chat.'],
     SEARCH_CONFIG_UNAVAILABLE:['无法读取搜索配置，请检查本地配置文件。','Cannot read search settings. Check the local configuration file.'],
@@ -113,9 +122,11 @@ function webSearchDirty() {
 }
 function webSearchNativeDetails(settings) {
   const native=settings.native||{};
+  const model=webSearchDefaultModelName(settings)||text('未配置','Not configured');
+  const current=`<p class="settings-brief">${text('当前默认模型：','Current default model: ')}${escapeHTML(model)}</p>`;
+  if(!native.compatible)return current;
   const auth=({api_key:'API Key',oauth:'ChatGPT/Codex',automatic:text('由 OpenClaw 选择已配置凭据','OpenClaw selects configured credentials'),runtime:text('由 Gateway 解析凭据','Credentials resolved by Gateway'),unconfigured:text('尚未确认','Not confirmed')})[native.authMode]||text('尚未确认','Not confirmed');
-  return `<p class="settings-brief">${text('使用当前 OpenAI 模型，无需另填密钥。','Uses the current OpenAI model; no extra key needed.')}</p><details class="settings-disclosure" data-settings-detail="search-native" ${state.webSearchView?.['search-native']?'open':''}><summary>${text('查看模型与认证','Model and authentication')}</summary><p>${escapeHTML(native.model||text('未配置','Not configured'))} · ${escapeHTML(auth)}</p></details>`;
-
+  return `${current}<p class="settings-brief">${text('使用当前 OpenAI 模型，无需另填密钥。','Uses the current OpenAI model; no extra key needed.')}</p><details class="settings-disclosure" data-settings-detail="search-native" ${state.webSearchView?.['search-native']?'open':''}><summary>${text('查看认证方式','Authentication method')}</summary><p>${escapeHTML(auth)}</p></details>`;
 }
 function webSearchSavedResultText(result,native=false) {
   if(result?.status==='failed')return (native?text('配置已保存，但检查失败：','Settings saved, but the configuration check failed: '):text('配置已保存，但搜索测试失败：','Settings saved, but the search test failed: '))+webSearchTestText(result);
@@ -166,14 +177,18 @@ function renderWebSearchModal() {
     footer=`<button class="button ghost" data-action="cancel-disable-web-search" ${disabled}>${text('取消','Cancel')}</button><button class="button warning ${busy?'is-loading':''}" data-action="confirm-disable-web-search" ${disabled}>${busy?icon('loader-circle'):''}${text('确认关闭','Disable web search')}</button>`;
   } else {
     const available=s.available||{};
-    const supported=['parallel-free','duckduckgo','gemini','minimax','brave'];
-    if(!supported.includes(d.provider))supported.unshift(d.provider);
+    const supported=['parallel-free','gemini','minimax','brave'];
+    if(d.provider!=='duckduckgo'&&!supported.includes(d.provider))supported.unshift(d.provider);
     const selected=d.mode==='auto'?'__auto':d.mode==='native'?'__native':d.provider;
-    const options=supported.map(id=>{
+    const nativeSuffix=available.openai===false?text(' · 当前安装不可用',' · Unavailable')
+      :!s.native?.compatible?(s.native?.code==='SEARCH_NATIVE_MODEL_REQUIRED'?text(' · 需 OpenAI 默认模型',' · Requires an OpenAI default model'):text(' · 当前配置不兼容',' · Incompatible with current settings')):'';
+    // Preserve a saved selection without offering the hidden service in the menu.
+    const existingHidden=selected==='duckduckgo'?`<option value="duckduckgo" selected hidden disabled>DuckDuckGo</option>`:'';
+    const options=existingHidden+supported.map(id=>{
       const free=freeWebSearchProvider(id)?' · '+text('免费，无需密钥','Free, no key'):'';
       const suffix=available[id]===false?' · '+text('当前安装不可用','Unavailable'):!['brave','gemini','minimax','parallel-free','duckduckgo'].includes(id)?' · '+text('现有配置','Existing configuration'):'';
       return `<option value="${escapeAttr(id)}" ${selected===id?'selected':''} ${available[id]===false&&selected!==id?'disabled':''}>${escapeHTML(webSearchProviderName(id)+free+suffix)}</option>`;
-    }).join('')+`<option value="__native" ${selected==='__native'?'selected':''} ${available.openai===false&&selected!=='__native'?'disabled':''}>${text('OpenAI 原生搜索','OpenAI native search')}</option><option value="__auto" ${selected==='__auto'?'selected':''}>${text('自动选择','Automatic')}</option>`;
+    }).join('')+`<option value="__native" ${selected==='__native'?'selected':''} ${available.openai===false||!s.native?.compatible?'disabled':''}>${text('OpenAI 原生搜索','OpenAI native search')}${nativeSuffix}</option><option value="__auto" ${selected==='__auto'?'selected':''}>${text('自动选择','Automatic')}</option>`;
     const pinned=d.enabled&&d.mode==='pinned';
     const reusable=s.initialModel?.eligible&&s.initialModel?.reusable&&d.provider===s.initialModel.provider;
     const reuse=reusable&&d.useModelCredentials;
@@ -199,13 +214,13 @@ function renderWebSearchModal() {
         ${pinned?credentials:d.enabled&&d.mode==='native'?webSearchNativeDetails(s):''}
         ${pinned&&d.provider==='minimax'?`<label class="form-field full"><span>${text('密钥接入区域','Key region')}</span><select class="input" id="webSearchRegion" ${disabled} ${reuse?'disabled':''}><option value="cn" ${d.region==='cn'?'selected':''}>${text('中国','China')}</option><option value="global" ${d.region==='global'?'selected':''}>${text('国际','International')}</option></select></label>`:''}
       </div>
-      ${d.enabled?`<p class="settings-brief">${escapeHTML(help)}</p>`:''}
+      ${d.enabled&&(d.mode!=='native'||s.native?.compatible)?`<p class="settings-brief">${escapeHTML(help)}</p>`:''}
       <div id="webSearchCheckStatus">${renderWebSearchStatus()}</div>
       <p class="settings-brief">${text('关闭后仍可读取指定网页。','Specific web pages can still be read when disabled.')}</p>
       <details class="settings-disclosure" data-settings-detail="search-help" ${state.webSearchView?.['search-help']?'open':''}><summary>${text('使用说明','Usage notes')}</summary>
         <p>${text('聊天、通道和邮箱智能体共用此设置；不限制其他联网工具。','Shared by chat, channels and Email Agent; other online tools remain available.')}</p>
         <p>${text('指定服务的配置独立保存；模型密钥仅在本次保存时复制，以后切换模型不会覆盖。','A selected service keeps its own settings. Model keys are copied only when saved; later model changes do not overwrite them.')}</p>
-        ${d.mode==='native'?`<p>${escapeHTML(webSearchMessage('SEARCH_NATIVE_CONFIGURED'))}</p>`:''}
+        ${d.mode==='native'&&s.native?.compatible?`<p>${escapeHTML(webSearchMessage('SEARCH_NATIVE_CONFIGURED'))}</p>`:''}
       </details>
     </div>`;
     footer=`<button class="button ghost" data-action="close-modal" ${disabled}>${text('取消','Cancel')}</button><button class="button primary ${busy?'is-loading':''}" data-action="save-web-search" ${disabled}>${icon(busy?'loader-circle':'check')}${webSearchSaveLabel(d)}</button>`;

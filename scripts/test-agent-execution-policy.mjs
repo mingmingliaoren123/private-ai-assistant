@@ -489,3 +489,12 @@ test('native approval handlers enforce allow-once, identity, deny and cancellati
     }
   }
 });
+
+test('conditional and loop installers require approval; documented simulations and help do not', async t => {
+ const f=fixture(t);
+ const source=fs.readFileSync(path.join(root,'scripts/openclaw-runtime/agent-execution-policy.cjs'),'utf8').replace('return { configure, registerRun, bindChild, buildPromptLines, prepareParams, runTool, finishRun };','return { configure, registerRun, bindChild, buildPromptLines, prepareParams, runTool, finishRun, isPackageInstall };');
+ const module={exports:{}};vm.runInNewContext(source,{module,require:createRequire(import.meta.url),process,performance,__dirname:path.join(root,'scripts/openclaw-runtime'),setTimeout,clearTimeout});
+ const guard=module.exports.createAgentExecutionPolicy({policyPath:f.p});guard.configure({analyzeCommand:command=>analyze({command}),splitArgs});
+ for(const command of ['if true; then apt install firefox; fi','for p in firefox; do apt install "$p"; done','while true; do sudo apt install firefox; done','if test -f /tmp/pkg; then dpkg -i /tmp/pkg; fi','apt --download-only install firefox'])assert.equal(guard.isPackageInstall(command),true,command);
+ for(const command of ['apt -s install firefox','apt-get install --simulate firefox','rpm --test -i test.rpm','pip install --help','pip install --dry-run requests','apt-cache search firefox','echo "then apt install firefox"'])assert.equal(guard.isPackageInstall(command),false,command);
+});

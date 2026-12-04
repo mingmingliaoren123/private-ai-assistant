@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 let request;
+let resourceLimits;
 function codeFor(error) {
   const s=String(error?.message||error).toLowerCase();
   if(/^MEMORY_[A-Z_]+$/.test(error?.message||''))return error.message;
@@ -31,7 +32,20 @@ try {
     if(notices.isEnabled()){
       const sample=notices.snapshot(true), levels=notices.levels(sample);
       if(sample.memory?.percent==null||sample.memory?.availableMB==null||sample.disk?.percent==null)throw Error('MEMORY_RESOURCE_UNKNOWN');
-      if(levels.includes('memory-critical')||levels.includes('disk-warning'))throw Error('MEMORY_RESOURCE_LIMIT');
+      if(levels.includes('memory-critical')||levels.includes('disk-warning')){
+        // Details are presentation-only. Failure to read them must preserve the
+        // resource rejection already decided by the existing admission policy.
+        try{
+          const policy=JSON.parse(await fs.readFile(process.env.A100_RESOURCE_NOTICES_PATH||path.resolve(root,'../runtime/arm-resource-notices.json'),'utf8'));
+          resourceLimits=[];
+          if(levels.includes('memory-critical')){
+            if(sample.memory.percent>=policy.memoryCriticalPercent)resourceLimits.push({kind:'memory_percent',value:sample.memory.percent,threshold:policy.memoryCriticalPercent});
+            if(sample.memory.availableBytes<policy.minimumAvailableBytes)resourceLimits.push({kind:'available_memory',value:sample.memory.availableBytes/1048576,threshold:policy.minimumAvailableBytes/1048576});
+          }
+          if(levels.includes('disk-warning'))resourceLimits.push({kind:'disk_percent',value:sample.disk.percent,threshold:policy.diskWarningPercent});
+        }catch{ /* Keep the original safe error if details are unavailable. */ }
+        throw Error('MEMORY_RESOURCE_LIMIT');
+      }
     }
   }
   // File actions only need workspace resolution and the same native fs-safe
@@ -115,4 +129,4 @@ try {
     }finally{await manager.close();}
   }
   process.stdout.write('\nA100_MEMORY_RESULT:'+JSON.stringify({ok:true,result})+'\n');
-}catch(error){process.stdout.write('\nA100_MEMORY_RESULT:'+JSON.stringify({ok:false,code:codeFor(error)})+'\n');process.exitCode=1;}
+}catch(error){process.stdout.write('\nA100_MEMORY_RESULT:'+JSON.stringify({ok:false,code:codeFor(error),resourceLimits})+'\n');process.exitCode=1;}

@@ -7,6 +7,46 @@ const { chromium } = require('../.deps/openclaw/linux-amd64/playwright-core');
 const { createResourceNotices } = require('./openclaw-runtime/arm-resource-notices.cjs');
 const policy = JSON.parse(fs.readFileSync(new URL('../config/arm-resource-notices.json', import.meta.url)));
 
+test('running notices render immediately without changing the model stream, run, drafts or choice behavior', async () => {
+  const browser = await chromium.launch({ executablePath: process.env.A100_TEST_CHROME || '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  try {
+    for (const lang of ['en', 'zh']) {
+      const page = await browser.newPage();
+      await page.goto('about:blank');
+      await page.setContent('<openclaw-app><div id="chat"></div></openclaw-app>');
+      await page.evaluate(lang => {
+        const app = document.querySelector('openclaw-app');
+        Object.assign(app, { tab: 'chat', connected: true, settings: { locale: lang }, sessionKey: 'test',
+          chatRunId: 'running-task', chatStream: 'unfinished model answer', chatMessage: 'draft', chatAttachments: [{ id: 'file' }],
+          chatMessages: [{ role: 'user', content: 'original task' }], requestUpdate() {
+            document.getElementById('chat').textContent = this.chatMessages.at(-1).content;
+          } });
+      }, lang);
+      await page.addScriptTag({ path: new URL('./openclaw-runtime/resource-choice-ui.js', import.meta.url).pathname });
+      const result = await page.evaluate(lang => {
+        const app = document.querySelector('openclaw-app');
+        const data = { kind: 'notice', levels: ['disk-warning'], diskPercent: 86, memoryPercent: 60, availableMB: 2000, diskWarningPercent: 85, lang, token: null };
+        const encode = value => '[A100_RESOURCE:' + btoa(JSON.stringify(value)).replace(/=+$/, '') + ']';
+        const event = { messageId: 'notice-id', message: { role: 'assistant', content: encode(data) } };
+        const first = A100ResourceUI.receiveLiveMessage(app, event);
+        A100ResourceUI.receiveLiveMessage(app, event);
+        const other = A100ResourceUI.receiveLiveMessage(app, { message: { role: 'assistant', content: 'normal reply' } });
+        const choice = A100ResourceUI.receiveLiveMessage(app, { message: { role: 'assistant', content: encode({ ...data, kind: 'choice' }) } });
+        return { first, other, choice, text: document.getElementById('chat').textContent, count: app.chatMessages.length,
+          run: app.chatRunId, stream: app.chatStream, draft: app.chatMessage, attachments: app.chatAttachments };
+      }, lang);
+      assert.equal(result.first, true); assert.equal(result.other, false); assert.equal(result.choice, false);
+      assert.equal(result.count, 2); assert.match(result.text, /86%/);
+      assert.match(result.text, lang === 'zh' ? /当前任务继续执行/ : /current task will continue/);
+      assert.doesNotMatch(result.text, /A100_RESOURCE|eyJ/);
+      if (lang === 'en') assert.doesNotMatch(result.text, /[\u3400-\u9fff]/);
+      assert.equal(result.run, 'running-task'); assert.equal(result.stream, 'unfinished model answer'); assert.equal(result.draft, 'draft');
+      assert.deepEqual(result.attachments, [{ id: 'file' }]); assert.equal(await page.locator('dialog').count(), 0);
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});
+
 test('resource choice expires without DOM activity, cannot execute, and history stays quiet', async () => {
   const browser = await chromium.launch({ executablePath: process.env.A100_TEST_CHROME || '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   try {
@@ -25,9 +65,9 @@ test('resource choice expires without DOM activity, cannot execute, and history 
       await dialog.waitFor({ state: 'visible' });
       await page.waitForFunction(() => document.querySelector('dialog [data-resource-action]')?.disabled);
       assert.match(await dialog.locator('[role="alert"]').textContent(), lang === 'zh' ? /已过期/ : /expired/);
-      assert.equal(await dialog.locator('[data-resource-action]:disabled').count(), 2);
+      assert.equal(await dialog.locator('[data-resource-action]:disabled').count(), 3);
       assert.equal(await page.evaluate(() => window.sent), 0);
-      await dialog.getByRole('button', { name: lang === 'zh' ? '稍后处理' : 'Decide later', exact: true }).click();
+      await page.keyboard.press('Escape');
       await page.evaluate(() => {
         document.querySelector('openclaw-app').tab = 'settings';
         document.getElementById('chat').textContent = 'settings';
@@ -46,7 +86,7 @@ test('resource choice expires without DOM activity, cannot execute, and history 
 test('Chromium resource choices preserve drafts, respect language, defer without executing, and resume original tasks once', async () => {
   const browser = await chromium.launch({ executablePath: process.env.A100_TEST_CHROME || '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   try {
-    for (const lang of ['en', 'zh']) for (const action of ['continue', 'defer']) {
+    for (const lang of ['en', 'zh']) for (const action of ['continue', 'defer', 'recheck']) {
       let disk = 90, calls = 0;
       const errors = [], sends = [];
       const resource = createResourceNotices({ arch: 'arm64', policyPath: '/policy',
@@ -75,6 +115,9 @@ test('Chromium resource choices preserve drafts, respect language, defer without
       await page.addScriptTag({ path: new URL('./openclaw-runtime/resource-choice-ui.js', import.meta.url).pathname });
       const dialog = page.locator('dialog.a100-resource-dialog');
       await dialog.waitFor({ state: 'visible' });
+      const expectedLabels = lang === 'zh' ? ['继续执行', '先清理', '重新检测'] : ['Continue', 'Clean up first', 'Recheck'];
+      assert.deepEqual(await dialog.getByRole('button').allTextContents(), expectedLabels);
+      assert.deepEqual(await dialog.locator('[data-resource-action]').evaluateAll(buttons => buttons.map(button => button.dataset.resourceAction)), ['CONTINUE', 'DEFER', 'RECHECK']);
       const text = await dialog.textContent();
       assert.ok(text.includes(lang === 'zh' ? '设备资源提醒' : 'Device resource warning'));
       assert.match(text, /90%/, 'resource dialog should expose the current measurement');
@@ -101,9 +144,10 @@ test('Chromium resource choices preserve drafts, respect language, defer without
       if (action === 'continue') {
         await dialog.getByRole('button', { name: lang === 'zh' ? '继续执行' : 'Continue', exact: true }).click();
         await page.waitForFunction(() => document.getElementById('render').textContent.includes('A100_RESOURCE:') === false && document.getElementById('render').textContent.length > 0);
-      } else {
+      } else if (action === 'defer') {
         await dialog.getByRole('button', { name: lang === 'zh' ? '先清理' : 'Clean up first', exact: true }).click();
-        await page.waitForFunction(() => document.querySelector('dialog')?.textContent.includes('Recheck') || document.querySelector('dialog')?.textContent.includes('重新检测'));
+        await page.waitForFunction(() => document.querySelector('dialog')?.a100Choice.kind === 'deferred');
+        assert.deepEqual(await dialog.getByRole('button').allTextContents(), expectedLabels);
         assert.equal(calls, 0);
         const rejected = await resource.runReply({ ctx: input('replacement'), opts: { images: ['x'.repeat(1100)] } }, run);
         await page.evaluate(reply => {
@@ -115,6 +159,14 @@ test('Chromium resource choices preserve drafts, respect language, defer without
         assert.equal(calls, 0, 'oversized replacement must not run or discard the original task');
         disk = 50;
         await page.locator('dialog').getByRole('button', { name: lang === 'zh' ? '重新检测' : 'Recheck', exact: true }).click();
+        await page.waitForFunction(() => document.getElementById('render').textContent.includes('A100_RESOURCE:') === false);
+      } else {
+        await dialog.getByRole('button', { name: lang === 'zh' ? '重新检测' : 'Recheck', exact: true }).click();
+        await page.getByRole('button', { name: lang === 'zh' ? '查看待执行任务的资源选择' : 'Review resource choice for held task', exact: true }).waitFor();
+        assert.equal(calls, 0, 'recheck must not start the task while resources remain constrained');
+        disk = 50;
+        await page.getByRole('button', { name: lang === 'zh' ? '查看待执行任务的资源选择' : 'Review resource choice for held task', exact: true }).click();
+        await dialog.getByRole('button', { name: lang === 'zh' ? '重新检测' : 'Recheck', exact: true }).click();
         await page.waitForFunction(() => document.getElementById('render').textContent.includes('A100_RESOURCE:') === false);
       }
       assert.equal(calls, 1);
@@ -139,7 +191,7 @@ test('same held task stays dismissed across measurement changes and page reload;
    await page.goto('http://resource-repeat.test/');await seed('a'.repeat(32));
    await page.addScriptTag({path:new URL('./openclaw-runtime/resource-choice-ui.js',import.meta.url).pathname});
    await page.locator('dialog').waitFor();
-   await page.locator('dialog').getByRole('button',{name:lang==='zh'?'稍后处理':'Decide later',exact:true}).click();
+   await page.keyboard.press('Escape');
    await page.evaluate(()=>{const app=document.querySelector('openclaw-app');app.chatMessages[0].a100ResourceNotice.diskPercent=94;document.getElementById('render').textContent='update';});
    await page.waitForTimeout(60);assert.equal(await page.locator('dialog').count(),0);
    await page.reload();await seed('a'.repeat(32));
@@ -151,7 +203,7 @@ test('same held task stays dismissed across measurement changes and page reload;
    await page.evaluate(()=>{window.sameDialog=document.querySelector('dialog');const app=document.querySelector('openclaw-app');app.chatMessages[0].a100ResourceNotice.diskPercent=96;document.getElementById('render').textContent='new reading';});
    await page.waitForFunction(()=>document.querySelector('dialog')?.textContent.includes('96%'));
    assert.equal(await page.evaluate(()=>window.sameDialog===document.querySelector('dialog')),true);
-   await page.locator('dialog').getByRole('button',{name:lang==='zh'?'稍后处理':'Decide later',exact:true}).click();
+   await page.keyboard.press('Escape');
    await seed('b'.repeat(32));await page.evaluate(()=>document.getElementById('render').textContent='new task');await page.locator('dialog').waitFor();
    await page.close();
   }

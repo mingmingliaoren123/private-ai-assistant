@@ -234,3 +234,107 @@ test('memory files: immediate loading, bounded clicks, retry and safe plain-text
   await page.close();
  }}finally{await browser.close();}
 });
+
+test('memory resource failures show bilingual triggering values once without exposing unrelated data', async()=>{
+ const browser=await chromium.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+ try{
+  const page=await browser.newPage(),errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.route('http://memory-resource.test/**',async route=>{
+   const u=new URL(route.request().url());
+   if(u.pathname.startsWith('/api/')){await route.fulfill({json:{}});return;}
+   const file=new URL(u.pathname==='/'?'index.html':u.pathname.slice(1),root);
+   await route.fulfill(fs.existsSync(file)?{body:fs.readFileSync(file),contentType:{'.html':'text/html','.js':'text/javascript','.css':'text/css'}[path.extname(file.pathname)]||'application/octet-stream'}:{status:404,body:''});
+  });
+  await page.goto('http://memory-resource.test/');
+  await page.waitForFunction(()=>typeof memoryFailureText==='function');
+  const cases=[
+   {limits:[{kind:'memory_percent',value:86,threshold:85}],zh:/运行内存使用率 86%（限制阈值 ≥85%）/,en:/Memory usage: 86% \(limit: ≥85%\)/},
+   {limits:[{kind:'available_memory',value:276.5,threshold:300}],zh:/可用运行内存 276.5 MiB（限制阈值 <300 MiB）/,en:/Available memory: 276.5 MiB \(limit: <300 MiB\)/},
+   {limits:[{kind:'disk_percent',value:91,threshold:85}],zh:/数据分区使用率 91%（限制阈值 ≥85%）/,en:/Data partition usage: 91% \(limit: ≥85%\)/},
+   {limits:[{kind:'memory_percent',value:92,threshold:90},{kind:'available_memory',value:200,threshold:400},{kind:'disk_percent',value:98,threshold:95}],zh:/92%.*90%.*200 MiB.*400 MiB.*98%.*95%/,en:/92%.*90%.*200 MiB.*400 MiB.*98%.*95%/},
+   {limits:undefined,zh:/设备内存或磁盘空间不足/,en:/Device memory or disk space is low/},
+  ];
+  for(const item of cases){
+   await page.evaluate(limits=>{
+    state.lang='zh';state.longMemory={configured:true,enabled:true,status:'failed',currentStatus:'needs_check',provider:'none',revision:'r',available:{none:true},agents:['main'],job:{phase:'failed',code:'MEMORY_RESOURCE_LIMIT',resourceLimits:limits}};
+    resetMemoryDraft(state.longMemory);renderLongMemoryModal();
+   },item.limits);
+   for(const lang of ['zh','en']){
+    if(lang==='en')await page.evaluate(()=>switchLanguage('en'));
+    const message=await page.locator('#memoryCheckStatus').innerText();
+    assert.match(message,item[lang]);
+    assert.equal((message.match(lang==='zh'?/原始记忆(?:文件)?保留/g:/Source memor(?:y files are preserved|ies remain)/g)||[]).length,1,message);
+    assert.doesNotMatch(message,/MEMORY_RESOURCE_LIMIT|resourceLimits/);
+    if(lang==='en')assert.doesNotMatch(message,/[\u3400-\u9fff]/);
+   }
+  }
+  const summaries=await page.evaluate(()=>['MEMORY_AUTH','MEMORY_TIMEOUT','MEMORY_INTERRUPTED','MEMORY_OPERATION_FAILED'].map(code=>memoryStatusText({status:'failed',job:{code}})));
+  for(const summary of summaries)assert.equal((summary.match(/(?:Source|Existing) memor(?:y files are preserved|ies remain)/g)||[]).length,1,summary);
+  await page.evaluate(()=>{state.longMemory.status='ready';state.longMemory.currentStatus='ready';state.longMemory.job={phase:'failed',code:'MEMORY_RESOURCE_LIMIT',resourceLimits:[{kind:'disk_percent',value:91,threshold:85}]};renderLongMemoryModal();});
+  assert.match(await page.locator('#memoryCheckStatus').innerText(),/Memory retrieval check passed.*last operation did not complete.*Data partition usage: 91%/s);
+  assert.equal(await page.evaluate(()=>memoryResourceDetails([{kind:'disk_percent',value:10,threshold:85},{kind:'unknown',value:99,threshold:85},{kind:'available_memory',value:null,threshold:300}])),'');
+  assert.deepEqual(errors,[]);
+ }finally{await browser.close();}
+});
+
+test('memory file guidance explains both file types, stays folded by default and preserves file actions',async()=>{
+ const browser=await chromium.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+ try{
+  const page=await browser.newPage(),errors=[],reads=[],writes=[];
+  const notes='memory/project-<draft>.md';
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.route('http://memory-guidance.test/**',async route=>{
+   const req=route.request(),u=new URL(req.url());
+   if(u.pathname==='/api/v1/openclaw/long-memory/files'){
+    if(req.method()!=='GET'){writes.push(req.postDataJSON());await route.fulfill({json:[{saved:true}]});return;}
+    const path=u.searchParams.get('path');reads.push(path);
+    await route.fulfill({json:path?[{agentId:'main',path,content:'Original note',revision:'original-version'}]:[{files:[{path:'MEMORY.md'},{path:notes},{path:'memory/readonly.md',readOnly:true,code:'MEMORY_PATH'}]}]});return;
+   }
+   if(u.pathname.startsWith('/api/')){await route.fulfill({json:{}});return;}
+   const file=new URL(u.pathname==='/'?'index.html':u.pathname.slice(1),root);
+   await route.fulfill(fs.existsSync(file)?{body:fs.readFileSync(file),contentType:{'.html':'text/html','.js':'text/javascript','.css':'text/css'}[path.extname(file.pathname)]||'application/octet-stream'}:{status:404,body:''});
+  });
+  await page.goto('http://memory-guidance.test/');await page.waitForFunction(()=>typeof renderMemoryFiles==='function');
+  await page.evaluate(()=>{
+   state.lang='zh';state.longMemory={enabled:true,configured:true,provider:'none',status:'ready',currentStatus:'ready',revision:'r',agents:['main'],available:{none:true},job:{phase:'completed'}};
+   state.memoryView={};resetMemoryDraft(state.longMemory);renderLongMemoryModal();
+  });
+  await page.locator('[data-action="memory-review-files"]').click();
+  const help=page.locator('[data-settings-detail="memory-file-help"]');
+  assert.equal(await help.evaluate(el=>el.open),false);
+  for(const lang of ['zh','en']){
+   if(lang==='en')await page.evaluate(()=>switchLanguage('en'));
+   assert.match(await page.locator('#memoryFilesSummary').innerText(),lang==='zh'?/长期偏好.*主要记忆.*分类笔记/:/lasting preferences.*Main memory.*topic notes/);
+   const main=page.locator('.memory-file-row').filter({has:page.locator('[data-path="MEMORY.md"]')});
+   const note=page.locator('.memory-file-row').filter({has:page.locator('[data-path="'+notes+'"]')});
+   assert.equal(await main.locator('.memory-file-path').innerText(),'MEMORY.md');
+   assert.equal(await note.locator('.memory-file-path').innerText(),notes);
+   assert.equal(await note.locator('draft').count(),0);
+   assert.match(await main.innerText(),lang==='zh'?/主要记忆.*个人偏好、工作背景和常用约定/s:/Main memory.*Preferences, background and recurring conventions/s);
+   assert.match(await note.innerText(),lang==='zh'?/分类笔记.*按主题保存项目资料和记录/s:/Topic note.*Project details and records organized by topic/s);
+   if(!await help.evaluate(el=>el.open))await help.locator('summary').click();
+   assert.match(await help.innerText(),lang==='zh'?/MEMORY.md.*美元.*毫米.*memory\/德国展会.md.*不保证每次回答都会引用/s:/MEMORY.md.*memory\/germany-trade-show.md.*does not guarantee.*every reply/s);
+   await page.evaluate(()=>{window.guidanceNode=document.querySelector('[data-settings-detail="memory-file-help"]');renderMemoryFiles();});
+   assert.equal(await page.evaluate(()=>window.guidanceNode===document.querySelector('[data-settings-detail="memory-file-help"]')),true);
+   assert.equal(await help.evaluate(el=>el.open),true);
+   if(lang==='en')assert.doesNotMatch(await page.locator('#modalBody').innerText(),/[\u3400-\u9fff]/);
+   await page.setViewportSize({width:390,height:600});
+   assert.equal(await page.locator('.modal').evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+   assert.equal(await page.locator('#memoryFilesContent').evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+   await page.setViewportSize({width:1100,height:850});
+  }
+  assert.equal(writes.length,0,'viewing guidance must never write a note or setting');
+  assert.equal(await page.locator('[data-path="memory/readonly.md"]').isDisabled(),true);
+  await page.locator('[data-path="'+notes+'"]').click();
+  await page.locator('#memoryEditContent').waitFor();
+  assert.equal(reads.at(-1),notes);
+  assert.equal(await page.locator('#memoryEditPath').inputValue(),notes);
+  assert.equal(await page.locator('#memoryEditContent').inputValue(),'Original note');
+  await page.locator('#memoryEditContent').fill('Updated note');
+  await page.locator('[data-action="memory-write-file"]').click();
+  await page.waitForFunction(()=>state.modalContext?.kind==='memory-files'&&!state.longMemoryBusy);
+  assert.deepEqual(writes,[{agent:'main',path:notes,content:'Updated note',revision:'original-version'}]);
+  assert.deepEqual(errors,[]);
+ }finally{await browser.close();}
+});

@@ -163,7 +163,7 @@ func (a *businessAPI) mailDraftRouter(w http.ResponseWriter, r *http.Request, pa
 	}
 	settings := EmailSettings{Host: account.SMTPHost, Port: account.SMTPPort, Security: account.SMTPSecurity, Username: account.Username, Password: mailCredential(account, secret), FromEmail: account.Address, FromName: account.Label}
 	attempted = true
-	delivery, err := sendSMTPMessageWithAttachments(settings, draft.To, draft.Cc, draft.Subject, draft.Body, draft.Attachments)
+	delivery, err := sendSMTPMessageWithAttachmentsContext(r.Context(), settings, draft.To, draft.Cc, draft.Subject, draft.Body, draft.Attachments)
 	if err != nil {
 		writeAPIError(w, 502, "MAIL_SEND_UNCERTAIN", "发送未能确认完成，请先检查邮箱的已发送记录及收件情况，再决定是否重新起草；系统不会自动重发")
 		return

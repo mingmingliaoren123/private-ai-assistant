@@ -125,3 +125,15 @@ func decodeMemoryFileBody(w http.ResponseWriter, r *http.Request, dst any) error
 	}
 	return nil
 }
+
+func (s *openClawService) memoryCheckHandler(w http.ResponseWriter, r *http.Request) {
+	if !allowMutation(w, r, http.MethodPost) {
+		return
+	}
+	v, err := s.service.CheckLongMemoryActivation(r.Context())
+	if err != nil {
+		writeMemoryError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}

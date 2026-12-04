@@ -18,6 +18,7 @@ function createResourceNotices({
   let policy, loaded = false, cached, timer, adapters = {};
   const pending = new Map(), recent = new Map(), active = new Map(), notices = new Map(), inFlight = new Set(), retries = new Map();
   const noticeStates = new Map();
+  const attempts = new Set(), processes = new Map();
   const contexts = new AsyncLocalStorage();
   const channels = new Set(['openclaw-weixin', 'wecom-openclaw-plugin', 'feishu', 'whatsapp', 'telegram']);
   const marker = '[A100_RESOURCE:';
@@ -246,12 +247,19 @@ function createResourceNotices({
     finally { clearTimeout(timeout); }
   }
   async function publish(context, reply, idempotencyKey, outstanding = []) {
+    // Background commands may outlive their originating model attempt. Reuse
+    // a current native owner when available, never a disposed session writer.
+    const candidates = [...attempts].filter(value => value.ctx.SessionKey === context.ctx.SessionKey);
+    if (context.background) {
+      const owner = candidates.find(value => value.sessionWriter?.write && !value.sessionWriter.closed);
+      if (owner) context = { ...context, sessionWriter: owner.sessionWriter };
+    }
     const { ctx, opts, sessionWriter } = context;
-    async function attempt(work) {
+    async function attempt(work, countsAsDelivery = true) {
       const controller = new AbortController();
       let timeout;
       const operation = Promise.resolve().then(() => work(controller.signal)).then(result => result !== false && result?.ok !== false, () => false);
-      outstanding.push(operation);
+      outstanding.push(operation.then(ok => ({delivered: countsAsDelivery && ok})));
       try {
         return await Promise.race([operation, new Promise(resolve => {
           timeout = setTimeout(() => { controller.abort(); resolve(false); }, readPolicy().notificationTimeoutSeconds * 1000);
@@ -262,29 +270,35 @@ function createResourceNotices({
     const channel = ctx.OriginatingChannel ?? ctx.Provider ?? ctx.Surface;
     const to = ctx.OriginatingTo ?? ctx.From;
     const write = operation => sessionWriter ? sessionWriter.write(operation) : operation();
-    const mirror = () => adapters.mirror
+    // An initializing attempt may own the transcript before binding its
+    // writer. Deliver the warning without a competing file write in that gap.
+    const displayOnly = context.background && !sessionWriter && candidates.length > 0;
+    const mirror = () => !displayOnly && adapters.mirror
       ? attempt(() => write(() => adapters.mirror({ sessionKey: ctx.SessionKey,
-        ...sessionWriter?.target, text: reply.text, idempotencyKey }))) : false;
+        ...sessionWriter?.target, text: reply.text, idempotencyKey })), false) : false;
     if (channels.has(channel) && to && adapters.notify) {
       const delivered = await attempt(abortSignal => adapters.notify({ cfg: opts?.config, channel, to, accountId: ctx.AccountId, threadId: ctx.MessageThreadId,
         requesterSessionKey: ctx.SessionKey, content: channelReply(reply).text, idempotencyKey, abortSignal,
         gateway: { timeoutMs: readPolicy().notificationTimeoutSeconds * 1000 },
         // Running tasks mirror separately through their native session owner.
-        ...sessionWriter ? {} : { mirror: { sessionKey: ctx.SessionKey, idempotencyKey } } }));
+        ...sessionWriter || displayOnly ? {} : { mirror: { sessionKey: ctx.SessionKey, idempotencyKey } } }));
       if (delivered && !sessionWriter) return true;
-      const mirrored = await mirror();
-      return delivered || mirrored;
+      await mirror();
+      // History persistence cannot acknowledge delivery to the channel.
+      return delivered;
     }
     // History and visible delivery are independent: a failing transcript must
     // not prevent a warning from reaching the active browser.
-    const mirrored = await mirror();
-    const shown = opts?.onBlockReply ? await attempt(() => write(() => opts.onBlockReply(reply))) : false;
-    return mirrored || shown;
+    await mirror();
+    const shown = context.background
+      ? adapters.emit ? await attempt(() => adapters.emit({ sessionKey: ctx.SessionKey, agentId: ctx.AgentId, text: reply.text, idempotencyKey })) : false
+      : opts?.onBlockReply ? await attempt(() => write(() => opts.onBlockReply(reply))) : false;
+    return shown;
   }
   async function notify(context, sample) {
     const { ctx, lang } = context;
     const key = identity(ctx), p = readPolicy();
-    if (!key || !p) return;
+    if (!key || !p || context.background && [...active.values()].some(value => !value.background && identity(value.ctx) === key)) return;
     const found = levels(sample), time = now();
     const fresh = found.filter(level => {
       if (context.acceptedLevels?.includes(level)) return false;
@@ -323,7 +337,7 @@ function createResourceNotices({
       void Promise.allSettled(outstanding).then(results => {
         // A transport can acknowledge a successful send after our UI timeout.
         // Keep that acknowledgement so the next poll cannot send it again.
-        if (results.some(result => result.status === 'fulfilled' && result.value === true)) {
+        if (results.some(result => result.status === 'fulfilled' && result.value?.delivered === true)) {
           acknowledge();
         }
         inFlight.delete(key);
@@ -456,10 +470,12 @@ function createResourceNotices({
     }), sessionWriter: { closed: false, pending: new Set(),
       target: { expectedSessionId: params.sessionId, agentId: params.agentId },
     } };
+    context.opts = { ...context.opts, config: context.opts?.config ?? params.config };
     if (!identity(context.ctx)) return run();
     return contexts.run(context, async () => {
+      attempts.add(context);
       try { return await run(); }
-      finally { await context.sessionWriter.stop?.(); }
+      finally { try { await context.sessionWriter.stop?.(); } finally { attempts.delete(context); } }
     });
   }
   function bindSessionWriter(withOwnedWrites) {
@@ -489,7 +505,22 @@ function createResourceNotices({
     const stopMonitoring = start(context);
     return writer.stop;
   }
-  return { configure, isEnabled: () => Boolean(readPolicy()), snapshot, levels, runReply, monitorRun, bindSessionWriter };
+  function trackProcess(session) {
+    const context = contexts.getStore();
+    if (!readPolicy() || !session?.id || session.exited || !context?.sessionWriter || context.excluded || processes.has(session.id)) return;
+    const ctx = {};
+    for (const key of ['SessionKey', 'AgentId', 'Provider', 'Surface', 'OriginatingChannel', 'OriginatingTo', 'AccountId', 'SenderId', 'From', 'MessageThreadId', 'ThreadId']) if (context.ctx[key] !== undefined) ctx[key] = context.ctx[key];
+    ctx.AgentId ??= context.sessionWriter.target.agentId;
+    const background = { ctx, lang: context.lang, acceptedLevels: context.acceptedLevels,
+      opts: { config: context.opts?.config }, background: true };
+    processes.set(session.id, start(background));
+  }
+  function finishProcess(session) {
+    const id = typeof session === 'string' ? session : session?.id;
+    processes.get(id)?.();
+    processes.delete(id);
+  }
+  return { configure, isEnabled: () => Boolean(readPolicy()), snapshot, levels, runReply, monitorRun, bindSessionWriter, trackProcess, finishProcess };
 }
 
 const instance = createResourceNotices();

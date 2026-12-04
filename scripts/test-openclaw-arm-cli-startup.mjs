@@ -44,6 +44,17 @@ function shouldRunStateMigrationOnlyWithLegacyInputs(commandPath) {
   execFileSync('bash', [path.join(root, 'scripts/patch-openclaw-arm-cli-startup.sh'), packageRoot], {stdio: 'inherit'});
   assert.equal(fs.readFileSync(guardPath, 'utf8'), once, 'patch should be idempotent');
 
+  const runOptions={stdio:['pipe','pipe','pipe'],timeout:5000,input:''};
+  const patch=[path.join(root,'scripts/patch-openclaw-arm-cli-startup.sh'),packageRoot];
+  fs.writeFileSync(guardPath,once+'\nconst invalid = ;');
+  assert.throws(()=>execFileSync('bash',patch,runOptions),'invalid syntax must fail, even with closed stdin');
+  fs.writeFileSync(guardPath,once);
+  fs.copyFileSync(guardPath,path.join(dist,'config-guard-duplicate.js'));
+  assert.throws(()=>execFileSync('bash',patch,runOptions),'ambiguous guard must fail');
+  fs.unlinkSync(path.join(dist,'config-guard-duplicate.js'));
+  fs.unlinkSync(guardPath);
+  assert.throws(()=>execFileSync('bash',patch,runOptions),'missing guard must fail');
+
   const unsupportedRoot = path.join(temp, 'unsupported');
   fs.mkdirSync(path.join(unsupportedRoot, 'dist'), {recursive: true});
   fs.writeFileSync(path.join(unsupportedRoot, 'package.json'), JSON.stringify({name: 'openclaw', version: '2027.1.0'}));

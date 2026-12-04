@@ -68,7 +68,7 @@ func TestOpenAITerraPinnedRuntime(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "node", "../../scripts/test-openai-terra-runtime.mjs", root, file)
+	cmd := exec.CommandContext(ctx, "node", "../../scripts/openai-terra-runtime-fixture.mjs", root, file)
 	cmd.Env = append(os.Environ(), "OPENCLAW_CONFIG_PATH="+file, "OPENCLAW_STATE_DIR="+dir, "OPENCLAW_HOME="+filepath.Join(dir, "home"))
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("pinned runtime compatibility: %v\n%s", err, output)

@@ -396,7 +396,14 @@ function applyTranslations() {
     button.classList.toggle('active', button.dataset.lang === state.lang);
   });
   const languageSelect = document.querySelector('[data-lang-select]');
-  if (languageSelect) languageSelect.value = state.lang;
+  if (languageSelect) {
+    languageSelect.value = state.lang;
+    for (const option of languageSelect.options) {
+      if (option.value === 'zh') option.textContent = text('中文', 'Chinese');
+      if (option.value === 'en') option.textContent = text('英文', 'English');
+    }
+    languageSelect.closest('label')?.setAttribute('aria-label', text('语言', 'Language'));
+  }
   document.querySelectorAll('[data-i18n]').forEach(el => {
     const value = translations[state.lang][el.dataset.i18n];
     if (value) el.textContent = value;

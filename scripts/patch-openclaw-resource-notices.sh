@@ -14,6 +14,7 @@ function find(pattern, anchor) {
 }
 const delivery = find(/^task-registry-delivery-runtime-.*\.js$/, 'export { sendMessage }');
 const transcript = find(/^transcript\.runtime-.*\.js$/, 'appendAssistantMessageToSessionTranscript');
+const transcriptEvents = find(/^transcript-events-.*\.js$/, 'function emitSessionTranscriptUpdate(');
 const header = 'import a100ResourceNotices from "../scripts/arm-resource-notices.cjs";\n' +
   `a100ResourceNotices.configure({notify:async params=>{const {sendMessage}=await import("./${path.basename(delivery)}");return sendMessage({...params,bestEffort:false,queuePolicy:"best_effort"});},\n` +
   `mirror:async params=>{const {appendAssistantMessageToSessionTranscript}=await import("./${path.basename(transcript)}");return appendAssistantMessageToSessionTranscript(params);}});\n`;
@@ -57,6 +58,22 @@ for (const [pattern, anchor, wrapper] of [
   }
   edits.push([file, source]);
 }
+// Keep advisory monitoring alive for registered background commands, without
+// changing command execution, queueing, timeouts or channel ingress.
+const registry = find(/^bash-process-registry-.*\.js$/, 'function markBackgrounded(session) {');
+let registrySource = fs.readFileSync(registry, 'utf8');
+if (!registrySource.includes('A100_RESOURCE_BACKGROUND_PROCESS')) {
+  for (const [before, after] of [
+    ['function markBackgrounded(session) {\n', 'function markBackgrounded(session) {\n\t// A100_RESOURCE_BACKGROUND_PROCESS\n\ta100ResourceNotices.trackProcess(session);\n'],
+    ['function markExited(session, exitCode, exitSignal, status, exitReason) {\n', 'function markExited(session, exitCode, exitSignal, status, exitReason) {\n\ta100ResourceNotices.finishProcess(session);\n'],
+    ['function deleteSession(id) {\n', 'function deleteSession(id) {\n\ta100ResourceNotices.finishProcess(id);\n'],
+  ]) {
+    if (registrySource.split(before).length !== 2) throw Error('unexpected resource process registry boundary');
+    registrySource = registrySource.replace(before, after);
+  }
+  registrySource = header + `a100ResourceNotices.configure({emit:async p=>{const {t:emit}=await import("./${path.basename(transcriptEvents)}");emit({sessionKey:p.sessionKey,agentId:p.agentId,message:{role:"assistant",content:[{type:"text",text:p.text}],idempotencyKey:p.idempotencyKey},messageId:p.idempotencyKey});return true;}});\n` + registrySource;
+}
+edits.push([registry, registrySource]);
 const index = path.join(dist, 'control-ui/index.html');
 let html = fs.readFileSync(index, 'utf8');
 if (!html.includes('resource-choice-ui.js')) html = html.replace('</head>', '  <script src="./resource-choice-ui.js" defer></script>\n  </head>');
@@ -73,6 +90,11 @@ const uiFiles = fs.readdirSync(assets).filter(name => /^index-.*\.js$/.test(name
 if (uiFiles.length !== 1) throw Error('missing pinned Control UI text renderer');
 const ui = uiFiles[0];
 let uiSource = fs.readFileSync(ui, 'utf8');
+if (!uiSource.includes('A100_RESOURCE_LIVE_MESSAGE')) {
+  const before = 'function aR(e,t){';
+  if (uiSource.split(before).length !== 2) throw Error('unexpected Control UI live message handler');
+  uiSource = uiSource.replace(before, before + '/* A100_RESOURCE_LIVE_MESSAGE */if(HL(e,t?.sessionKey?.trim(),t?.agentId)&&UL(e,t?.sessionKey?.trim(),t?.agentId)&&globalThis.A100ResourceUI?.receiveLiveMessage(e,t))return;');
+}
 if (!uiSource.includes('A100_RESOURCE_MESSAGE_METADATA')) {
   // A prior normalizer may also localize text. Capture resource metadata
   // first, otherwise the visible translation removes the machine marker.

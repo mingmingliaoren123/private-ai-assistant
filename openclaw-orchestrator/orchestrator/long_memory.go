@@ -26,10 +26,19 @@ import (
 //go:embed long_memory_worker.mjs
 var longMemoryWorker string
 
-type MemoryError struct{ Code string }
+type MemoryResourceLimit struct {
+	Kind      string  `json:"kind"`
+	Value     float64 `json:"value"`
+	Threshold float64 `json:"threshold"`
+}
+
+type MemoryError struct {
+	Code           string
+	ResourceLimits []MemoryResourceLimit
+}
 
 func (e *MemoryError) Error() string { return e.Code }
-func memoryError(code string) error  { return &MemoryError{code} }
+func memoryError(code string) error  { return &MemoryError{Code: code} }
 
 type MemoryUpdate struct {
 	RequestID          string `json:"requestId,omitempty"`
@@ -44,18 +53,20 @@ type MemoryUpdate struct {
 	Rebuild            bool   `json:"rebuild"`
 }
 type MemoryJob struct {
-	RequestID       string            `json:"requestId,omitempty"`
-	ID              string            `json:"id"`
-	Phase           string            `json:"phase"`
-	Code            string            `json:"code,omitempty"`
-	StartedAt       string            `json:"startedAt"`
-	CompletedAt     string            `json:"completedAt,omitempty"`
-	Revision        string            `json:"revision"`
-	Identity        string            `json:"identity,omitempty"`
-	Indexes         map[string]string `json:"indexes,omitempty"`
-	BuildIdentity   string            `json:"buildIdentity,omitempty"`
-	RuntimeVerified bool              `json:"runtimeVerified,omitempty"`
-	ConfigSaved     bool              `json:"configSaved,omitempty"`
+	RequestID        string                `json:"requestId,omitempty"`
+	ID               string                `json:"id"`
+	Phase            string                `json:"phase"`
+	Code             string                `json:"code,omitempty"`
+	ResourceLimits   []MemoryResourceLimit `json:"resourceLimits,omitempty"`
+	StartedAt        string                `json:"startedAt"`
+	CompletedAt      string                `json:"completedAt,omitempty"`
+	Revision         string                `json:"revision"`
+	Identity         string                `json:"identity,omitempty"`
+	Indexes          map[string]string     `json:"indexes,omitempty"`
+	BuildIdentity    string                `json:"buildIdentity,omitempty"`
+	RuntimeVerified  bool                  `json:"runtimeVerified,omitempty"`
+	VerifiedRevision string                `json:"verifiedRevision,omitempty"`
+	ConfigSaved      bool                  `json:"configSaved,omitempty"`
 }
 type MemorySettings struct {
 	Enabled         bool            `json:"enabled"`
@@ -82,6 +93,9 @@ type memoryState struct {
 	worker          chan struct{}
 	fileReader      chan struct{}
 	busy            bool
+	closing         bool
+	done            chan struct{}
+	cancel          context.CancelFunc
 	validationMu    sync.Mutex
 	validationKey   string
 	validationAt    time.Time
@@ -352,8 +366,7 @@ func (s *Service) LongMemorySettings() (MemorySettings, error) {
 	}
 	m := memoryDefaults(c)
 	enabled := m["enabled"] != false
-	p := searchObject(c, "plugins")
-	if p["enabled"] == false || searchObject(p, "entries", "memory-core")["enabled"] == false || searchObject(p, "slots")["memory"] == "none" {
+	if !memoryPluginsEnabled(c) {
 		enabled = false
 	}
 	r := MemorySettings{Enabled: enabled, Configured: len(m) > 0, Provider: stringValue(m["provider"]), Model: stringValue(m["model"]), BaseURL: stringValue(searchObject(m, "remote")["baseUrl"]), HasKey: searchCredentialPresent(searchObject(m, "remote")["apiKey"]), Revision: memoryRevision(c), Status: "unconfigured", Available: map[string]bool{"none": true}, Credentials: []string{}}
@@ -378,7 +391,7 @@ func (s *Service) LongMemorySettings() (MemorySettings, error) {
 	if r.Enabled && r.Configured {
 		if s.memoryIndexesValid(c) {
 			r.Status = "ready"
-			if good := s.memorySuccessSnapshot(); good == nil || !good.RuntimeVerified {
+			if good := s.memorySuccessSnapshot(); good == nil || !good.RuntimeVerified || good.VerifiedRevision != memoryRevision(c) {
 				r.Status = "awaiting_activation"
 			}
 		}
@@ -591,15 +604,20 @@ func (s *Service) memoryWorker(ctx context.Context, req map[string]any) (json.Ra
 		return nil, memoryError("MEMORY_OPERATION_FAILED")
 	}
 	var result struct {
-		OK     bool            `json:"ok"`
-		Code   string          `json:"code"`
-		Result json.RawMessage `json:"result"`
+		OK             bool                  `json:"ok"`
+		Code           string                `json:"code"`
+		Result         json.RawMessage       `json:"result"`
+		ResourceLimits []MemoryResourceLimit `json:"resourceLimits"`
 	}
 	if json.Unmarshal(bytes.TrimSpace(out.data[at+len(marker):]), &result) != nil {
 		return nil, memoryError("MEMORY_OPERATION_FAILED")
 	}
 	if e != nil || !result.OK {
-		return nil, memoryError(result.Code)
+		failure := &MemoryError{Code: result.Code}
+		if result.Code == "MEMORY_RESOURCE_LIMIT" {
+			failure.ResourceLimits = result.ResourceLimits
+		}
+		return nil, failure
 	}
 	return result.Result, nil
 }
@@ -732,13 +750,24 @@ func (s *Service) StartLongMemory(ctx context.Context, u MemoryUpdate) (result *
 		}()
 	}
 	s.longMemory.mu.Lock()
-	if s.longMemory.busy {
+	if s.longMemory.busy || s.longMemory.closing {
 		s.longMemory.mu.Unlock()
 		return nil, memoryError("MEMORY_BUSY")
 	}
 	s.longMemory.busy = true
+	s.longMemory.done = make(chan struct{})
+	done := s.longMemory.done
+	jobCtx, cancel := context.WithTimeout(s.runtimeContext(), 20*time.Minute)
+	s.longMemory.cancel = cancel
 	s.longMemory.mu.Unlock()
-	release := func() { s.longMemory.mu.Lock(); s.longMemory.busy = false; s.longMemory.mu.Unlock() }
+	release := func() {
+		cancel()
+		s.longMemory.mu.Lock()
+		s.longMemory.busy = false
+		s.longMemory.cancel = nil
+		close(done)
+		s.longMemory.mu.Unlock()
+	}
 	before, e := s.readWebSearchConfig()
 	if e != nil {
 		release()
@@ -778,8 +807,6 @@ func (s *Service) StartLongMemory(ctx context.Context, u MemoryUpdate) (result *
 	accepted := job
 	go func() {
 		defer release()
-		jobCtx, cancel := context.WithTimeout(s.runtimeContext(), 20*time.Minute)
-		defer cancel()
 		err := s.runMemorySetup(jobCtx, before, desired, &job, !reuseIndex)
 		if err != nil {
 			job.Phase = "failed"
@@ -787,9 +814,13 @@ func (s *Service) StartLongMemory(ctx context.Context, u MemoryUpdate) (result *
 			var typed *MemoryError
 			if errors.As(err, &typed) {
 				job.Code = typed.Code
+				job.ResourceLimits = typed.ResourceLimits
 			}
 			if jobCtx.Err() != nil {
 				job.Code = "MEMORY_TIMEOUT"
+				if errors.Is(jobCtx.Err(), context.Canceled) {
+					job.Phase, job.Code = "interrupted", "MEMORY_INTERRUPTED"
+				}
 			}
 		} else {
 			job.Phase = "completed"
@@ -962,6 +993,7 @@ func (s *Service) runMemorySetup(ctx context.Context, before, desired map[string
 		return memoryError("MEMORY_CONFLICT")
 	}
 	job.RuntimeVerified = true
+	job.VerifiedRevision = memoryRevision(desired)
 
 	return nil
 }
@@ -1270,4 +1302,128 @@ func (s *Service) verifyMemoryRuntime(ctx context.Context, c map[string]any) err
 		}
 	}
 	return nil
+}
+
+// memoryPluginsEnabled reflects the current native plugin policy without a network call.
+func memoryPluginsEnabled(c map[string]any) bool {
+	p := searchObject(c, "plugins")
+	slot := stringValue(searchObject(p, "slots")["memory"])
+	if p["enabled"] == false || (slot != "" && slot != "memory-core") {
+		return false
+	}
+	ids := []string{"memory-core"}
+	provider := stringValue(memoryDefaults(c)["provider"])
+	if provider == "gemini" {
+		provider = "google"
+	}
+	if provider != "" && provider != "none" && provider != "auto" {
+		ids = append(ids, provider)
+	}
+	allow, deny := configStringSlice(p["allow"]), configStringSlice(p["deny"])
+	for _, id := range ids {
+		if searchObject(p, "entries", id)["enabled"] == false {
+			return false
+		}
+		allowed := len(allow) == 0
+		for _, value := range allow {
+			if value == id {
+				allowed = true
+			}
+		}
+		if !allowed {
+			return false
+		}
+		for _, value := range deny {
+			if value == id {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// CheckLongMemoryActivation checks the existing config/index; it never rebuilds
+// an index or replays a save, and is only called explicitly by the user.
+func (s *Service) CheckLongMemoryActivation(ctx context.Context) (MemorySettings, error) {
+	s.longMemory.mu.Lock()
+	if s.longMemory.busy || s.longMemory.closing {
+		s.longMemory.mu.Unlock()
+		return MemorySettings{}, memoryError("MEMORY_BUSY")
+	}
+	s.longMemory.busy = true
+	s.longMemory.done = make(chan struct{})
+	done := s.longMemory.done
+	checkCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	s.longMemory.cancel = cancel
+	s.longMemory.mu.Unlock()
+	defer func() {
+		cancel()
+		s.longMemory.mu.Lock()
+		s.longMemory.busy = false
+		s.longMemory.cancel = nil
+		close(done)
+		s.longMemory.mu.Unlock()
+	}()
+	c, err := s.readWebSearchConfig()
+	if err != nil {
+		return MemorySettings{}, err
+	}
+	if !memoryPluginsEnabled(c) {
+		return s.LongMemorySettings()
+	}
+	if !s.memoryIndexesValid(c) {
+		return s.LongMemorySettings()
+	}
+	if err = s.RequireGatewayReady(checkCtx); err != nil {
+		return MemorySettings{}, memoryError("MEMORY_GATEWAY")
+	}
+	if err = s.verifyMemoryRuntime(checkCtx, c); err != nil {
+		return MemorySettings{}, memoryError("MEMORY_SAVED_CHECK_PENDING")
+	}
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	current, err := s.readWebSearchConfig()
+	if err != nil {
+		return MemorySettings{}, err
+	}
+	if memoryRevision(current) != memoryRevision(c) {
+		return MemorySettings{}, memoryError("MEMORY_CONFLICT")
+	}
+	good := s.memorySuccessSnapshot()
+	if good == nil {
+		return s.LongMemorySettings()
+	}
+	good.RuntimeVerified, good.VerifiedRevision = true, memoryRevision(c)
+	good.Phase, good.Code = "completed", ""
+	if err = s.saveMemorySuccess(*good); err != nil {
+		return MemorySettings{}, err
+	}
+	if job := s.memoryJobSnapshot(); job != nil && job.ID == good.ID && job.Phase == "awaiting_activation" {
+		job.Phase, job.Code, job.RuntimeVerified, job.VerifiedRevision = "completed", "", true, good.VerifiedRevision
+		if err = s.setMemoryJob(*job); err != nil {
+			return MemorySettings{}, err
+		}
+	}
+	return s.LongMemorySettings()
+}
+
+// StopMemoryTasks closes admission first, cancels work, then waits for its
+// durable terminal record. The upgrade helper still owns service replacement.
+func (s *Service) StopMemoryTasks(ctx context.Context) error {
+	s.longMemory.mu.Lock()
+	s.longMemory.closing = true
+	cancel, done := s.longMemory.cancel, s.longMemory.done
+	s.longMemory.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }

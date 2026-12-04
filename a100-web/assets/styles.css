@@ -1124,6 +1124,8 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .memory-file-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid var(--line-soft); padding: 6px 0; }
 .memory-file-row button { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .memory-file-row small { color: var(--muted); overflow-wrap: anywhere; }
+.memory-file-row .memory-file-path { min-width: 0; }
+.memory-file-row .memory-file-purpose { flex-basis: 100%; }
 .long-memory-layout > .form-field > .textarea { width: 100%; box-sizing: border-box; }
 .long-memory-section { min-width: 0; }
 .long-memory-section + .long-memory-section { border-top: 1px solid var(--line-soft); padding-top: 16px; }

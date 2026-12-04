@@ -42,3 +42,10 @@ ARM64 包必须在 ARM64 Ubuntu、ARM64 虚拟机或 `linux/arm64` 容器中做�
 Web 源码及其 Go 模块统一使用 `a100-web/`。旧业务页面（客户、单据、周报等）不属于当前 A100 功能，已移除前端实现及专用资源。模型、通道、邮箱智能体、系统和离线升级继续使用原有接口。
 
 运行文件仍为 `bin/a100-web`，服务引用统一为 `a100-web.service`，Web 仍按需启动，不新增开机常驻服务；日志清理使用 `a100-log-cleanup.service` 和 `a100-log-cleanup.timer`。`STA100_*` 环境变量、数据库及升级载荷路径保持不变。源码目录改名不迁移已安装数据，也不改变签名校验或升级回滚机制。仓库不保留预编译 Web 二进制；默认构建从源码编译，使用 `STA100_DEPLOY_SKIP_BUILD=1` 前必须自行准备当前架构的 `a100-web/a100-web`。
+
+### 完整回归入口
+
+从项目根目录执行 `node --test --test-concurrency=2 scripts/test-*.mjs`。
+Go 模块分别在 `a100-web`、`openclaw-orchestrator` 内运行 `../.tools/go/bin/go test -race ./...`。
+原生固定版本兼容检查可设置 `A100_TEST_OPENCLAW_ROOT` 和 `A100_TEST_MEMORY_RUNTIME` 为 OpenClaw 包的绝对路径后运行 Orchestrator 测试。
+`scripts/openai-terra-runtime-fixture.mjs` 是 Go 测试传参调用的内部辅助程序，不作为独立 Node 测试运行。

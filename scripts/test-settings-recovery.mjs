@@ -73,3 +73,19 @@ test('disable confirmation ends before a submission enters status recovery',asyn
  c.memoryRequest=async()=>{throw new TypeError('offline')};c.loadLongMemory=async()=>null;
  await c.saveLongMemory(true);assert.equal(c.state.longMemoryDraft.confirming,false);assert.equal(c.memorySubmissionPending(),true);assert.equal(c.state.longMemoryDraft.error,'MEMORY_STATUS_PENDING');
 });
+
+test('status recheck preserves unsaved memory credentials from an older completed job',async()=>{
+ const c=fixture();c.state.longMemoryDraft.apiKey='unsaved-fixture-key';c.state.longMemoryError=new Error('temporary status error');
+ c.loadLongMemory=async()=>c.state.longMemory;
+ await c.recheckMemoryStatus();assert.equal(c.state.longMemoryDraft.apiKey,'unsaved-fixture-key');
+ c.state.longMemory.status='awaiting_activation';let checks=0;
+ c.memoryRequest=async(path,opts)=>{assert.equal(path,'/api/v1/openclaw/long-memory/check');assert.equal(opts.method,'POST');checks++;return {...c.state.longMemory,status:'ready'};};
+ await c.recheckMemoryStatus();assert.equal(checks,1);assert.equal(c.state.longMemoryDraft.apiKey,'unsaved-fixture-key');
+});
+
+test('only the matching submitted memory job clears its draft once',()=>{
+ const c=fixture();c.state.longMemoryDraft.apiKey='submitted-key';c.state.memorySubmittedRequestId='my-request';
+ c.state.longMemory.job={id:'job',requestId:'my-request',phase:'completed'};c.applyMemoryPoll(c.state.longMemory);
+ assert.equal(c.state.longMemoryDraft.apiKey,'');assert.equal(c.state.memorySubmittedRequestId,null);
+ c.state.longMemoryDraft.apiKey='next-unsaved-key';c.applyMemoryPoll(c.state.longMemory);assert.equal(c.state.longMemoryDraft.apiKey,'next-unsaved-key');
+});

@@ -91,6 +91,24 @@ for(const arch of ['arm64','amd64'])test(`${arch} release patch migration, execu
  const original=fs.readFileSync(path.join(dir,'dist',selected),'utf8');
  execFileSync('bash',[path.join(root,'scripts/patch-openclaw-no-update.sh'),dir],{stdio:'pipe'});
  const patched=fs.readFileSync(path.join(dir,'dist',selected),'utf8');
+ const execName=names.find(n=>n.startsWith('bash-tools-')&&fs.readFileSync(path.join(dir,'dist',n),'utf8').includes('function a100BlocksRuntimeUpgradeCommand('));
+ const execSource=fs.readFileSync(path.join(dir,'dist',execName),'utf8');
+ const blocks=new Function('a100UpgradeGuardFS','path',extract(execSource,'function a100BlocksRuntimeUpgradeCommand(', '\n/** Creates an exec tool instance')+';return a100BlocksRuntimeUpgradeCommand;')(fs,path);
+ const workspace=path.join(dir,'data/openclaw-home/.openclaw/workspace');fs.mkdirSync(path.join(workspace,'memory'),{recursive:true});
+ const note=path.join(workspace,'memory/my-notes.md');fs.writeFileSync(note,'my memory');
+ assert.equal(blocks('rm '+note),false);
+ assert.equal(blocks('cp /tmp/note.md '+path.join(workspace,'memory/new-note.md')),false);
+ assert.equal(blocks('rm '+path.join(workspace,'credentials.json')),true);
+ assert.equal(blocks('rm '+workspace),true);
+ assert.equal(blocks('cp '+note+' --target-directory=/opt/a100-private-ai-assistant/bin'),true);
+ assert.equal(blocks('cp -t /opt/a100-private-ai-assistant/bin '+note),true);
+ assert.equal(blocks('rm '+note+'; openclaw update'),true);
+ fs.symlinkSync('/tmp',path.join(workspace,'escape'));
+ assert.equal(blocks('rm '+path.join(workspace,'escape/a100-target')),true);
+ const linked=path.join(workspace,'hardlink.md');fs.linkSync(note,linked);
+ assert.equal(blocks('rm '+linked),true);
+ for(const command of ['openclaw update','sudo apt install openclaw','rm /opt/a100-private-ai-assistant/bin/a100-web'])assert.equal(blocks(command),true,command);
+
  assert.ok(patched.includes('A100_CURRENT_TURN_INTENT_V1'));
  assert.ok(!/if \(a100BlocksManagedWeixinRemoval\(promptFor/.test(patched));
  assert.ok(patched.includes('blocked.blockedBy === "a100-weixin-policy" ? ('));
