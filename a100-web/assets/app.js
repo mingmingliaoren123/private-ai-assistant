@@ -4307,7 +4307,7 @@ function cancelPendingChannelQR(channel, session) {
 
 function closeModal() {
   if (state.modalContext?.kind === 'web-search') state.webSearchDraft = null;
-  if (['long-memory','memory-editor','memory-files'].includes(state.modalContext?.kind)){state.longMemoryDraft=null;state.memoryEdit=null;}
+  if (['long-memory','memory-editor','memory-files'].includes(state.modalContext?.kind)){state.longMemoryDraft=null;state.memoryEdit=null;state.memoryOverview=null;state.memoryFiles=null;}
   const closedQRChannel = state.modalContext?.kind === 'channel-qr' ? state.modalContext.channel : '';
   const closedTelegramAccount = state.modalContext?.kind === 'channel-account' && state.modalContext.channel === 'telegram';
   const pendingWeixinQR = closedQRChannel === 'openclaw-weixin' ? { ...(state.channelQR || {}) } : null;
@@ -5060,7 +5060,7 @@ document.addEventListener('click', e => {
     'memory-review-files':()=>void openMemoryFiles(),
     'memory-edit-file':()=>void editMemoryFile(el.dataset.path),
     'memory-new-file':()=>void editMemoryFile('MEMORY.md'),
-    'memory-new-custom-file':()=>{if(memoryBusy())return;state.memoryEdit={agentId:state.memoryFiles.agent,path:'memory/my-notes.md',content:'',revision:'missing',originalPath:'memory/my-notes.md',originalContent:''};renderMemoryEditor();},
+    'memory-new-custom-file':()=>{if(memoryFilesLocked())return;state.memoryEdit={agentId:state.memoryFiles.agent,path:'memory/my-notes.md',content:'',revision:'missing',originalPath:'memory/my-notes.md',originalContent:''};renderMemoryEditor();},
     'memory-write-file':()=>void saveMemoryFile(),
     'memory-delete-file':()=>void saveMemoryFile(true),
     'open-web-search':()=>void openWebSearchSettings(),

@@ -1094,17 +1094,19 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .form-section h3 { margin: 0 0 4px; font-size: 12.1px; }
 .form-section p { margin: 0; color: var(--muted); font-size: 9.9px; }
 .long-memory-layout { display: grid; gap: 18px; }
-/* Memory pages share one stable frame; other application dialogs keep their layout. */
+/* Memory overview and editor share one stable frame; other dialogs are unchanged. */
 .modal:has(.memory-dialog-content) { height: min(700px, calc(100dvh - 36px)); }
 .modal:has(.memory-dialog-content) > .modal-body { flex: 1 1 auto; min-height: 0; scrollbar-gutter: stable; }
 .modal:has(.memory-dialog-content) > .modal-header,
 .modal:has(.memory-dialog-content) > .modal-footer { flex-shrink: 0; }
 #memoryFilesStatus { min-height: 56px; }
+#memoryFilesStatus:empty { display: none; }
 #memoryFilesAgent:empty { display: none; }
-.modal:has(#memoryTabShell) > .modal-body { display: flex; overflow: hidden; }
-#memoryTabShell { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
-#memoryTabShell > .memory-tabs { flex-shrink: 0; }
-#memoryTabPage { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; }
+#memoryOverview { min-width: 0; display: grid; gap: 20px; }
+#memoryOverview .long-memory-layout { gap: 12px; }
+.memory-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.memory-section-heading h3 { margin-bottom: 0; }
+.memory-settings-actions { display: flex; justify-content: flex-end; margin-top: 16px; }
 @media (max-width: 700px) {
   .modal:has(.memory-dialog-content) { height: 94dvh; }
 }
@@ -1118,7 +1120,6 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .settings-disclosure > p { line-height: 1.6; color: var(--muted); }
 .settings-disclosure > .form-field + .form-field { margin-top: 12px; }
 .settings-disclosure > .settings-check { margin-bottom: 12px; }
-.memory-tabs { margin-bottom: 18px; }
 .memory-content-review { display: grid; gap: 8px; margin-top: 12px; justify-items: start; }
 .memory-file-list { display: grid; gap: 8px; }
 .memory-file-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid var(--line-soft); padding: 6px 0; }

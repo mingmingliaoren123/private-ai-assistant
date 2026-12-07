@@ -50,6 +50,7 @@ test('search settings isolate secrets, confirm disable, preserve drafts and loca
   assert.match(await page.locator('#modalBody').innerText(),lang==='en'?/Specific web pages can still be read when disabled/:/关闭后仍可读取指定网页/);
   assert.equal(await page.locator('#webSearchKey').inputValue(),'');
   assert.equal(await page.locator('#webSearchProvider option[value="duckduckgo"]').count(),0);
+  assert.equal(await page.locator('#webSearchProvider option[value="__auto"]').count(),0);
   assert.equal(await page.locator('#webSearchMode').count(),0);assert.equal(await page.locator('#webSearchProvider').count(),1);
   assert.equal(await page.locator('#webSearchCheckStatus [data-tone]').getAttribute('data-tone'),'success');
   await page.setViewportSize({width:390,height:780});
@@ -104,10 +105,16 @@ test('search settings isolate secrets, confirm disable, preserve drafts and loca
   await page.locator('[data-action="close-modal"]').first().click();
   assert.equal(await page.evaluate(()=>state.webSearchDraft),null);
   failSave=false;
-  settings={enabled:false,mode:'auto',provider:'',region:'global',revision:'initial',configured:{},available:{brave:true,gemini:true,minimax:true,'parallel-free':true,duckduckgo:true},test:{status:'untested'},initialModel:{eligible:true,reusable:true,model:'minimax/test',provider:'minimax',region:'cn',revision:'model-one'}};
+  settings={enabled:false,mode:'auto',provider:'',region:'global',revision:'initial',configured:{},available:{brave:true,gemini:true,minimax:true,'parallel-free':true,duckduckgo:true},test:{status:'untested'},modelCredentials:{minimax:{reusable:true,provider:'minimax',region:'cn',revision:'model-one'},gemini:{reusable:true,provider:'google',region:'global',revision:'google-one'}}};
   await page.locator('[data-action="open-web-search"]').click();
   await page.waitForFunction(()=>state.webSearchDraft?.revision==='initial');
   await page.locator('#webSearchEnabled').check();
+  assert.equal(await page.locator('#webSearchProvider').inputValue(),'');
+  const unselectedWrites=writes.length;
+  await page.locator('[data-action="save-web-search"]').click();
+  assert.equal(writes.length,unselectedWrites,'a search service must be explicitly selected');
+  assert.match(await page.locator('#webSearchCheckStatus').innerText(),await page.evaluate(()=>state.lang)==='en'?/Select a search service/:/请选择搜索服务/);
+  await page.locator('#webSearchProvider').selectOption('minimax');
   assert.equal(await page.locator('#webSearchProvider').inputValue(),'minimax');
   await revealSearchKey(page);assert.equal(await page.locator('#webSearchReuseModel').isChecked(),true);
   assert.equal(await page.locator('#webSearchKey').count(),0);
@@ -122,8 +129,34 @@ test('search settings isolate secrets, confirm disable, preserve drafts and loca
   assert.equal(writes.at(-1).useModelCredentials,true);
   assert.equal(writes.at(-1).apiKey,'');
   assert.equal(writes.at(-1).modelRevision,'model-one');
-  assert.equal(await page.locator('#webSearchReuseModel').count(),0);
+  assert.equal(await page.locator('#webSearchReuseModel').isChecked(),false,'saved search credentials must be retained by default');
   await revealSearchKey(page);assert.equal(await page.locator('#webSearchKey').inputValue(),'');
+  // Reuse is available after the first save, and each service gets its own
+  // credential source without carrying an unsaved key to another provider.
+  await page.locator('#webSearchReuseModel').check();
+  assert.equal(await page.locator('#webSearchKey').count(),0);
+  await page.locator('#webSearchCustomKey').check();
+  await page.locator('#webSearchRegion').selectOption('global');
+  await page.locator('#webSearchReuseModel').check();
+  assert.equal(await page.locator('#webSearchRegion').inputValue(),'cn');
+  await page.locator('#webSearchCustomKey').check();
+  assert.equal(await page.locator('#webSearchRegion').inputValue(),'global','switching back to a manual key must restore its region');
+  await page.locator('#webSearchKey').fill('private-replacement-search-key');
+  await page.locator('[data-action="save-web-search"]').click();
+  await page.waitForFunction(()=>!state.webSearchBusy);
+  assert.equal(writes.at(-1).useModelCredentials,false);
+  assert.equal(writes.at(-1).apiKey,'private-replacement-search-key');
+  await page.locator('#webSearchProvider').selectOption('gemini');
+  await revealSearchKey(page);
+  assert.equal(await page.locator('#webSearchReuseModel').isChecked(),true);
+  await page.locator('[data-action="save-web-search"]').click();
+  await page.waitForFunction(()=>!state.webSearchBusy);
+  assert.equal(writes.at(-1).modelRevision,'google-one');
+  assert.equal(writes.at(-1).provider,'gemini');
+  assert.equal(writes.at(-1).useModelCredentials,true);
+  assert.equal(writes.at(-1).apiKey,'');
+  await page.locator('#webSearchProvider').selectOption('minimax');
+  await revealSearchKey(page);
   for(const provider of ['parallel-free']) {
    await page.locator('#webSearchKey').fill('must-not-leak-to-free-provider');
    await page.locator('#webSearchProvider').selectOption(provider);

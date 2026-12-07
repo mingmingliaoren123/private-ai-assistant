@@ -42,10 +42,10 @@ async function openLongMemory(){
  if(memoryBusy())return;
  const s=await loadLongMemory(true);
  if(!s){toast(text('读取失败','Could not load settings'),memoryMessage(state.longMemoryError?.code),'warning');return;}
- resetMemoryDraft(s);state.memoryView={};state.memoryFiles=null;
+ resetMemoryDraft(s);state.memoryView={};state.memoryFiles=null;state.memoryOverview=null;
  if(!memoryJobRunning()&&!memorySubmissionPending())state.memorySubmittedRequestId=null;
  if(state.memorySubmission){reconcileMemorySubmission(s);if(memorySubmissionPending())state.longMemoryDraft.error='MEMORY_STATUS_PENDING';}
- renderLongMemoryModal();if(memoryJobRunning()||memorySubmissionPending())scheduleMemoryPoll();
+ renderLongMemoryModal();if(memoryJobRunning()||memorySubmissionPending())scheduleMemoryPoll();else void openMemoryFiles();
 }
 function captureMemoryDraft(){const d=state.longMemoryDraft;if(!d||state.modalContext?.kind!=='long-memory'||d.confirming)return;for(const [key,id]of Object.entries({provider:'memoryProvider',model:'memoryModel',baseUrl:'memoryBaseURL',apiKey:'memoryKey',credentialProvider:'memoryCredential'})){const el=document.getElementById(id);if(el)d[key]=el.value;}const enabled=document.getElementById('memoryEnabled');if(enabled)d.enabled=enabled.checked;const advanced=document.querySelector('[data-settings-detail="memory-advanced"]');if(advanced)(state.memoryView ||= {})['memory-advanced']=advanced.open;}
 function memoryDraftChanged(s,d){
@@ -58,66 +58,62 @@ function renderMemoryCheckStatus(s,d){
  const symbol=tone==='error'?'circle-alert':busy&&!d.error?'loader-circle':tone==='success'?'circle-check':tone==='warning'?'triangle-alert':'info';
  const message=(d.error?memoryMessage(d.error):'')||(memoryBusy()?text('正在处理，请稍候','Processing; please wait'):memoryStatusText(s));
  const time=s.status==='ready'&&s.job?.phase==='completed'&&s.job?.completedAt?new Date(s.job.completedAt):null;
- const review=tone==='success'&&s.enabled&&d.enabled?`<div class="memory-content-review" data-memory-content-review><p class="settings-brief">${text('请到“我的记忆”添加或检查内容，确保准确且属于你；内容为空时，无记忆可供检索。','Add or review content in “My memories” to ensure it is yours and accurate. Empty memories have nothing to retrieve.')}</p><button class="button ghost small" data-action="memory-review-files">${icon('file-text')}${text('查看我的记忆','View my memories')}</button></div>`:'';
+ const review=tone==='success'&&s.enabled&&d.enabled?`<div class="memory-content-review" data-memory-content-review><p class="settings-brief">${text('请在下方添加或检查记忆内容，确保准确且属于你。','Add or review your memories below to ensure they are yours and accurate.')}</p></div>`:'';
  return `<div class="long-memory-status" data-tone="${tone}" role="${tone==='error'?'alert':'status'}" aria-live="polite"><span class="long-memory-status-icon" aria-hidden="true">${icon(symbol)}</span><div><strong>${escapeHTML(message)}</strong>${time&&!Number.isNaN(time.getTime())?`<time datetime="${escapeAttr(s.job.completedAt)}">${escapeHTML(time.toLocaleString(state.lang==='en'?'en-US':'zh-CN'))}</time>`:''}${s.job&&['failed','interrupted'].includes(s.job.phase)&&['ready','awaiting_activation'].includes(s.currentStatus)?`<p>${text('最近一次操作未完成：','The last operation did not complete: ')}${escapeHTML(memoryMessage(s.job.code,s.job.resourceLimits))}</p>`:''}${s.job?.configSaved&&s.job?.phase==='failed'?`<p>${text('配置已保存，请重新检测生效状态。','Settings were saved. Check again to confirm activation.')}</p>`:''}${previous?`<p>${text('当前修改尚未检测，以上为上次已保存配置的结果。','Current changes have not been checked. The result above applies to the previously saved settings.')}</p>`:''}</div></div>${review}${s.status==='awaiting_activation'||d.error&&['MEMORY_STATUS_PENDING','MEMORY_STATUS_RETRYING'].includes(d.error)||state.longMemoryError?`<button class="button ghost" data-action="memory-check-status" ${memoryBusy()?'disabled':''}>${icon('refresh-cw')}${text('重新检测','Check again')}</button>${state.memorySubmission&&s.submissionState==='not_received'?`<button class="button ghost" data-action="memory-retry-submit" ${memoryBusy()?'disabled':''}>${text('重试原提交','Retry original submission')}</button>`:''}`:''}`;
 }
 // Keep layout changes scoped to memory dialogs, including the editor.
-function memorySettingsViewKey(){return JSON.stringify([state.lang,state.longMemory]);}
-function memoryTabShell(){return document.getElementById('memoryTabShell');}
-function activateMemoryTab(kind){
- const shell=memoryTabShell(),page=shell?.memoryPages?.[kind];if(!page)return false;
- const current=shell.memoryPages[shell.dataset.active];
- const focusTab=document.activeElement?.closest('.memory-tabs')===shell.querySelector('.memory-tabs');
- const slot=document.getElementById('memoryTabPage'),footer=document.getElementById('modalFooter');
- if(current!==page){
-  if(current){current.scroll=slot.scrollTop;current.body.append(...slot.childNodes);current.footer.append(...footer.childNodes);}
-  slot.append(...page.body.childNodes);footer.append(...page.footer.childNodes);
+function syncMemoryOverviewControls(){
+ const shell=document.getElementById('memoryOverview');if(!shell)return;
+ const locked=memoryBusy()||memoryJobRunning()||memorySubmissionPending();
+ for(const el of shell.querySelectorAll('button,input,select,textarea')){
+  const recovery=['memory-check-status','memory-retry-submit'].includes(el.dataset.action);
+  if(el.memoryStaticDisabled===undefined)el.memoryStaticDisabled=recovery?false:el.disabled;
+  el.disabled=el.memoryStaticDisabled||(recovery?memoryBusy():locked);
  }
- shell.dataset.active=kind;state.modalContext={kind};slot.scrollTop=page.scroll||0;
- const active=kind==='long-memory'?'memory-settings-tab':'memory-open-files';
- for(const button of shell.querySelectorAll('.memory-tabs button')){
-  const selected=button.dataset.action===active;button.classList.toggle('active',selected);
-  if(selected)button.setAttribute('aria-current','page');else button.removeAttribute('aria-current');
-  button.disabled=memoryBusy()||memoryJobRunning()||memorySubmissionPending();
- }
- if(focusTab)shell.querySelector(`[data-action="${active}"]`).focus({preventScroll:true});
- return true;
+ const close=document.querySelector('#modalFooter [data-action="close-modal"]');
+ if(close)close.disabled=memoryBusy();
 }
-function openMemoryModal(options,preserve=false){
- const kind=options.context.kind;
- if(!['long-memory','memory-files'].includes(kind)||state.longMemoryDraft?.confirming){
-  openModal({...options,body:`<div class="memory-dialog-content">${options.body}</div>`});return;
+function openMemoryModal(options){
+ const unified=options.context.kind==='long-memory'&&!state.longMemoryDraft?.confirming;
+ if(!unified){
+  const shell=document.getElementById('memoryOverview');
+  if(shell){shell.memoryScroll=document.getElementById('modalBody').scrollTop;state.memoryOverview=shell;shell.remove();}
+  openModal({...options,body:`<div class="memory-dialog-content">${options.body}</div>`});document.getElementById('modalFooter').memoryHTML=null;return;
  }
- let shell=document.getElementById('modalBackdrop').hidden?null:memoryTabShell();
+ let shell=document.getElementById('modalBackdrop').hidden?null:document.getElementById('memoryOverview');
  if(!shell){
-  openModal({...options,body:`<div class="memory-dialog-content" id="memoryTabShell">${memoryTabs(kind==='long-memory'?'settings':'files')}<div id="memoryTabPage"></div></div>`,footer:''});
-  shell=memoryTabShell();shell.memoryPages={};
+  shell=state.memoryOverview;
+  openModal({...options,body:'',footer:''});
+  document.getElementById('modalFooter').memoryHTML=null;
+  if(!shell){
+   shell=document.createElement('div');shell.id='memoryOverview';shell.className='memory-dialog-content';
+   shell.innerHTML=`<section class="long-memory-section" aria-labelledby="memorySettingsHeading"><h3 id="memorySettingsHeading"></h3><div id="memorySettingsContent"></div></section><section class="long-memory-section" aria-labelledby="memoryFilesHeading"><div class="memory-section-heading"><h3 id="memoryFilesHeading"></h3><button class="button ghost small" data-action="memory-open-files" id="memoryFilesRefresh"></button></div><div class="long-memory-layout"><div id="memoryFilesAgent"></div><p class="settings-brief" id="memoryFilesSummary"></p><div id="memoryFilesHelp"></div><div id="memoryFilesStatus"></div><div id="memoryFilesContent"></div><div id="memoryFilesActions"></div></div></section>`;
+  }
+  document.getElementById('modalBody').append(shell);state.memoryOverview=shell;
+  document.getElementById('modalBody').scrollTop=shell.memoryScroll||0;
  }
- const previous=shell.memoryPages[kind];
- if(!preserve||!previous||previous.lang!==state.lang){
-  const body=document.createElement('div'),footer=document.createElement('div');body.innerHTML=options.body;body.querySelector('.memory-tabs')?.remove();footer.innerHTML=options.footer;
-  if(shell.dataset.active===kind){document.getElementById('memoryTabPage').replaceChildren();document.getElementById('modalFooter').replaceChildren();}
-  shell.memoryPages[kind]={body,footer,lang:state.lang,scroll:previous?.scroll||0};
-  if(shell.dataset.active===kind)delete shell.dataset.active;
- }
- activateMemoryTab(kind);
+ state.modalContext={kind:'long-memory'};
+ const slot=document.getElementById('memorySettingsContent');
+ if(slot.memoryHTML!==options.body){slot.innerHTML=options.body;slot.memoryHTML=options.body;}
+ document.getElementById('memorySettingsHeading').textContent=text('记忆设置','Memory settings');
+ document.getElementById('memoryFilesHeading').textContent=text('我的记忆','My memories');
+ document.getElementById('memoryFilesRefresh').innerHTML=icon('refresh-cw')+text('刷新','Refresh');
  document.getElementById('modalTitle').textContent=options.title;
- const tabs=shell.querySelector('.memory-tabs');tabs.setAttribute('aria-label',text('长期记忆页面','Long-term memory pages'));
- tabs.querySelector('[data-action="memory-settings-tab"]').textContent=text('记忆设置','Memory settings');
- tabs.querySelector('[data-action="memory-open-files"]').textContent=text('我的记忆','My memories');
- applyIcons();applyEnglishUI(document.getElementById('modal'));
- if(kind==='long-memory')shell.memorySettingsKey=memorySettingsViewKey();
+ const footer=document.getElementById('modalFooter');
+ const close=`<button class="button ghost" data-action="close-modal">${text('关闭','Close')}</button>`;
+ if(footer.memoryHTML!==close||!footer.firstElementChild){footer.innerHTML=close;footer.memoryHTML=close;}
+ syncMemoryOverviewControls();applyIcons();applyEnglishUI(document.getElementById('modal'));
 }
 function renderLongMemoryModal(){
  const s=state.longMemory,d=state.longMemoryDraft;if(!s||!d)return;
- const disabled=memoryBusy()||memoryJobRunning()||memorySubmissionPending()?'disabled':'';let body,footer;
+ const disabled='';let body,footer;
  if(d.confirming){
   body=`<div class="long-memory-status" data-tone="warning"><span class="long-memory-status-icon" aria-hidden="true">${icon('triangle-alert')}</span><p>${text('关闭默认长期记忆检索，原始记忆和配置保留。单独启用记忆的智能体不受影响，普通聊天仍可使用。','Disables default memory retrieval. Source memories and settings remain. Agents with memory explicitly enabled and ordinary chat are unaffected.')}</p></div>`;
   footer=`<button class="button ghost" data-action="memory-cancel-disable">${text('取消','Cancel')}</button><button class="button warning" data-action="memory-confirm-disable">${text('确认关闭','Disable memory')}</button>`;
  }else{
   const remote=d.enabled&&d.provider!=='none',credentials=(s.credentials||[]).filter(p=>p===(d.provider==='gemini'?'google':d.provider));
   const keptKey=s.hasKey&&s.provider===d.provider;
-  body=`${memoryTabs('settings',disabled)}<div class="long-memory-layout">
+  body=`<div class="long-memory-layout">
    <label class="settings-check"><input type="checkbox" id="memoryEnabled" ${d.enabled?'checked':''} ${disabled}>${text('启用长期记忆','Enable long-term memory')}</label>
    <div class="form-grid"><label class="form-field full"><span>${text('检索方式','Retrieval method')}</span><select id="memoryProvider" class="input" ${disabled} ${!d.enabled?'disabled':''}><option value="none" ${d.provider==='none'?'selected':''}>${text('本地关键词检索（免费）','Local keyword search (free)')}</option><option value="openai" ${d.provider==='openai'?'selected':''} ${!s.available?.openai?'disabled':''}>${text('OpenAI 语义检索','OpenAI semantic search')}</option><option value="gemini" ${d.provider==='gemini'?'selected':''} ${!s.available?.gemini?'disabled':''}>${text('Google Gemini 语义检索','Google Gemini semantic search')}</option></select></label>
    ${remote?`${keptKey?`<p class="settings-brief">${text('密钥已配置，留空保留。','Key configured; leave blank to keep it.')}</p>`:''}<label class="form-field full"><span>${text('凭据','Credentials')}</span><select class="input" id="memoryCredential" ${disabled}><option value="">${text('独立 API Key','Dedicated API key')}</option>${credentials.map(p=>`<option value="${p}" ${d.credentialProvider===p?'selected':''}>${text('使用已有模型密钥（本次保存时复制）','Use existing model key (copy on save)')}</option>`).join('')}</select></label>
@@ -129,12 +125,15 @@ function renderLongMemoryModal(){
     ${s.configured&&s.enabled?`<div><button class="button ghost" data-action="memory-rebuild" ${disabled}>${icon('refresh-cw')}${text('重建索引','Rebuild index')}</button><p class="long-memory-help">${text('记忆查找异常时使用，正常使用无需操作。','Use if memory lookup has problems; unnecessary during normal use.')}</p></div>`:''}
     <p class="settings-brief">${text('检索配置独立于聊天模型；切换聊天模型不会覆盖。','Retrieval settings are independent of the chat model and remain when it changes.')}</p>
     ${s.overrides?.length?`<div class="long-memory-scope"><span>${text('使用独立配置的智能体','Agents with individual settings')}</span><p>${s.overrides.map(id=>`<span class="long-memory-agent">${escapeHTML(id)}</span>`).join(' ')}</p></div>`:''}
-   </div></details>
-   <p class="settings-brief">${text('仅检索已保存的内容，不会自动永久保存每条聊天。','Searches saved content; it does not automatically save every chat permanently.')}</p></div>`;
-  footer=`<button class="button ghost" data-action="close-modal" ${memoryBusy()?'disabled':''}>${text('关闭','Close')}</button><button class="button primary ${(memoryBusy()||memoryJobRunning()||memorySubmissionPending())&&!['MEMORY_STATUS_PENDING','MEMORY_STATUS_RETRYING'].includes(d.error)?'is-loading':''}" data-action="memory-save" ${disabled}>${icon((memoryBusy()||memoryJobRunning()||memorySubmissionPending())&&!['MEMORY_STATUS_PENDING','MEMORY_STATUS_RETRYING'].includes(d.error)?'loader-circle':'check')}${d.enabled?text('保存并检测','Save and check'):text('保存','Save')}</button>`;
+   </div></details></div>`;
+  footer=`<button class="button primary ${(memoryBusy()||memoryJobRunning()||memorySubmissionPending())&&!['MEMORY_STATUS_PENDING','MEMORY_STATUS_RETRYING'].includes(d.error)?'is-loading':''}" data-action="memory-save" ${disabled}>${icon((memoryBusy()||memoryJobRunning()||memorySubmissionPending())&&!['MEMORY_STATUS_PENDING','MEMORY_STATUS_RETRYING'].includes(d.error)?'loader-circle':'check')}${d.enabled?text('保存并检测','Save and check'):text('保存','Save')}</button>`;
  }
  if(d.error&&d.confirming)body+=`<div class="model-warning error" role="alert">${escapeHTML(memoryMessage(d.error))}</div>`;
+ if(!d.confirming){
+  body+=`<div class="memory-settings-actions">${footer}</div>`;
+ }
  openMemoryModal({title:text('长期记忆','Long-term memory'),body,footer,context:{kind:'long-memory'},dismissOnBackdrop:false});
+ if(!d.confirming)renderMemoryFiles();
 }
 document.addEventListener('input',event=>{
  if(state.modalContext?.kind!=='long-memory'||memoryBusy()||memoryJobRunning()||memorySubmissionPending()||!['memoryKey','memoryModel','memoryBaseURL'].includes(event.target.id))return;
@@ -202,7 +201,7 @@ async function pollMemoryStatus(failures=0){
   if(memoryJobRunning())scheduleMemoryPoll();
   else if(before&&before===s.job?.id)toast(text('长期记忆','Long-term memory'),s.job?.phase==='failed'?memoryMessage(s.job.code,s.job.resourceLimits):memoryStatusText(s),s.job?.phase==='completed'?'success':'warning');
  }
- if(state.modalContext?.kind==='long-memory')renderLongMemoryModal();
+ if(state.modalContext?.kind==='long-memory'){renderLongMemoryModal();if(!state.memoryFiles&&!memoryJobRunning()&&!memorySubmissionPending()&&!memoryBusy())void openMemoryFiles();}
 }
 async function recheckMemoryStatus(){
  if(memoryBusy())return;captureMemoryDraft();clearTimeout(state.longMemoryTimer);state.longMemoryBusy=true;
@@ -215,17 +214,21 @@ async function recheckMemoryStatus(){
  }catch(e){if(state.longMemoryDraft)state.longMemoryDraft.error=e.code||'MEMORY_OPERATION_FAILED';}
  finally{state.longMemoryBusy=false;if(state.modalContext?.kind==='long-memory')renderLongMemoryModal();}
 }
-function memoryTabs(active,disabled=''){return `<nav class="tabs memory-tabs" aria-label="${escapeAttr(text('长期记忆页面','Long-term memory pages'))}"><button type="button" class="${active==='settings'?'active':''}" data-action="memory-settings-tab" ${disabled} ${active==='settings'?'aria-current="page"':''}>${text('记忆设置','Memory settings')}</button><button type="button" class="${active==='files'?'active':''}" data-action="memory-open-files" ${disabled} ${active==='files'?'aria-current="page"':''}>${text('我的记忆','My memories')}</button></nav>`;}
-function returnMemorySettings(){if(memoryBusy()||!confirmMemoryDiscard()||state.modalContext?.kind==='long-memory')return;state.memoryEdit=null;const shell=memoryTabShell();if(shell?.memorySettingsKey===memorySettingsViewKey()&&activateMemoryTab('long-memory'))return;renderLongMemoryModal();}
+function returnMemorySettings(){
+ if(memoryBusy()||!confirmMemoryDiscard())return;
+ state.memoryEdit=null;renderLongMemoryModal();
+}
 async function openMemoryFiles(agent){
- if(!agent&&state.modalContext?.kind==='memory-files'&&!state.memoryFiles?.error)return;
  if(memoryBusy()||memorySubmissionPending()||memoryJobRunning()||!confirmMemoryDiscard())return;
  captureMemoryDraft();
  const ids=[...new Set([...(state.longMemory.agents||[]),...(state.longMemory.overrides||[])])];
  agent=agent||state.memoryFiles?.agent||ids[0];
+ state.memoryEdit=null;
+ if(!agent){state.memoryFiles={agent:'',ids,files:[],loaded:true};renderLongMemoryModal();return;}
  const previous=state.memoryFiles?.agent===agent?state.memoryFiles:null;
- state.memoryEdit=null;state.memoryFiles={agent,ids,files:previous?.files||[],truncated:!!previous?.truncated,loaded:!!previous?.loaded,loading:true};
- state.longMemoryBusy=true;renderMemoryFiles();
+ state.memoryFiles={agent,ids,files:previous?.files||[],truncated:!!previous?.truncated,loaded:!!previous?.loaded,loading:true};
+ state.longMemoryBusy=true;
+ if(!document.getElementById('memoryOverview'))renderLongMemoryModal();else renderMemoryFiles();
  const pendingFiles=state.memoryFiles;
  const loadingTimer=setTimeout(()=>{if(state.memoryFiles===pendingFiles&&memoryBusy()){pendingFiles.showLoading=true;renderMemoryFiles();}},180);
  try{
@@ -240,17 +243,15 @@ function renderMemoryFileHelp(){return `<details class="settings-disclosure" dat
  <p>${text('分类笔记示例：在 memory/德国展会.md 中记录展会计划和进展。','Topic note example: record trade show plans and progress in memory/germany-trade-show.md.')}</p>
  <p>${text('两类文件都可供当前智能体检索；保存后不保证每次回答都会引用。','Both file types can be retrieved by the current agent; saving them does not guarantee they will be used in every reply.')}</p></details>`;}
 function renderMemoryFiles(){
- const f=state.memoryFiles,pending=f.loading||f.reading;
+ if(!document.getElementById('memoryOverview')){renderLongMemoryModal();return;}
+ const f=state.memoryFiles||{ids:[],files:[],loaded:false},pending=f.loading||f.reading;
  const status=pending&&f.showLoading?`<div class="long-memory-status" data-tone="info" role="status" aria-live="polite"><span class="long-memory-status-icon is-loading">${icon('loader-circle')}</span><strong>${f.reading?text('正在读取记忆内容','Loading memory content'):text('正在读取记忆列表','Loading memories')}</strong></div>`:f.error?`<div class="long-memory-status" data-tone="error" role="alert">${escapeHTML(memoryMessage(f.error))}</div>`:'';
  const agent=f.ids.length>1?`<label class="form-field">${text('智能体','Agent')}<select id="memoryFileAgent" class="input">${f.ids.map(id=>`<option ${id===f.agent?'selected':''}>${escapeHTML(id)}</option>`).join('')}</select></label>`:'';
  const files=`${f.truncated?`<p role="status">${text('仅显示前 500 个记忆文件，其余文件仍保留并可由 OpenClaw 使用。','Showing the first 500 memory files. Other files remain available to OpenClaw.')}</p>`:''}<div class="memory-file-list">${f.files.length?f.files.map(v=>{
   const main=v.path==='MEMORY.md';
   return `<div class="memory-file-row"><button class="button ghost" data-action="memory-edit-file" data-path="${escapeAttr(v.path)}" ${v.readOnly?'data-memory-read-only="true" disabled':''}>${icon('file-text')}${main?text('主要记忆','Main memory'):text('分类笔记','Topic note')}</button><small class="memory-file-path">${escapeHTML(v.path)}</small><small class="memory-file-purpose">${main?text('个人偏好、工作背景和常用约定','Preferences, background and recurring conventions'):text('按主题保存项目资料和记录','Project details and records organized by topic')}</small>${v.readOnly?`<small>${escapeHTML(memoryMessage(v.code))}</small>`:''}</div>`;
- }).join(''):(!pending||f.loaded)&&!f.error?`<p>${text('尚未保存记忆','No saved memories yet')}</p>`:''}</div>`;
- const actions=f.error?`<button class="button ghost" data-action="memory-open-files">${icon('refresh-cw')}${text('重试','Retry')}</button>`:(!f.loading||f.loaded)?`<button class="button" data-action="${f.files.some(v=>v.path==='MEMORY.md')?'memory-new-custom-file':'memory-new-file'}">${icon('plus')}${text('新增记忆','Add memory')}</button>`:'';
- if(state.modalContext?.kind!=='memory-files'||!document.getElementById('memoryFilesStatus')){
-  openMemoryModal({title:text('长期记忆','Long-term memory'),body:`${memoryTabs('files')}<div class="long-memory-layout"><div id="memoryFilesAgent"></div><p class="settings-brief" id="memoryFilesSummary">${memoryFileUsageSummary()}</p><div id="memoryFilesHelp"></div><div id="memoryFilesStatus"></div><div id="memoryFilesContent"></div><div id="memoryFilesActions"></div></div>`,footer:`<button class="button ghost" data-action="close-modal">${text('关闭','Close')}</button>`,context:{kind:'memory-files'},dismissOnBackdrop:false},true);
- }
+ }).join(''):f.loaded&&!f.error?`<p>${text('尚未保存记忆','No saved memories yet')}</p>`:''}</div>`;
+ const actions=!f.loaded&&!f.loading&&!f.error?'':!f.error&&(!f.loading||f.loaded)?`<button class="button" data-action="${f.files.some(v=>v.path==='MEMORY.md')?'memory-new-custom-file':'memory-new-file'}">${icon('plus')}${text('新增记忆','Add memory')}</button>`:'';
  const help=document.getElementById('memoryFilesHelp');
  if(help.memoryLanguage!==state.lang){help.innerHTML=renderMemoryFileHelp();help.memoryLanguage=state.lang;}
  // Keep unchanged DOM (including focus and scroll) during asynchronous reads.
@@ -258,19 +259,14 @@ function renderMemoryFiles(){
   const el=document.getElementById(id);
   if(el.memoryHTML!==html){el.innerHTML=html;el.memoryHTML=html;}
  }
- // Language changes also update the stable shell without replacing the list.
- const tabs=document.querySelector('.memory-tabs');
- for(const [action,label] of [['memory-settings-tab',text('记忆设置','Memory settings')],['memory-open-files',text('我的记忆','My memories')]])tabs.querySelector(`[data-action="${action}"]`).textContent=label;
- tabs.setAttribute('aria-label',text('长期记忆页面','Long-term memory pages'));
- document.getElementById('modalTitle').textContent=text('长期记忆','Long-term memory');
  document.getElementById('memoryFilesSummary').textContent=memoryFileUsageSummary();
- document.querySelector('#modalFooter [data-action="close-modal"]').textContent=text('关闭','Close');
- for(const el of document.querySelectorAll('#modalBody button,#modalBody select,#modalFooter button'))el.disabled=memoryBusy()||el.dataset.memoryReadOnly==='true';
+ syncMemoryOverviewControls();
  document.getElementById('memoryFilesContent').setAttribute('aria-busy',pending?'true':'false');
  applyIcons();applyEnglishUI(document.getElementById('modal'));
 }
+function memoryFilesLocked(){return memoryBusy()||memoryJobRunning()||memorySubmissionPending()||!state.memoryFiles?.agent;}
 async function editMemoryFile(name){
- if(memoryBusy())return;
+ if(memoryFilesLocked())return;
  state.longMemoryBusy=true;state.memoryFiles.reading=true;state.memoryFiles.showLoading=false;state.memoryFiles.error='';renderMemoryFiles();
  const loadingTimer=setTimeout(()=>{if(state.memoryFiles.reading){state.memoryFiles.showLoading=true;renderMemoryFiles();}},180);
  let loaded=false;
@@ -293,8 +289,8 @@ function renderMemoryExamples(){
   <p>${text('修改已有偏好时，请直接更新原内容，避免同时保留互相矛盾的要求。保存后用于后续回答，当前问题中的明确要求优先。','When changing an existing preference, update the original entry to avoid conflicting instructions. Saved information is used in later answers; explicit instructions in the current request take precedence.')}</p>
   <p>${text('示例仅供参考，不会自动保存到你的记忆中。','Examples are for reference only and are not automatically saved to your memories.')}</p></details>`;
 }
-function renderMemoryEditor(){const d=state.memoryEdit,disabled=memoryBusy()?'disabled':'';openMemoryModal({title:text('编辑记忆','Edit memory'),body:`<div class="long-memory-layout"><label class="form-field"><span>${text('记忆内容','Memory content')}</span><textarea id="memoryEditContent" class="textarea" rows="10" placeholder="${escapeAttr(text('填写需要长期记住的偏好或重要信息。','Enter preferences or important information to remember.'))}" ${disabled}>${escapeHTML(d.content||'')}</textarea></label>${renderMemoryExamples()}<details class="settings-disclosure" data-settings-detail="memory-file" ${state.memoryView?.['memory-file']?'open':''}><summary>${text('文件名与位置','File name and location')}</summary><label class="form-field"><span>${text('记忆文件名','Memory file name')}</span><input id="memoryEditPath" class="input" value="${escapeAttr(d.path||'MEMORY.md')}" ${d.revision!=='missing'||memoryBusy()?'disabled':''}><small>${text('主要记忆使用 MEMORY.md，其他文件使用 memory/ 下的 .md 文件。','Use MEMORY.md for the main memory, or a .md file under memory/ for other notes.')}</small></label></details></div>${d.error?`<div class="long-memory-status" data-tone="error" role="alert">${escapeHTML(memoryMessage(d.error))}</div>`:''}`,footer:`<button class="button ghost" data-action="memory-open-files" ${disabled}>${text('返回','Back')}</button>${d.revision!=='missing'?`<button class="button warning" data-action="memory-delete-file" ${disabled}>${text('删除','Delete')}</button>`:''}<button class="button primary" data-action="memory-write-file" ${disabled}>${text('保存','Save')}</button>`,context:{kind:'memory-editor'},dismissOnBackdrop:false});}
-async function saveMemoryFile(remove=false){if(memoryBusy())return;const d=state.memoryEdit;d.path=document.getElementById('memoryEditPath').value;d.content=document.getElementById('memoryEditContent').value;if(!remove&&new TextEncoder().encode(d.content).length>262144){d.error='MEMORY_FILE_TOO_LARGE';renderMemoryEditor();return;}if(remove&&!window.confirm(text('确定删除这份记忆？','Delete this memory file?')))return;state.longMemoryBusy=true;d.error='';renderMemoryEditor();let ok=false;try{await memoryRequest('/api/v1/openclaw/long-memory/files',{method:remove?'DELETE':'PUT',body:JSON.stringify({agent:state.memoryFiles.agent,path:d.path,content:remove?'':d.content,revision:d.revision})});ok=true;toast(text('记忆已更新','Memory updated'),text('后台按原有机制更新索引。','The index updates through the existing background mechanism.'),'success');}catch(e){d.error=e.code||'MEMORY_OPERATION_FAILED';}finally{state.longMemoryBusy=false;if(ok){state.memoryEdit=null;await openMemoryFiles();}else renderMemoryEditor();}}
+function renderMemoryEditor(){captureMemoryDraft();const d=state.memoryEdit,disabled=memoryBusy()?'disabled':'';openMemoryModal({title:text('编辑记忆','Edit memory'),body:`<div class="long-memory-layout"><label class="form-field"><span>${text('记忆内容','Memory content')}</span><textarea id="memoryEditContent" class="textarea" rows="10" placeholder="${escapeAttr(text('填写需要长期记住的偏好或重要信息。','Enter preferences or important information to remember.'))}" ${disabled}>${escapeHTML(d.content||'')}</textarea></label>${renderMemoryExamples()}<details class="settings-disclosure" data-settings-detail="memory-file" ${state.memoryView?.['memory-file']?'open':''}><summary>${text('文件名与位置','File name and location')}</summary><label class="form-field"><span>${text('记忆文件名','Memory file name')}</span><input id="memoryEditPath" class="input" value="${escapeAttr(d.path||'MEMORY.md')}" ${d.revision!=='missing'||memoryBusy()?'disabled':''}><small>${text('主要记忆使用 MEMORY.md，其他文件使用 memory/ 下的 .md 文件。','Use MEMORY.md for the main memory, or a .md file under memory/ for other notes.')}</small></label></details></div>${d.error?`<div class="long-memory-status" data-tone="error" role="alert">${escapeHTML(memoryMessage(d.error))}</div>`:''}`,footer:`<button class="button ghost" data-action="memory-open-files" ${disabled}>${text('返回','Back')}</button>${d.revision!=='missing'?`<button class="button warning" data-action="memory-delete-file" ${disabled}>${text('删除','Delete')}</button>`:''}<button class="button primary" data-action="memory-write-file" ${disabled}>${text('保存','Save')}</button>`,context:{kind:'memory-editor'},dismissOnBackdrop:false});}
+async function saveMemoryFile(remove=false){if(memoryFilesLocked())return;const d=state.memoryEdit;d.path=document.getElementById('memoryEditPath').value;d.content=document.getElementById('memoryEditContent').value;if(!remove&&new TextEncoder().encode(d.content).length>262144){d.error='MEMORY_FILE_TOO_LARGE';renderMemoryEditor();return;}if(remove&&!window.confirm(text('确定删除这份记忆？','Delete this memory file?')))return;state.longMemoryBusy=true;d.error='';renderMemoryEditor();let ok=false;try{await memoryRequest('/api/v1/openclaw/long-memory/files',{method:remove?'DELETE':'PUT',body:JSON.stringify({agent:state.memoryFiles.agent,path:d.path,content:remove?'':d.content,revision:d.revision})});ok=true;toast(text('记忆已更新','Memory updated'),text('后台按原有机制更新索引。','The index updates through the existing background mechanism.'),'success');}catch(e){d.error=e.code||'MEMORY_OPERATION_FAILED';}finally{state.longMemoryBusy=false;if(ok){state.memoryEdit=null;await openMemoryFiles();}else renderMemoryEditor();}}
 document.addEventListener('change',event=>{if(event.target.id==='memoryFileAgent'){void openMemoryFiles(event.target.value);return;}if(state.modalContext?.kind!=='long-memory'||memoryBusy()||memoryJobRunning()||memorySubmissionPending())return;if(!['memoryEnabled','memoryProvider','memoryCredential'].includes(event.target.id))return;const previous=state.longMemoryDraft.provider;captureMemoryDraft();const d=state.longMemoryDraft;d.error='';if(previous!==d.provider){d.model=memoryDefaultModel(d.provider);d.baseUrl=memoryDefaultURL(d.provider);d.apiKey='';d.credentialProvider='';}renderLongMemoryModal();});
 
 function captureMemoryEditor(){if(state.modalContext?.kind==='memory-editor'&&state.memoryEdit){for(const id of ['memory-examples','memory-file']){const el=document.querySelector(`[data-settings-detail="${id}"]`);if(el)(state.memoryView ||= {})[id]=el.open;}state.memoryEdit.content=document.getElementById('memoryEditContent')?.value||'';state.memoryEdit.path=document.getElementById('memoryEditPath')?.value||state.memoryEdit.path;}}

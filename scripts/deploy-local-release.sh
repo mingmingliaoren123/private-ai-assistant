@@ -1627,6 +1627,7 @@ copy_runtime() {
   install -m 0644 "$ROOT/scripts/openclaw-runtime/register-feishu-install.mjs" "$RELEASE_DIR/openclaw/scripts/register-feishu-install.mjs"
   install -m 0644 "$ROOT/scripts/openclaw-runtime/arm-execution-policy.cjs" "$RELEASE_DIR/openclaw/scripts/arm-execution-policy.cjs"
   install -m 0644 "$ROOT/scripts/openclaw-runtime/agent-execution-policy.cjs" "$RELEASE_DIR/openclaw/scripts/agent-execution-policy.cjs"
+  install -m 0644 "$ROOT/scripts/openclaw-runtime/skill-tool-visibility.cjs" "$RELEASE_DIR/openclaw/scripts/skill-tool-visibility.cjs"
   install -m 0644 "$ROOT/scripts/openclaw-runtime/arm-resource-notices.cjs" "$RELEASE_DIR/openclaw/scripts/arm-resource-notices.cjs"
   install -m 0644 "$ROOT/scripts/openclaw-runtime/resource-choice-ui.js" "$RELEASE_DIR/openclaw/scripts/resource-choice-ui.js"
   install -m 0644 "$ROOT/scripts/openclaw-runtime/request-diagnostics.cjs" "$RELEASE_DIR/openclaw/scripts/request-diagnostics.cjs"
@@ -1668,6 +1669,7 @@ copy_runtime() {
   "$ROOT/scripts/patch-openclaw-arm-subagent-policy.sh" "$RELEASE_DIR/openclaw"
   "$ROOT/scripts/patch-openclaw-log-retention.sh" "$RELEASE_DIR/openclaw"
   bash "$ROOT/scripts/patch-openclaw-agent-execution-policy.sh" "$RELEASE_DIR/openclaw"
+  node "$ROOT/scripts/patch-openclaw-skill-visibility.mjs" "$RELEASE_DIR/openclaw"
   bash "$ROOT/scripts/patch-openclaw-resource-notices.sh" "$RELEASE_DIR/openclaw"
   bash "$ROOT/scripts/patch-openclaw-request-diagnostics.sh" "$RELEASE_DIR/openclaw"
   if [[ "$GOARCH" == arm64 ]]; then

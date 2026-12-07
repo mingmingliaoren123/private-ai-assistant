@@ -22,19 +22,22 @@ test('memory sections, status tones, unsaved edits and responsive bilingual layo
   await page.goto('http://memory.test/');await page.waitForFunction(()=>typeof renderLongMemoryModal==='function');
   for(const lang of ['zh','en']){
    await page.evaluate(lang=>{state.lang=lang;state.longMemory={enabled:true,configured:true,provider:'none',model:'',baseUrl:'',status:'ready',revision:'r1',agents:['main','mail_reader'],overrides:[],available:{openai:true,gemini:true},credentials:[],job:{phase:'completed',completedAt:'2026-12-02T15:30:12+08:00'}};resetMemoryDraft(state.longMemory);renderLongMemoryModal();},lang);
-   assert.equal(await page.locator('.long-memory-section').count(),0);
-   assert.deepEqual(await page.locator('.memory-tabs button').allTextContents(),lang==='zh'?['记忆设置','我的记忆']:['Memory settings','My memories']);
-   assert.equal(await page.locator('.long-memory-status').getAttribute('data-tone'),'success');
+   assert.equal(await page.locator('.long-memory-section').count(),2);
+   assert.equal(await page.locator('#modalFooter button').count(),1);
+   assert.equal(await page.locator('#memorySettingsContent [data-action="memory-save"]').count(),1);
+   assert.deepEqual(await page.locator('.long-memory-section h3').allTextContents(),lang==='zh'?['记忆设置','我的记忆']:['Memory settings','My memories']);
+   assert.equal(await page.locator('#memoryCheckStatus .long-memory-status').getAttribute('data-tone'),'success');
    assert.equal(await page.locator('.long-memory-status time').count(),1);
    assert.equal(await page.locator('.long-memory-scope').count(),0);
-   assert.match(await page.locator('[data-memory-content-review]').innerText(),lang==='zh'?/内容为空时，无记忆可供检索/:/Empty memories have nothing to retrieve/);
-   await page.locator('[data-action="memory-review-files"]').click();
-   await page.waitForFunction(()=>state.modalContext?.kind==='memory-files'&&!state.longMemoryBusy);
+   assert.match(await page.locator('[data-memory-content-review]').innerText(),lang==='zh'?/请在下方添加或检查记忆内容/:/Add or review your memories below/);
+   await page.evaluate(()=>void openMemoryFiles());
+  await page.waitForFunction(()=>!state.longMemoryBusy);
+   await page.waitForFunction(()=>state.modalContext?.kind==='long-memory'&&!state.longMemoryBusy);
    assert.match(await page.locator('#modalBody').innerText(),lang==='zh'?/尚未保存记忆/:/No saved memories yet/);
-   await page.locator('[data-action="memory-settings-tab"]').click();
+
    for(const [status,tone] of [['awaiting_activation','warning'],['failed','error'],['testing','info'],['disabled','neutral']]){
     await page.evaluate(status=>{state.longMemory.status=status;state.longMemory.job={phase:status==='testing'?'testing':'completed',code:'MEMORY_AUTH'};renderLongMemoryModal();},status);
-    assert.equal(await page.locator('.long-memory-status').getAttribute('data-tone'),tone);
+    assert.equal(await page.locator('#memoryCheckStatus .long-memory-status').getAttribute('data-tone'),tone);
     assert.equal(await page.locator('[data-action="memory-save"]').isDisabled(),status==='testing');
     assert.equal(await page.locator('[data-memory-content-review]').count(),0);
    }
@@ -91,12 +94,12 @@ test('long-term memory: bilingual setup, drafts, asynchronous failure, disable, 
   assert.equal(writes.length,1);assert.equal(writes[0].apiKey,'unsaved-secret');
   await page.locator('#memoryEnabled').uncheck();await page.locator('[data-action="memory-save"]').click();assert.equal(writes.length,1);
   await page.locator('[data-action="memory-cancel-disable"]').click();await page.locator('#memoryEnabled').check();
-  await page.locator('#memoryProvider').selectOption('openai');await page.locator('#memoryCredential').selectOption('');await page.locator('#memoryKey').fill('tab-draft');await page.locator('[data-action="memory-open-files"]').click();assert.equal(await page.locator('#memoryFileAgent').count(),0);await page.locator('[data-action="memory-settings-tab"]').click();assert.equal(await page.locator('#memoryKey').inputValue(),'tab-draft');await page.locator('[data-action="memory-open-files"]').click();await page.locator('[data-action="memory-edit-file"]').click();await page.locator('#memoryEditContent').waitFor();assert.equal(await page.locator('#memoryEditPath').inputValue(),'MEMORY.md');assert.equal(await page.locator('#memoryEditPath').isDisabled(),true);
+  await page.locator('#memoryProvider').selectOption('openai');await page.locator('#memoryCredential').selectOption('');await page.locator('#memoryKey').fill('tab-draft');await page.locator('[data-action="memory-open-files"]').click();assert.equal(await page.locator('#memoryFileAgent').count(),0);assert.equal(await page.locator('#memoryKey').inputValue(),'tab-draft');await page.locator('[data-action="memory-open-files"]').click();await page.locator('[data-action="memory-edit-file"]').click();await page.locator('#memoryEditContent').waitFor();assert.equal(await page.locator('#memoryEditPath').inputValue(),'MEMORY.md');assert.equal(await page.locator('#memoryEditPath').isDisabled(),true);
   assert.equal(await page.locator('#memoryEditContent').inputValue(),'User prefers brief replies.');await page.locator('#memoryEditContent').fill('Changed preference.');let asked=false;page.once('dialog',async d=>{asked=true;await d.dismiss();});await page.locator('[data-action="memory-open-files"]').click();assert.equal(asked,true);assert.equal(await page.locator('#memoryEditContent').inputValue(),'Changed preference.');await page.locator('[data-action="memory-write-file"]').click();await page.locator('[data-action="memory-edit-file"]').waitFor();
-  assert.equal(fileWrites.at(-1).path,'MEMORY.md');assert.equal(fileWrites.at(-1).revision,'v1');
+  assert.equal(await page.locator('#memoryKey').inputValue(),'tab-draft');assert.equal(fileWrites.at(-1).path,'MEMORY.md');assert.equal(fileWrites.at(-1).revision,'v1');
   await page.locator('[data-action="memory-new-custom-file"]').click();assert.equal(await page.locator('#memoryEditPath').isEnabled(),true);assert.equal(await page.locator('#memoryEditPath').inputValue(),'memory/my-notes.md');await page.locator('[data-action="memory-open-files"]').click();
-  memoryExists=false;await page.locator('[data-action="memory-settings-tab"]').click();await page.locator('[data-action="memory-open-files"]').click();await page.locator('[data-action="memory-new-file"]').click();await page.locator('#memoryEditContent').waitFor();assert.equal(await page.locator('#memoryEditPath').inputValue(),'MEMORY.md');assert.equal(await page.locator('#memoryEditPath').isEnabled(),true);assert.equal(await page.locator('#memoryEditContent').inputValue(),'');
-  await page.locator('#memoryEditContent').fill('New memory');await page.locator('[data-action="memory-write-file"]').click();await page.locator('[data-action="memory-new-file"]').waitFor();assert.equal(fileWrites.at(-1).revision,'missing');assert.equal(fileWrites.at(-1).path,'MEMORY.md');
+  memoryExists=false;await page.locator('[data-action="memory-open-files"]').click();await page.locator('[data-action="memory-new-file"]').click();await page.locator('#memoryEditContent').waitFor();assert.equal(await page.locator('#memoryEditPath').inputValue(),'MEMORY.md');assert.equal(await page.locator('#memoryEditPath').isEnabled(),true);assert.equal(await page.locator('#memoryEditContent').inputValue(),'');
+  await page.locator('#memoryEditContent').fill('New memory');await page.locator('[data-action="memory-write-file"]').click();await page.locator('[data-action="memory-new-file"]').waitFor();assert.equal(fileWrites.at(-1).revision,'missing');assert.equal(await page.locator('#memoryKey').inputValue(),'tab-draft');assert.equal(fileWrites.at(-1).path,'MEMORY.md');
   readFailure=true;await page.locator('[data-action="memory-new-file"]').click();await page.waitForFunction(()=>!state.longMemoryBusy);assert.equal(await page.locator('#memoryEditContent').count(),0);assert.equal(fileWrites.length,2);
   assert.deepEqual(errors,[]);await page.close();
  }}finally{await browser.close();}
@@ -152,70 +155,59 @@ test('memory review: recovery controls, retained edits, read-only rows and live 
  }finally{await browser.close();}
 });
 
-test('memory files: immediate loading, bounded clicks, retry and safe plain-text editing in both languages',async()=>{
+test('memory overview: stable loading, retry, draft retention and safe plain-text editing in both languages',async()=>{
  const browser=await chromium.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
  try{for(const lang of ['zh','en']){
-  const page=await browser.newPage(),errors=[];
+  const page=await browser.newPage({viewport:{width:1100,height:850}}),errors=[];
   let pending=null,requests=0;
   page.on('pageerror',e=>errors.push(e.message));
   await page.route('http://memory-loading.test/**',async route=>{
    const u=new URL(route.request().url());
-   if(u.pathname==='/api/v1/openclaw/long-memory/files'){
-    requests++;pending=route;return;
-   }
+   if(u.pathname==='/api/v1/openclaw/long-memory/files'){requests++;pending=route;return;}
    if(u.pathname.startsWith('/api/')){await route.fulfill({json:{}});return;}
    const file=new URL(u.pathname==='/'?'index.html':u.pathname.slice(1),root);
    await route.fulfill(fs.existsSync(file)?{body:fs.readFileSync(file),contentType:{'.html':'text/html','.js':'text/javascript','.css':'text/css'}[path.extname(file.pathname)]||'application/octet-stream'}:{status:404,body:''});
   });
-  const take=async()=>{while(!pending)await new Promise(r=>setTimeout(r,10));const r=pending;pending=null;return r;};
+  const take=async()=>{await page.waitForFunction(()=>state.longMemoryBusy);for(let i=0;!pending&&i<200;i++)await new Promise(r=>setTimeout(r,10));assert.ok(pending);const r=pending;pending=null;return r;};
   await page.goto('http://memory-loading.test/');await page.waitForFunction(()=>typeof renderLongMemoryModal==='function');
-  await page.evaluate(lang=>{state.lang=lang;state.longMemory={enabled:true,configured:true,provider:'none',model:'',status:'ready',revision:'fixture',agents:['main','mail_reader'],available:{},job:{phase:'completed'}};resetMemoryDraft(state.longMemory);renderLongMemoryModal();},lang);
+  await page.evaluate(lang=>{state.lang=lang;state.longMemory={enabled:true,configured:true,provider:'openai',model:'text-embedding-3-small',baseUrl:'https://api.openai.com/v1',status:'ready',revision:'fixture',agents:['main','mail_reader'],available:{openai:true},job:{phase:'completed'}};resetMemoryDraft(state.longMemory);renderLongMemoryModal();},lang);
+  await page.locator('#memoryKey').fill('retained-draft');
   const frame=()=>page.locator('#modal').evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,height:r.height};});
   const initialFrame=await frame();
-  await page.evaluate(()=>{window.originalTabs=document.querySelector('.memory-tabs');window.originalSettings=document.getElementById('memoryEnabled');});
-  await page.locator('[data-action="memory-review-files"]').click();
+  await page.evaluate(()=>{window.originalSettings=document.getElementById('memoryKey');window.originalOverview=document.getElementById('memoryOverview');void openMemoryFiles();});
   let route=await take();
   assert.deepEqual(await frame(),initialFrame);
-  await page.evaluate(()=>{window.memoryStableTabs=document.querySelector('.memory-tabs');window.memoryStableBody=document.getElementById('modalBody').firstElementChild;});
   await page.locator('#memoryFilesStatus .long-memory-status').waitFor();
-  assert.equal(await page.locator('.long-memory-status').getAttribute('data-tone'),'info');
-  assert.match(await page.locator('.long-memory-status').innerText(),lang==='zh'?/正在读取记忆列表/:/Loading memories/);
-  assert.doesNotMatch(await page.locator('#modalBody').innerText(),/尚未保存记忆|No saved memories yet/);
+  assert.match(await page.locator('#memoryFilesStatus').innerText(),lang==='zh'?/正在读取记忆列表/:/Loading memories/);
+  assert.doesNotMatch(await page.locator('#memoryFilesContent').innerText(),/尚未保存记忆|No saved memories yet/);
   assert.equal(await page.locator('#memoryFileAgent').isDisabled(),true);
-  assert.equal(await page.locator('[data-action="memory-settings-tab"]').isDisabled(),true);
+  assert.equal(await page.locator('#memoryKey').isDisabled(),true);
   assert.equal(await page.locator('#modalFooter [data-action="close-modal"]').isDisabled(),true);
-  await page.evaluate(()=>{void openMemoryFiles();void editMemoryFile('MEMORY.md');switchLanguage(state.lang==='en'?'zh':'en');switchLanguage(state.lang==='en'?'zh':'en');});
+  await page.evaluate(()=>{void openMemoryFiles();void editMemoryFile('MEMORY.md');});
   assert.equal(requests,1);
-  if(lang==='en')assert.doesNotMatch(await page.locator('#modalBody').innerText(),/[\u3400-\u9fff]/);
   await route.fulfill({status:500,json:{error:{code:'MEMORY_PERMISSION',message:'fixture'}}});
   await page.waitForFunction(()=>!state.longMemoryBusy);
   assert.deepEqual(await frame(),initialFrame);
-  assert.equal(await page.evaluate(()=>window.memoryStableTabs===document.querySelector('.memory-tabs')&&window.memoryStableBody===document.getElementById('modalBody').firstElementChild),true);
-  assert.equal(await page.locator('[data-action="memory-settings-tab"]').isEnabled(),true);
-  assert.equal(await page.locator('.long-memory-status').getAttribute('data-tone'),'error');
-  await page.locator('[data-action="memory-open-files"]').last().click();
+  assert.equal(await page.evaluate(()=>window.originalOverview===document.getElementById('memoryOverview')&&window.originalSettings===document.getElementById('memoryKey')),true);
+  assert.equal(await page.locator('#memoryKey').isEnabled(),true);
+  assert.equal(await page.locator('#memoryFilesStatus .long-memory-status').getAttribute('data-tone'),'error');
+  await page.evaluate(()=>switchLanguage(state.lang==='en'?'zh':'en'));
+  await page.evaluate(()=>switchLanguage(state.lang==='en'?'zh':'en'));
+  if(lang==='en')assert.doesNotMatch(await page.locator('#modalBody').innerText(),/[\u3400-\u9fff]/);
+  assert.equal(await page.locator('#memoryKey').inputValue(),'retained-draft');
+  await page.locator('[data-action="memory-open-files"]').click();
   route=await take();await route.fulfill({json:[{files:[{path:'MEMORY.md'}]}]});
   await page.waitForFunction(()=>!state.longMemoryBusy);
-  await page.evaluate(()=>{window.memoryStableList=document.querySelector('.memory-file-list');});
-  await page.locator('.memory-tabs [data-action="memory-open-files"]').click();assert.equal(requests,2);
-  await page.locator('[data-action="memory-settings-tab"]').click();
-  assert.equal(await page.evaluate(()=>window.originalTabs===document.querySelector('.memory-tabs')&&window.originalSettings===document.getElementById('memoryEnabled')),true);
-  await page.evaluate(()=>{document.getElementById('memoryTabPage').scrollTop=30;window.memorySettingsScroll=document.getElementById('memoryTabPage').scrollTop;});
-  await page.locator('.memory-tabs [data-action="memory-open-files"]').click();route=await take();
+  await page.evaluate(()=>{window.memoryStableList=document.querySelector('.memory-file-list');window.originalOverview=document.getElementById('memoryOverview');document.getElementById('modalBody').scrollTop=100;window.originalScroll=document.getElementById('modalBody').scrollTop;});
+  await page.evaluate(()=>void openMemoryFiles());route=await take();
   assert.equal(await page.locator('#memoryFilesStatus .long-memory-status').count(),0);
   assert.equal(await page.locator('[data-action="memory-edit-file"]').count(),1);
   assert.equal(await page.evaluate(()=>window.memoryStableList===document.querySelector('.memory-file-list')),true);
-  assert.deepEqual(await frame(),initialFrame);
-  await route.fulfill({json:[{files:[{path:'MEMORY.md'}]}]});
-  await page.waitForFunction(()=>!state.longMemoryBusy);
-  await page.locator('[data-action="memory-settings-tab"]').click();
-  assert.equal(await page.evaluate(()=>window.originalSettings===document.getElementById('memoryEnabled')&&window.memorySettingsScroll===document.getElementById('memoryTabPage').scrollTop),true);
-  await page.locator('.memory-tabs [data-action="memory-open-files"]').click();route=await take();await route.fulfill({json:[{files:[{path:'MEMORY.md'}]}]});await page.waitForFunction(()=>!state.longMemoryBusy);
-  await page.locator('[data-action="memory-edit-file"]').click();route=await take();
-  assert.deepEqual(await frame(),initialFrame);
-  assert.equal(await page.evaluate(()=>window.memoryStableList===document.querySelector('.memory-file-list')),true);
+  await route.fulfill({json:[{files:[{path:'MEMORY.md'}]}]});await page.waitForFunction(()=>!state.longMemoryBusy);
+  assert.equal(await page.evaluate(()=>window.originalScroll===document.getElementById('modalBody').scrollTop),true);
+  await page.evaluate(()=>void editMemoryFile('MEMORY.md'));route=await take();
   await page.locator('#memoryFilesStatus .long-memory-status').waitFor();
-  assert.match(await page.locator('.long-memory-status').innerText(),lang==='zh'?/正在读取记忆内容/:/Loading memory content/);
+  assert.match(await page.locator('#memoryFilesStatus').innerText(),lang==='zh'?/正在读取记忆内容/:/Loading memory content/);
   assert.equal(await page.locator('[data-action="memory-edit-file"]').isDisabled(),true);
   const content='# Preference\n<script>window.memoryInjected=true</script>\n我不吃香菜';
   await route.fulfill({json:[{agentId:'main',path:'MEMORY.md',revision:'fixture',content}]});
@@ -223,15 +215,30 @@ test('memory files: immediate loading, bounded clicks, retry and safe plain-text
   assert.deepEqual(await frame(),initialFrame);
   assert.equal(await page.locator('#memoryEditContent').inputValue(),content);
   assert.equal(await page.evaluate(()=>window.memoryInjected),undefined);
+  await page.locator('[data-action="memory-open-files"]').click();route=await take();
+  await route.fulfill({json:[{files:[{path:'MEMORY.md'}]}]});await page.waitForFunction(()=>!state.longMemoryBusy);
+  assert.equal(await page.locator('#memoryKey').inputValue(),'retained-draft');
+  assert.equal(await page.evaluate(()=>window.originalOverview===document.getElementById('memoryOverview')&&window.originalScroll===document.getElementById('modalBody').scrollTop),true);
+  // A background index job locks file actions, but the dialog remains closable.
+  await page.evaluate(()=>{state.longMemory.job={phase:'building'};renderLongMemoryModal();void editMemoryFile('MEMORY.md');});
+  assert.equal(requests,5);
+  assert.equal(await page.locator('[data-action="memory-edit-file"]').isDisabled(),true);
+  assert.equal(await page.locator('#modalFooter [data-action="close-modal"]').isEnabled(),true);
+  // Disabling retrieval must not remove or disable file management.
+  await page.evaluate(()=>{state.longMemory.job={phase:'completed'};state.longMemory.enabled=false;state.longMemoryDraft.enabled=false;renderLongMemoryModal();});
+  assert.equal(await page.locator('#memoryProvider').isDisabled(),true);
+  assert.equal(await page.locator('[data-action="memory-edit-file"]').isEnabled(),true);
+  await page.locator('#memoryFileAgent').selectOption('mail_reader');route=await take();
+  assert.equal(await page.locator('[data-action="memory-edit-file"]').count(),0);
+  await route.fulfill({json:[{files:[]}]});await page.waitForFunction(()=>!state.longMemoryBusy);
+  assert.match(await page.locator('#memoryFilesContent').innerText(),lang==='zh'?/尚未保存记忆/:/No saved memories yet/);
   await page.setViewportSize({width:390,height:600});
-  await page.locator('[data-settings-detail="memory-examples"] > summary').click();
   assert.equal(await page.locator('#modal').evaluate(el=>{const r=el.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight+1&&el.scrollWidth<=el.clientWidth+1;}),true);
   assert.equal(await page.locator('#modalBody').evaluate(el=>el.scrollHeight>el.clientHeight&&getComputedStyle(el).overflowY==='auto'),true);
   await page.evaluate(()=>openModal({title:'Unrelated',body:'Fixture',context:{kind:'fixture'}}));
   assert.equal(await page.locator('.memory-dialog-content').count(),0);
   assert.ok((await frame()).height<initialFrame.height);
-  assert.equal(requests,5);assert.deepEqual(errors,[]);
-  await page.close();
+  assert.equal(requests,6);assert.deepEqual(errors,[]);await page.close();
  }}finally{await browser.close();}
 });
 
@@ -300,7 +307,8 @@ test('memory file guidance explains both file types, stays folded by default and
    state.lang='zh';state.longMemory={enabled:true,configured:true,provider:'none',status:'ready',currentStatus:'ready',revision:'r',agents:['main'],available:{none:true},job:{phase:'completed'}};
    state.memoryView={};resetMemoryDraft(state.longMemory);renderLongMemoryModal();
   });
-  await page.locator('[data-action="memory-review-files"]').click();
+  await page.evaluate(()=>void openMemoryFiles());
+  await page.waitForFunction(()=>!state.longMemoryBusy);
   const help=page.locator('[data-settings-detail="memory-file-help"]');
   assert.equal(await help.evaluate(el=>el.open),false);
   for(const lang of ['zh','en']){
@@ -333,7 +341,7 @@ test('memory file guidance explains both file types, stays folded by default and
   assert.equal(await page.locator('#memoryEditContent').inputValue(),'Original note');
   await page.locator('#memoryEditContent').fill('Updated note');
   await page.locator('[data-action="memory-write-file"]').click();
-  await page.waitForFunction(()=>state.modalContext?.kind==='memory-files'&&!state.longMemoryBusy);
+  await page.waitForFunction(()=>state.modalContext?.kind==='long-memory'&&!state.longMemoryBusy);
   assert.deepEqual(writes,[{agent:'main',path:notes,content:'Updated note',revision:'original-version'}]);
   assert.deepEqual(errors,[]);
  }finally{await browser.close();}

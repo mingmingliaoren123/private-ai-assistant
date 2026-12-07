@@ -43,17 +43,17 @@ func TestModelMutationsPreserveIndependentSearch(t *testing.T) {
 	}
 }
 
-func TestInitialSearchCopiesCompatibleDefaultOnlyOnce(t *testing.T) {
+func TestSearchCopiesCompatibleModelOnlyOnExplicitSave(t *testing.T) {
 	for _, provider := range []string{"google", "minimax"} {
 		c := map[string]any{"agents": map[string]any{"defaults": map[string]any{"model": map[string]any{"primary": provider + "/test-model"}}}, "models": map[string]any{"providers": map[string]any{provider: map[string]any{"apiKey": "original-model-secret"}}}}
 		if provider == "minimax" {
 			searchObject(c, "models", "providers", provider)["baseUrl"] = "https://api.minimaxi.com/anthropic"
 		}
-		initial := initialWebSearchModel(c)
-		if !initial.Eligible || !initial.Reusable {
+		initial := webSearchModelCredential(c, map[string]string{"google": "gemini", "minimax": "minimax"}[provider])
+		if !initial.Reusable {
 			t.Fatalf("missing default suggestion: %+v", initial)
 		}
-		update := WebSearchUpdate{Enabled: true, Mode: "pinned", Provider: initial.Provider, Region: initial.Region, UseModelCredentials: true, ModelRevision: initial.Revision, Revision: projectWebSearch(c).Revision}
+		update := WebSearchUpdate{Enabled: true, Mode: "pinned", Provider: map[string]string{"google": "gemini", "minimax": "minimax"}[provider], Region: initial.Region, UseModelCredentials: true, ModelRevision: initial.Revision, Revision: projectWebSearch(c).Revision}
 		resolved, err := resolveWebSearchModelCredential(c, update)
 		if err != nil {
 			t.Fatal(err)
@@ -62,7 +62,7 @@ func TestInitialSearchCopiesCompatibleDefaultOnlyOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		applyWebSearchUpdate(c, resolved)
-		web := searchObject(c, "plugins", "entries", searchPlugin(initial.Provider), "config", "webSearch")
+		web := searchObject(c, "plugins", "entries", searchPlugin(update.Provider), "config", "webSearch")
 		if web["apiKey"] != "original-model-secret" {
 			t.Fatal("model key not copied")
 		}
@@ -74,12 +74,105 @@ func TestInitialSearchCopiesCompatibleDefaultOnlyOnce(t *testing.T) {
 			t.Fatal("search followed model edit or offered to overwrite existing search")
 		}
 		if _, err := resolveWebSearchModelCredential(c, update); err == nil {
-			t.Fatal("existing search accepted model overwrite")
+			t.Fatal("stale model credential revision was accepted")
+		}
+		update.ModelRevision = webSearchModelCredential(c, update.Provider).Revision
+		refreshed, err := resolveWebSearchModelCredential(c, update)
+		if err != nil {
+			t.Fatal(err)
+		}
+		applyWebSearchUpdate(c, refreshed)
+		if web["apiKey"] != "replacement-model-secret" {
+			t.Fatal("explicit reuse did not update the independent search key")
 		}
 		projection, _ := json.Marshal(projectWebSearch(c))
 		if strings.Contains(string(projection), "model-secret") {
 			t.Fatal("credential exposed")
 		}
+	}
+}
+
+func TestSearchModelCredentialSelectionIndependentOfDefaultAndSavedSearch(t *testing.T) {
+	c := searchFixture()
+	providers := ensureObject(ensureObject(c, "models"), "providers")
+	providers["google"] = map[string]any{"apiKey": "google-model-secret", "baseUrl": "https://generativelanguage.googleapis.com/v1beta"}
+	providers["minimax"] = map[string]any{"apiKey": "minimax-model-secret", "baseUrl": "https://api.minimaxi.com/anthropic"}
+	ensureObject(ensureObject(c, "agents"), "defaults")["model"] = "deepseek/deepseek-chat"
+	before, _ := json.Marshal(c)
+	settings := projectWebSearch(c)
+	after, _ := json.Marshal(c)
+	if string(before) != string(after) {
+		t.Fatal("reading reusable credentials modified settings")
+	}
+	for service, provider := range map[string]string{"gemini": "google", "minimax": "minimax"} {
+		credential := settings.ModelCredentials[service]
+		if !credential.Reusable || credential.Provider != provider {
+			t.Fatalf("non-default model unavailable for %s: %+v", service, credential)
+		}
+		update := WebSearchUpdate{Enabled: true, Mode: "pinned", Provider: service, UseModelCredentials: true, ModelRevision: credential.Revision}
+		resolved, err := resolveWebSearchModelCredential(c, update)
+		if err != nil || resolved.APIKey != stringValue(searchObject(c, "models", "providers", provider)["apiKey"]) {
+			t.Fatalf("wrong credential for %s: %+v", service, err)
+		}
+		if service == "minimax" && resolved.Region != "cn" {
+			t.Fatal("Chinese model endpoint did not select Chinese search endpoint")
+		}
+	}
+	if searchObject(c, "plugins", "entries", "minimax", "config", "webSearch")["apiKey"] != "search-secret-separate" {
+		t.Fatal("availability detection overwrote saved search key")
+	}
+	for _, service := range []string{"brave", "parallel-free", "openai", "deepseek", "anthropic"} {
+		if webSearchModelCredential(c, service).Reusable {
+			t.Fatalf("unrelated model key offered for %s", service)
+		}
+	}
+	projection, _ := json.Marshal(settings)
+	if strings.Contains(string(projection), "model-secret") || strings.Contains(string(projection), "search-secret") {
+		t.Fatal("credential leaked in search settings")
+	}
+	// Reopening after a previous save must still offer matching model keys.
+	dir := t.TempDir()
+	s := &Service{configPath: filepath.Join(dir, "openclaw.json"), pluginDir: dir}
+	searchWrite(t, s.configPath, c)
+	if err := os.WriteFile(filepath.Join(dir, "a100-web-search-configured"), []byte("1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := s.WebSearchSettings()
+	if err != nil || !reopened.ModelCredentials["gemini"].Reusable || !reopened.ModelCredentials["minimax"].Reusable {
+		t.Fatalf("saved marker hid reusable credentials: %v", err)
+	}
+}
+
+func TestSearchModelCredentialRevisionAndRegion(t *testing.T) {
+	c := searchFixture()
+	providers := ensureObject(ensureObject(c, "models"), "providers")
+	providers["minimax"] = map[string]any{"apiKey": "global-model-secret", "baseUrl": "https://api.minimax.io/anthropic"}
+	providers["minimax-cn"] = map[string]any{"apiKey": "china-model-secret", "baseUrl": "https://api.minimaxi.com/anthropic"}
+	defaults := ensureObject(ensureObject(c, "agents"), "defaults")
+	defaults["model"] = "minimax-cn/example"
+	china := webSearchModelCredential(c, "minimax")
+	if china.Provider != "minimax-cn" || china.Region != "cn" {
+		t.Fatalf("wrong alias: %+v", china)
+	}
+	defaults["model"] = "minimax/example"
+	global := webSearchModelCredential(c, "minimax")
+	if global.Provider != "minimax" || global.Region != "global" {
+		t.Fatalf("wrong global region: %+v", global)
+	}
+	update := WebSearchUpdate{Enabled: true, Mode: "pinned", Provider: "minimax", UseModelCredentials: true, ModelRevision: global.Revision}
+	searchObject(c, "models", "providers", "minimax")["baseUrl"] = "https://api.minimaxi.com/anthropic"
+	if _, err := resolveWebSearchModelCredential(c, update); err == nil || err.Error() != "SEARCH_CONFIG_CONFLICT" {
+		t.Fatal("changed key region was accepted using stale metadata")
+	}
+	update.ModelRevision = webSearchModelCredential(c, "minimax").Revision
+	update.APIKey = "manual-key-must-not-be-mixed"
+	if _, err := resolveWebSearchModelCredential(c, update); err == nil {
+		t.Fatal("two credential sources accepted")
+	}
+	update.UseModelCredentials = false
+	resolved, err := resolveWebSearchModelCredential(c, update)
+	if err != nil || resolved.APIKey != update.APIKey {
+		t.Fatal("explicit manual key was overridden")
 	}
 }
 
@@ -93,18 +186,20 @@ func TestInitialSearchRefusesUnsupportedOrChangedModelCredential(t *testing.T) {
 		newConfig("google", "model-secret", "https://proxy.example.test/v1"),
 		newConfig("minimax", "", ""),
 	} {
-		if initialWebSearchModel(c).Reusable {
-			t.Fatal("unsupported credentials suggested")
+		for _, service := range []string{"gemini", "minimax"} {
+			if webSearchModelCredential(c, service).Reusable {
+				t.Fatal("unsupported credentials suggested")
+			}
 		}
 	}
 	c := newConfig("google", "original-model-secret", "")
-	initial := initialWebSearchModel(c)
+	initial := webSearchModelCredential(c, "gemini")
 	update := WebSearchUpdate{Enabled: true, Mode: "pinned", Provider: "gemini", UseModelCredentials: true, ModelRevision: initial.Revision}
 	searchObject(c, "models", "providers", "google")["apiKey"] = "changed-model-secret"
 	if _, err := resolveWebSearchModelCredential(c, update); err == nil || err.Error() != "SEARCH_CONFIG_CONFLICT" {
 		t.Fatal("stale model credentials accepted")
 	}
-	update.ModelRevision = initialWebSearchModel(c).Revision
+	update.ModelRevision = webSearchModelCredential(c, "gemini").Revision
 	update.Provider = "brave"
 	if _, err := resolveWebSearchModelCredential(c, update); err == nil {
 		t.Fatal("model key copied to unrelated provider")
@@ -145,7 +240,7 @@ func TestSaveInitialSearchCopiesCredentialInNativePatchWithoutReturningIt(t *tes
 		searchWrite(t, configPath, c)
 		return []byte(`{}`), nil
 	}
-	initial := initialWebSearchModel(c)
+	initial := webSearchModelCredential(c, "gemini")
 	result, err := s.SaveWebSearch(context.Background(), WebSearchUpdate{Enabled: true, Mode: "pinned", Provider: "gemini", UseModelCredentials: true, ModelRevision: initial.Revision, Revision: projectWebSearch(c).Revision})
 	if err != nil {
 		t.Fatal(err)
@@ -202,6 +297,8 @@ func TestSearchValidationAndSafeProjection(t *testing.T) {
 		{WebSearchUpdate{Enabled: true, Mode: "pinned", Provider: "gemini", Revision: s.Revision}, "SEARCH_KEY_REQUIRED"},
 		{WebSearchUpdate{Enabled: true, Mode: "pinned", Provider: "minimax", Region: "invalid", Revision: s.Revision}, "SEARCH_INVALID_CONFIG"},
 		{WebSearchUpdate{Enabled: true, Mode: "pinned", Provider: "gemini", APIKey: "bad\nsecret", Revision: s.Revision}, "SEARCH_INVALID_KEY"},
+		{WebSearchUpdate{Enabled: true, Mode: "auto", Revision: s.Revision}, "SEARCH_PROVIDER_REQUIRED"},
+		{WebSearchUpdate{Enabled: true, Mode: "pinned", Revision: s.Revision}, "SEARCH_PROVIDER_REQUIRED"},
 	}
 	for _, tc := range cases {
 		if err := validateWebSearchUpdate(c, tc.m); err == nil || err.Error() != tc.code {

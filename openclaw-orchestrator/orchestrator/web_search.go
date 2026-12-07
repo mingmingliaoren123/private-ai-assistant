@@ -19,16 +19,26 @@ import (
 // an external request. Search credentials belong to provider plugins, not to
 // the model provider store.
 type WebSearchSettings struct {
-	Enabled      bool                  `json:"enabled"`
-	Mode         string                `json:"mode"`
-	Provider     string                `json:"provider"`
-	Region       string                `json:"region"`
-	Configured   map[string]bool       `json:"configured"`
-	Available    map[string]bool       `json:"available"`
-	Revision     string                `json:"revision"`
-	Test         WebSearchTest         `json:"test"`
-	InitialModel WebSearchInitialModel `json:"initialModel"`
-	Native       WebSearchNative       `json:"native"`
+	Enabled          bool                                `json:"enabled"`
+	Mode             string                              `json:"mode"`
+	Provider         string                              `json:"provider"`
+	Region           string                              `json:"region"`
+	Configured       map[string]bool                     `json:"configured"`
+	Available        map[string]bool                     `json:"available"`
+	Revision         string                              `json:"revision"`
+	Test             WebSearchTest                       `json:"test"`
+	InitialModel     WebSearchInitialModel               `json:"initialModel"`
+	ModelCredentials map[string]WebSearchModelCredential `json:"modelCredentials"`
+	Native           WebSearchNative                     `json:"native"`
+}
+
+// Only credential availability is exposed. Keys stay on the server and are
+// copied into search settings only by an explicit, revision-checked save.
+type WebSearchModelCredential struct {
+	Provider string `json:"provider"`
+	Region   string `json:"region"`
+	Reusable bool   `json:"reusable"`
+	Revision string `json:"revision"`
 }
 
 type WebSearchInitialModel struct {
@@ -107,19 +117,67 @@ func initialWebSearchModel(config map[string]any) WebSearchInitialModel {
 	return result
 }
 
+func webSearchModelCredential(config map[string]any, searchProvider string) WebSearchModelCredential {
+	providers := []string{}
+	switch searchProvider {
+	case "gemini":
+		providers = []string{"google"}
+	case "minimax":
+		providers = []string{"minimax", "minimax-cn"}
+	default:
+		return WebSearchModelCredential{}
+	}
+	// Prefer the active provider alias when more than one MiniMax entry exists.
+	current, _, _ := strings.Cut(parseModelReferenceValue(searchObject(config, "agents", "defaults")["model"]), "/")
+	if len(providers) == 2 && current == providers[1] {
+		providers[0], providers[1] = providers[1], providers[0]
+	}
+	for _, provider := range providers {
+		p := searchObject(config, "models", "providers", provider)
+		key, _ := p["apiKey"].(string)
+		if strings.TrimSpace(key) == "" || key == "__OPENCLAW_REDACTED__" {
+			continue
+		}
+		region := "global"
+		if provider == "minimax-cn" {
+			region = "cn"
+		}
+		base := strings.TrimSpace(stringValue(p["baseUrl"]))
+		if base != "" {
+			u, err := url.Parse(base)
+			if err != nil || u.Scheme != "https" || u.User != nil {
+				continue
+			}
+			host := strings.ToLower(u.Hostname())
+			if searchProvider == "gemini" {
+				if host != "generativelanguage.googleapis.com" {
+					continue
+				}
+			} else if host == "api.minimaxi.com" {
+				region = "cn"
+			} else if host != "api.minimax.io" {
+				continue
+			}
+		}
+		raw, _ := json.Marshal(map[string]any{"provider": provider, "config": p})
+		hash := sha256.Sum256(raw)
+		return WebSearchModelCredential{Provider: provider, Region: region, Reusable: true, Revision: hex.EncodeToString(hash[:])}
+	}
+	return WebSearchModelCredential{}
+}
+
 func resolveWebSearchModelCredential(config map[string]any, update WebSearchUpdate) (WebSearchUpdate, error) {
 	if !update.UseModelCredentials {
 		return update, nil
 	}
-	model := initialWebSearchModel(config)
-	if !model.Eligible || !model.Reusable || !update.Enabled || update.Mode != "pinned" || update.Provider != model.Provider || strings.TrimSpace(update.APIKey) != "" {
+	model := webSearchModelCredential(config, update.Provider)
+	if !model.Reusable || !update.Enabled || update.Mode != "pinned" || strings.TrimSpace(update.APIKey) != "" {
 		return update, searchError("SEARCH_MODEL_CREDENTIAL_UNAVAILABLE")
 	}
 	if update.ModelRevision == "" || update.ModelRevision != model.Revision {
 		return update, searchError("SEARCH_CONFIG_CONFLICT")
 	}
-	provider, _, _ := strings.Cut(model.Model, "/")
-	update.APIKey = stringValue(searchObject(config, "models", "providers", provider)["apiKey"])
+	update.APIKey = stringValue(searchObject(config, "models", "providers", model.Provider)["apiKey"])
 	update.Region = model.Region
 	return update, nil
 }
@@ -248,7 +306,8 @@ func projectWebSearch(config map[string]any) WebSearchSettings {
 		region = "global"
 	}
 	return WebSearchSettings{Enabled: search["enabled"] != false, Mode: mode, Provider: provider,
-		Region: region, Configured: configured, Revision: searchRevision(config, false), Test: WebSearchTest{Status: "untested"}, InitialModel: initialWebSearchModel(config), Native: nativeWebSearchStatus(config)}
+		Region: region, Configured: configured, Revision: searchRevision(config, false), Test: WebSearchTest{Status: "untested"}, InitialModel: initialWebSearchModel(config),
+		ModelCredentials: map[string]WebSearchModelCredential{"gemini": webSearchModelCredential(config, "gemini"), "minimax": webSearchModelCredential(config, "minimax")}, Native: nativeWebSearchStatus(config)}
 }
 
 func searchCredentialPresent(value any) bool {
@@ -314,11 +373,11 @@ func validateWebSearchUpdate(config map[string]any, update WebSearchUpdate) erro
 		}
 		return nil
 	}
-	if update.Mode != "auto" && update.Mode != "pinned" {
-		return searchError("SEARCH_INVALID_CONFIG")
+	if update.Mode == "auto" || (update.Mode == "pinned" && strings.TrimSpace(update.Provider) == "") {
+		return searchError("SEARCH_PROVIDER_REQUIRED")
 	}
-	if update.Mode == "auto" {
-		return nil
+	if update.Mode != "pinned" {
+		return searchError("SEARCH_INVALID_CONFIG")
 	}
 	plugins := searchObject(config, "plugins")
 	if plugins["enabled"] == false {

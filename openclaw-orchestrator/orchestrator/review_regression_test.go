@@ -182,7 +182,7 @@ func TestMemoryShutdownInterruptsActualWorkerAndPersistsState(t *testing.T) {
 	}
 }
 
-func TestSearchSavedAutomaticChoiceIsNotRecommendedAgain(t *testing.T) {
+func TestSearchAutomaticChoiceRequiresExplicitServiceWithoutMutation(t *testing.T) {
 	dir := t.TempDir()
 	c := modelMutationTestConfig()
 	ensureObject(ensureObject(c, "models"), "providers")["google"] = map[string]any{"apiKey": "fixture"}
@@ -202,16 +202,18 @@ func TestSearchSavedAutomaticChoiceIsNotRecommendedAgain(t *testing.T) {
 	if err != nil || !settings.InitialModel.Eligible {
 		t.Fatalf("initial recommendation missing %+v %v", settings, err)
 	}
-	settings, err = s.SaveWebSearch(context.Background(), WebSearchUpdate{Enabled: true, Mode: "auto", Revision: settings.Revision})
-	if err != nil {
-		t.Fatal(err)
+	before, _ := os.ReadFile(s.configPath)
+	_, err = s.SaveWebSearch(context.Background(), WebSearchUpdate{Enabled: true, Mode: "auto", Revision: settings.Revision})
+	if err == nil || err.Error() != "SEARCH_PROVIDER_REQUIRED" {
+		t.Fatalf("automatic selection accepted: %v", err)
 	}
-	if settings.InitialModel.Eligible || settings.Mode != "auto" {
-		t.Fatalf("saved auto changed: %+v", settings)
+	after, _ := os.ReadFile(s.configPath)
+	if string(before) != string(after) {
+		t.Fatal("rejected selection changed configuration")
 	}
 	fresh := &Service{configPath: s.configPath, pluginDir: dir}
 	again, err := fresh.WebSearchSettings()
-	if err != nil || again.InitialModel.Eligible || again.Mode != "auto" {
-		t.Fatalf("reopen: %+v %v", again, err)
+	if err != nil || again.Mode != "auto" || !again.ModelCredentials["gemini"].Reusable {
+		t.Fatalf("reopen lost the existing state or reusable model key: %+v %v", again, err)
 	}
 }

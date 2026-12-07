@@ -1,6 +1,6 @@
 // Search settings own their draft and credential; model dialogs never share it.
 function webSearchProviderName(id) {
-  return ({brave:'Brave Search',gemini:'Gemini (Google Search)',minimax:'MiniMax Search','parallel-free':'Parallel Free',duckduckgo:'DuckDuckGo',openai:text('OpenAI 原生搜索','OpenAI native search')})[id] || id || text('自动','Automatic');
+  return ({brave:'Brave Search',gemini:'Gemini (Google Search)',minimax:'MiniMax Search','parallel-free':'Parallel Free',duckduckgo:'DuckDuckGo',openai:text('OpenAI 原生搜索','OpenAI native search')})[id] || id || text('未选择搜索服务','No search service selected');
 }
 function freeWebSearchProvider(id) {
   return id==='parallel-free'||id==='duckduckgo';
@@ -24,8 +24,9 @@ function webSearchMessage(code) {
     SEARCH_DISABLE_CONFIRM_REQUIRED:['请先确认关闭网页搜索的影响。','Confirm the impact before disabling web search.'],
     SEARCH_INVALID_CONFIG:['搜索配置无效，请检查提供商和接入区域。','Invalid search settings. Check the provider and region.'],
     SEARCH_INVALID_KEY:['API Key 格式无效，请检查后重试。','Invalid API key format. Check it and try again.'],
-    SEARCH_MODEL_CREDENTIAL_UNAVAILABLE:['默认模型配置已变化或无法复用，请重新读取配置，或填写搜索 API Key。','The default model settings changed or cannot be reused. Reload settings or enter a search API key.'],
-    SEARCH_KEY_REQUIRED:['请配置该搜索提供商的独立 API Key。','Configure a dedicated API key for this search provider.'],
+    SEARCH_MODEL_CREDENTIAL_UNAVAILABLE:['对应模型密钥无法复用，请重新读取配置，或输入其他 API Key。','The matching model key cannot be reused. Reload settings or enter another API key.'],
+    SEARCH_PROVIDER_REQUIRED:['请选择搜索服务。','Select a search service.'],
+    SEARCH_KEY_REQUIRED:['请选择已配置的模型密钥，或输入搜索 API Key。','Use a configured model key or enter a search API key.'],
     SEARCH_PROVIDER_UNAVAILABLE:['当前安装缺少该搜索提供商插件，请选择可用提供商。','This installation lacks the search provider plugin. Choose an available provider.'],
     SEARCH_PROVIDER_DISABLED:['搜索提供商插件被 OpenClaw 禁用，请先在 OpenClaw 中检查插件设置。','The search provider plugin is disabled by OpenClaw. Check its plugin settings first.'],
     SEARCH_SAVE_UNCONFIRMED:['未能确认保存结果，请重新读取配置后再操作，不要重复提交。','Could not confirm the save. Reload settings before trying again; do not resubmit blindly.'],
@@ -80,14 +81,15 @@ async function loadWebSearchSettings(force=false) {
 function renderWebSearchRow() {
   const settings=state.webSearch;
   const summary=state.webSearchError?webSearchErrorMessage(state.webSearchError):!settings?text('正在读取配置','Loading settings'):
-    (settings.enabled?text('已启用','Enabled'):text('已关闭','Disabled'))+' · '+(settings.mode==='auto'?text('自动选择提供商','Automatic provider'):webSearchProviderName(settings.provider));
+    (settings.enabled?text('已启用','Enabled'):text('已关闭','Disabled'))+' · '+(settings.mode==='auto'?text('待配置搜索服务','Search service setup required'):webSearchProviderName(settings.provider));
   return `<div class="setting-row"><span class="setting-icon">${icon('search')}</span><div class="setting-copy"><strong>${text('网页搜索','Web search')}</strong><span>${escapeHTML(summary)}</span><small class="setting-inline-help">${text('聊天、通道和邮箱智能体共用；关闭后仍可读取指定网址及使用其他联网工具。','Shared by chat, channels and Email Agent. Reading specific URLs and other online tools remains available when disabled.')}</small></div><button class="button small" data-action="open-web-search" ${state.webSearchBusy?'disabled':''}>${icon('settings-2')}${text('配置','Configure')}</button></div>`;
 }
 function setWebSearchDraft(settings) {
-  const initial=settings.initialModel;
-  const suggested=initial?.eligible&&initial.provider;
+  const provider=settings.mode==='pinned'?settings.provider:'';
+  const credential=settings.modelCredentials?.[provider];
+  const reuse=Boolean(credential?.reusable&&!settings.configured?.[provider]);
   state.webSearchView={};
-  state.webSearchDraft={enabled:settings.enabled,mode:suggested?'pinned':settings.mode,provider:settings.mode==='native'?'gemini':suggested||settings.provider||'gemini',region:suggested?initial.region:settings.region||'global',apiKey:'',useModelCredentials:Boolean(suggested&&initial.reusable),revision:settings.revision,error:null,confirming:false,saved:false};
+  state.webSearchDraft={enabled:settings.enabled,mode:settings.mode==='native'?'native':'pinned',provider,region:reuse?credential.region:settings.region||'global',customRegion:settings.region||'global',apiKey:'',useModelCredentials:reuse,revision:settings.revision,error:null,confirming:false,saved:false};
 }
 async function openWebSearchSettings() {
   if (state.webSearchBusy) return;
@@ -103,9 +105,8 @@ function captureWebSearchDraft() {
   if(!enabled)return;
   draft.enabled=enabled.checked;
   const selection=document.getElementById('webSearchProvider')?.value;
-  if(selection==='__auto')draft.mode='auto';
-  else if(selection==='__native')draft.mode='native';
-  else if(selection){draft.mode='pinned';draft.provider=selection;}
+  if(selection==='__native')draft.mode='native';
+  else if(selection!==undefined){draft.mode='pinned';draft.provider=selection;}
   draft.region=document.getElementById('webSearchRegion')?.value||draft.region;
   const reuse=document.getElementById('webSearchReuseModel');
   if(reuse)draft.useModelCredentials=reuse.checked;
@@ -150,6 +151,8 @@ function renderWebSearchStatus() {
     tone='error';symbol='circle-alert';
     message=webSearchErrorMessage(d.error);
     if(d.error.saved)detail=text('配置已保存。','Settings saved.');
+  } else if(d.enabled&&d.mode==='pinned'&&!d.provider) {
+    tone='info';message=webSearchMessage('SEARCH_PROVIDER_REQUIRED');
   } else if(webSearchDirty()) {
     tone='info';message=text('修改尚未保存','Unsaved changes');
   } else if(!s.enabled) {
@@ -178,31 +181,29 @@ function renderWebSearchModal() {
   } else {
     const available=s.available||{};
     const supported=['parallel-free','gemini','minimax','brave'];
-    if(d.provider!=='duckduckgo'&&!supported.includes(d.provider))supported.unshift(d.provider);
-    const selected=d.mode==='auto'?'__auto':d.mode==='native'?'__native':d.provider;
+    if(d.provider&&d.provider!=='duckduckgo'&&!supported.includes(d.provider))supported.unshift(d.provider);
+    const selected=d.mode==='native'?'__native':d.provider;
     const nativeSuffix=available.openai===false?text(' · 当前安装不可用',' · Unavailable')
       :!s.native?.compatible?(s.native?.code==='SEARCH_NATIVE_MODEL_REQUIRED'?text(' · 需 OpenAI 默认模型',' · Requires an OpenAI default model'):text(' · 当前配置不兼容',' · Incompatible with current settings')):'';
     // Preserve a saved selection without offering the hidden service in the menu.
     const existingHidden=selected==='duckduckgo'?`<option value="duckduckgo" selected hidden disabled>DuckDuckGo</option>`:'';
-    const options=existingHidden+supported.map(id=>{
+    const options=`<option value="" disabled ${!selected?'selected':''}>${text('请选择搜索服务','Select a search service')}</option>`+existingHidden+supported.map(id=>{
       const free=freeWebSearchProvider(id)?' · '+text('免费，无需密钥','Free, no key'):'';
       const suffix=available[id]===false?' · '+text('当前安装不可用','Unavailable'):!['brave','gemini','minimax','parallel-free','duckduckgo'].includes(id)?' · '+text('现有配置','Existing configuration'):'';
       return `<option value="${escapeAttr(id)}" ${selected===id?'selected':''} ${available[id]===false&&selected!==id?'disabled':''}>${escapeHTML(webSearchProviderName(id)+free+suffix)}</option>`;
-    }).join('')+`<option value="__native" ${selected==='__native'?'selected':''} ${available.openai===false||!s.native?.compatible?'disabled':''}>${text('OpenAI 原生搜索','OpenAI native search')}${nativeSuffix}</option><option value="__auto" ${selected==='__auto'?'selected':''}>${text('自动选择','Automatic')}</option>`;
+    }).join('')+`<option value="__native" ${selected==='__native'?'selected':''} ${available.openai===false||!s.native?.compatible?'disabled':''}>${text('OpenAI 原生搜索','OpenAI native search')}${nativeSuffix}</option>`;
     const pinned=d.enabled&&d.mode==='pinned';
-    const reusable=s.initialModel?.eligible&&s.initialModel?.reusable&&d.provider===s.initialModel.provider;
+    const reusable=s.modelCredentials?.[d.provider]?.reusable;
     const reuse=reusable&&d.useModelCredentials;
     const managed=['brave','gemini','minimax'].includes(d.provider)&&available[d.provider]!==false;
     const savedKey=!!s.configured?.[d.provider];
     const keyInput=`<label class="form-field full"><span>API Key</span><input id="webSearchKey" class="input" type="password" autocomplete="new-password" value="${escapeAttr(d.apiKey)}" placeholder="${escapeAttr(savedKey?text('留空保留现有密钥','Leave blank to keep current key'):text('输入 API Key','Enter API key'))}" ${disabled}></label>`;
     const credentials=managed?`${reuse?`<p class="settings-brief">${icon('key-round')}${text('使用已配置的模型密钥','Using the configured model key')}</p>`:savedKey&&!d.apiKey?`<p class="settings-brief">${icon('key-round')}${text('密钥已配置','Key configured')}</p>`:''}
       ${(reuse||savedKey)&&!d.apiKey?`<details class="settings-disclosure" data-settings-detail="search-key" ${state.webSearchView?.['search-key']?'open':''}><summary>${text('修改密钥','Change key')}</summary>`:''}
-      ${reusable?`<label class="settings-check"><input id="webSearchReuseModel" type="checkbox" ${reuse?'checked':''} ${disabled}>${text('使用已配置的模型密钥','Use the configured model key')}</label>`:''}
+      ${reusable?`<label class="settings-check"><input id="webSearchReuseModel" name="webSearchCredentialSource" type="radio" ${reuse?'checked':''} ${disabled}>${text('使用已配置的模型密钥','Use configured model key')}</label><label class="settings-check"><input id="webSearchCustomKey" name="webSearchCredentialSource" type="radio" ${!reuse?'checked':''} ${disabled}>${text('输入其他 API Key','Enter another API key')}</label>`:''}
       ${reuse?'':keyInput}
       ${(reuse||savedKey)&&!d.apiKey?'</details>':''}`:'';
-    const help=d.mode==='auto'
-      ?text('根据可用凭据自动选择，可能使用付费服务。','Chooses using available credentials; paid services may be used.')
-      :d.mode==='native'?text('只检查配置；请在聊天中验证实际搜索。','Checks configuration only; verify actual search in chat.')
+    const help=d.mode==='native'?text('只检查配置；请在聊天中验证实际搜索。','Checks configuration only; verify actual search in chat.')
       :freeWebSearchProvider(d.provider)?text('免费，无需密钥；服务可能限流或暂时不可用。','Free, no key required; service limits or temporary outages may occur.')
       :d.provider==='brave'?text('需要 Brave 搜索专用密钥，测试可能产生费用。','Requires a Brave Search key; testing may incur charges.')
       :d.provider==='minimax'?text('需要具有搜索权限的密钥，测试可能产生费用。','Requires a key with search access; testing may incur charges.')
@@ -214,12 +215,12 @@ function renderWebSearchModal() {
         ${pinned?credentials:d.enabled&&d.mode==='native'?webSearchNativeDetails(s):''}
         ${pinned&&d.provider==='minimax'?`<label class="form-field full"><span>${text('密钥接入区域','Key region')}</span><select class="input" id="webSearchRegion" ${disabled} ${reuse?'disabled':''}><option value="cn" ${d.region==='cn'?'selected':''}>${text('中国','China')}</option><option value="global" ${d.region==='global'?'selected':''}>${text('国际','International')}</option></select></label>`:''}
       </div>
-      ${d.enabled&&(d.mode!=='native'||s.native?.compatible)?`<p class="settings-brief">${escapeHTML(help)}</p>`:''}
+      ${d.enabled&&(d.mode==='native'?s.native?.compatible:Boolean(d.provider))?`<p class="settings-brief">${escapeHTML(help)}</p>`:''}
       <div id="webSearchCheckStatus">${renderWebSearchStatus()}</div>
       <p class="settings-brief">${text('关闭后仍可读取指定网页。','Specific web pages can still be read when disabled.')}</p>
       <details class="settings-disclosure" data-settings-detail="search-help" ${state.webSearchView?.['search-help']?'open':''}><summary>${text('使用说明','Usage notes')}</summary>
         <p>${text('聊天、通道和邮箱智能体共用此设置；不限制其他联网工具。','Shared by chat, channels and Email Agent; other online tools remain available.')}</p>
-        <p>${text('指定服务的配置独立保存；模型密钥仅在本次保存时复制，以后切换模型不会覆盖。','A selected service keeps its own settings. Model keys are copied only when saved; later model changes do not overwrite them.')}</p>
+        <p>${text('搜索配置独立保存；复用模型密钥时仅复制本次配置，后续修改模型不会覆盖。模型密钥是否具有搜索权限，以测试结果为准。','Search settings are saved independently. Reusing a model key copies it only when saving; later model changes do not overwrite it. The search test verifies whether the key has search access.')}</p>
         ${d.mode==='native'&&s.native?.compatible?`<p>${escapeHTML(webSearchMessage('SEARCH_NATIVE_CONFIGURED'))}</p>`:''}
       </details>
     </div>`;
@@ -240,6 +241,7 @@ async function saveWebSearchSettings(confirmDisable=false) {
   captureWebSearchDraft();
   const d=state.webSearchDraft;
   d.error=null;
+  if(d.enabled&&d.mode==='pinned'&&!d.provider){d.error={code:'SEARCH_PROVIDER_REQUIRED'};renderWebSearchModal();return;}
   if(d.enabled&&d.mode==='native'&&state.webSearch.native?.code){d.error={code:state.webSearch.native.code};renderWebSearchModal();return;}
   if(!d.enabled&&state.webSearch.enabled&&!confirmDisable) {d.confirming=true;renderWebSearchModal();return;}
   if(d.enabled&&d.mode==='pinned'&&!d.useModelCredentials&&!d.apiKey.trim()&&!state.webSearch.configured?.[d.provider]&&state.webSearch.available?.[d.provider]!==false&&['gemini','minimax','brave'].includes(d.provider)) {
@@ -248,7 +250,7 @@ async function saveWebSearchSettings(confirmDisable=false) {
   state.webSearchBusy='save';renderWebSearchModal();
   let saved=false,native=false;
   try {
-    const result=await webSearchRequest('/api/v1/openclaw/web-search',{method:'PUT',body:JSON.stringify({enabled:d.enabled,mode:d.mode,provider:d.mode==='native'?'openai':d.provider,region:d.region,apiKey:d.enabled&&d.mode==='pinned'&&!freeWebSearchProvider(d.provider)?d.apiKey:'',revision:d.revision,confirmDisable,useModelCredentials:Boolean(d.enabled&&d.mode==='pinned'&&d.useModelCredentials),modelRevision:state.webSearch.initialModel?.revision||''})});
+    const result=await webSearchRequest('/api/v1/openclaw/web-search',{method:'PUT',body:JSON.stringify({enabled:d.enabled,mode:d.mode,provider:d.mode==='native'?'openai':d.provider,region:d.region,apiKey:d.enabled&&d.mode==='pinned'&&!freeWebSearchProvider(d.provider)?d.apiKey:'',revision:d.revision,confirmDisable,useModelCredentials:Boolean(d.enabled&&d.mode==='pinned'&&d.useModelCredentials),modelRevision:state.webSearch.modelCredentials?.[d.provider]?.revision||''})});
     state.webSearch=result;
     setWebSearchDraft(result);
     saved=true;native=result.mode==='native';
@@ -277,11 +279,23 @@ async function saveWebSearchSettings(confirmDisable=false) {
 }
 document.addEventListener('change',event=>{
   if(state.modalContext?.kind!=='web-search'||state.webSearchBusy)return;
-  if(!['webSearchEnabled','webSearchProvider','webSearchRegion','webSearchReuseModel'].includes(event.target.id))return;
+  if(!['webSearchEnabled','webSearchProvider','webSearchRegion','webSearchReuseModel','webSearchCustomKey'].includes(event.target.id))return;
   const previous=state.webSearchDraft.provider;
+  const previousReuse=state.webSearchDraft.useModelCredentials,previousRegion=state.webSearchDraft.region;
   captureWebSearchDraft();
-  if(previous!==state.webSearchDraft.provider) {state.webSearchDraft.apiKey='';state.webSearchDraft.useModelCredentials=false;state.webSearchView['search-key']=false;}
-  if(state.webSearchDraft.useModelCredentials) {state.webSearchDraft.apiKey='';state.webSearchDraft.region=state.webSearch.initialModel.region;}
+  const draft=state.webSearchDraft,credential=state.webSearch.modelCredentials?.[draft.provider];
+  if(previous!==draft.provider||event.target.id==='webSearchProvider') {
+    draft.apiKey='';
+    draft.useModelCredentials=draft.mode==='pinned'&&Boolean(credential?.reusable&&!state.webSearch.configured?.[draft.provider]);
+    draft.region=state.webSearch.region||'global';
+    draft.customRegion=draft.region;
+    state.webSearchView['search-key']=false;
+  } else if(draft.useModelCredentials&&!previousReuse) {
+    draft.customRegion=previousRegion;
+  } else if(previousReuse&&!draft.useModelCredentials) {
+    draft.region=draft.customRegion||'global';
+  }
+  if(draft.useModelCredentials) {draft.apiKey='';draft.region=credential.region;}
   state.webSearchDraft.error=null;
   state.webSearchDraft.saved=false;
   renderWebSearchModal();
