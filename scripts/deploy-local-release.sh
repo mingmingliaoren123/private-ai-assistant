@@ -1642,6 +1642,7 @@ copy_runtime() {
   install -m 0644 "$ROOT/scripts/openclaw-runtime/arm-resource-notices.cjs" "$RELEASE_DIR/openclaw/scripts/arm-resource-notices.cjs"
   install -m 0644 "$ROOT/scripts/openclaw-runtime/resource-choice-ui.js" "$RELEASE_DIR/openclaw/scripts/resource-choice-ui.js"
   install -m 0644 "$ROOT/scripts/openclaw-runtime/request-diagnostics.cjs" "$RELEASE_DIR/openclaw/scripts/request-diagnostics.cjs"
+  install -m 0644 "$ROOT/scripts/openclaw-runtime/stability-diagnostics.cjs" "$RELEASE_DIR/openclaw/scripts/stability-diagnostics.cjs"
   install -m 0755 "$ROOT/scripts/openclaw-runtime/cpu-watch.cjs" "$RELEASE_DIR/openclaw/scripts/cpu-watch.cjs"
   install -m 0755 "$ROOT/scripts/logging.sh" "$RELEASE_DIR/scripts/logging.sh"
   install -m 0755 "$ROOT/scripts/run-with-logs.sh" "$RELEASE_DIR/scripts/run-with-logs.sh"

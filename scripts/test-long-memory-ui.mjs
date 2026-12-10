@@ -174,8 +174,14 @@ test('memory overview: stable loading, retry, draft retention and safe plain-tex
   await page.locator('#memoryKey').fill('retained-draft');
   const frame=()=>page.locator('#modal').evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,height:r.height};});
   const initialFrame=await frame();
-  await page.evaluate(()=>{window.originalSettings=document.getElementById('memoryKey');window.originalOverview=document.getElementById('memoryOverview');void openMemoryFiles();});
+  await page.evaluate(()=>{window.originalSettings=document.getElementById('memoryKey');window.originalOverview=document.getElementById('memoryOverview');});
+  await page.locator('#memoryFilesRefresh').click();
   let route=await take();
+  assert.equal(await page.locator('#memoryFilesRefresh').getAttribute('aria-busy'),'true');
+  assert.equal(await page.locator('#memoryFilesRefresh .lucide-loader-circle').count(),1);
+  assert.equal(await page.locator('#memoryFilesRefresh .lucide-loader-circle').evaluate(el=>getComputedStyle(el).animationName),'loader-spin');
+  assert.equal(await page.locator('#memoryFilesRefresh').innerText(),lang==='zh'?'刷新':'Refresh');
+  assert.equal(await page.locator('#memoryFilesRefresh').isDisabled(),true);
   assert.deepEqual(await frame(),initialFrame);
   await page.locator('#memoryFilesStatus .long-memory-status').waitFor();
   assert.match(await page.locator('#memoryFilesStatus').innerText(),lang==='zh'?/正在读取记忆列表/:/Loading memories/);
@@ -187,6 +193,9 @@ test('memory overview: stable loading, retry, draft retention and safe plain-tex
   assert.equal(requests,1);
   await route.fulfill({status:500,json:{error:{code:'MEMORY_PERMISSION',message:'fixture'}}});
   await page.waitForFunction(()=>!state.longMemoryBusy);
+  assert.equal(await page.locator('#memoryFilesRefresh').getAttribute('aria-busy'),'false');
+  assert.equal(await page.locator('#memoryFilesRefresh .lucide-refresh-cw').count(),1);
+  assert.equal(await page.locator('#memoryFilesRefresh').isEnabled(),true);
   assert.deepEqual(await frame(),initialFrame);
   assert.equal(await page.evaluate(()=>window.originalOverview===document.getElementById('memoryOverview')&&window.originalSettings===document.getElementById('memoryKey')),true);
   assert.equal(await page.locator('#memoryKey').isEnabled(),true);
@@ -198,6 +207,8 @@ test('memory overview: stable loading, retry, draft retention and safe plain-tex
   await page.locator('[data-action="memory-open-files"]').click();
   route=await take();await route.fulfill({json:[{files:[{path:'MEMORY.md'}]}]});
   await page.waitForFunction(()=>!state.longMemoryBusy);
+  assert.equal(await page.locator('#memoryFilesRefresh').getAttribute('aria-busy'),'false');
+  assert.equal(await page.locator('#memoryFilesRefresh .lucide-refresh-cw').count(),1);
   await page.evaluate(()=>{window.memoryStableList=document.querySelector('.memory-file-list');window.originalOverview=document.getElementById('memoryOverview');document.getElementById('modalBody').scrollTop=100;window.originalScroll=document.getElementById('modalBody').scrollTop;});
   await page.evaluate(()=>void openMemoryFiles());route=await take();
   assert.equal(await page.locator('#memoryFilesStatus .long-memory-status').count(),0);

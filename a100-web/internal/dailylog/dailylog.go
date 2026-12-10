@@ -258,6 +258,9 @@ func Cleanup(dir string, now time.Time) error {
 			}
 		}
 	}
+	if err := enforceBudget(dir, now, DirectoryBudgetBytes, DirectoryTargetBytes); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
 }
 
@@ -266,6 +269,7 @@ type Writer struct {
 	dir, name, date string
 	file            *os.File
 	now             func() time.Time
+	maxFileBytes    int64 // zero selects the release default
 }
 
 func New(dir, name string) (*Writer, error) {
@@ -290,7 +294,12 @@ func (w *synchronizedWriter) Write(p []byte) (int, error) {
 func (w *Writer) rotate(now time.Time) error {
 	date := now.Format("2006-01-02")
 	if w.file != nil && w.date == date {
-		return nil
+		// Another logger process may have rotated this same service file.
+		openInfo, err := w.file.Stat()
+		pathInfo, pathErr := os.Lstat(filepath.Join(serviceDir(w.dir, w.name), w.name+"-"+date+".log"))
+		if err == nil && pathErr == nil && os.SameFile(openInfo, pathInfo) {
+			return nil
+		}
 	}
 	path, err := Path(w.dir, w.name, now)
 	if err != nil {
@@ -310,16 +319,26 @@ func (w *Writer) rotate(now time.Time) error {
 func (w *Writer) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	unlock, err := w.lockWrites()
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	if err := w.rotate(w.now()); err != nil {
 		return 0, err
 	}
-	return w.file.Write(p)
+	return w.writeBounded(p)
 }
 
 func (w *Writer) Maintain() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	now := w.now()
+	unlock, err := w.lockWrites()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if err := w.rotate(now); err != nil {
 		return err
 	}
@@ -389,18 +408,13 @@ func Stream(dir, name string, input io.Reader, fallback io.Writer) error {
 		defer close(finished)
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
-		lastDate := time.Now().Format("2006-01-02")
 		for {
 			select {
 			case <-done:
 				return
-			case now := <-ticker.C:
-				if date := now.Format("2006-01-02"); date != lastDate {
-					if err := w.Maintain(); err != nil {
-						fmt.Fprintf(fallback, "A100 log maintenance: %v\n", err)
-					} else {
-						lastDate = date
-					}
+			case <-ticker.C:
+				if err := w.Maintain(); err != nil {
+					fmt.Fprintf(fallback, "A100 log maintenance: %v\n", err)
 				}
 			}
 		}

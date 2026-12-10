@@ -11,7 +11,7 @@ for(const name of files){
   let source=fs.readFileSync(file,'utf8');
   if(!source.includes('function pruneOldRollingLogs(dir)'))continue;
   matched++;
-  if(source.includes('// A100: retain 30 calendar dates in the managed log directory.'))continue;
+  if(!source.includes('// A100: retain 30 calendar dates in the managed log directory.')) {
   const original='function pruneOldRollingLogs(dir) {\n\ttry {';
   const replacement=`function pruneOldRollingLogs(dir) {
 \t// A100: retain 30 calendar dates in the managed log directory.
@@ -34,6 +34,18 @@ for(const name of files){
 \ttry {`;
   if(!source.includes(original))throw Error('OpenClaw logger layout changed: '+file);
   source=source.replace(original,replacement);
+  }
+  // Native logging already rotates five volumes. Bound managed volumes only;
+  // user-selected smaller limits and non-A100 destinations remain unchanged.
+  if(!source.includes('A100_MANAGED_LOG_FILE_CAP')) {
+    const before='if (currentFileBytes > 0 && nextBytes > settings.maxFileBytes) {';
+    const after=`// A100_MANAGED_LOG_FILE_CAP
+            const a100MaxFileBytes=process.env.A100_OPENCLAW_LOG_DIR && path.resolve(path.dirname(activeFile))===path.resolve(process.env.A100_OPENCLAW_LOG_DIR)
+              ? Math.min(settings.maxFileBytes,16*1024*1024) : settings.maxFileBytes;
+            if (currentFileBytes > 0 && nextBytes > a100MaxFileBytes) {`;
+    if(source.split(before).length!==2)throw Error('OpenClaw size rotation layout changed: '+file);
+    source=source.replace(before,after);
+  }
   // Release files may be hard-linked to the dependency cache. Replace this
   // inode rather than patching the cache or another running release in place.
   const temporary=file+'.a100-log-'+process.pid;

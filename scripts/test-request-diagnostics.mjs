@@ -8,6 +8,54 @@ import vm from 'node:vm';
 import { execFileSync } from 'node:child_process';
 const require = createRequire(import.meta.url);
 const { createRequestDiagnostics } = require('./openclaw-runtime/request-diagnostics.cjs');
+const repository = path.resolve(import.meta.dirname, '..');
+
+for (const arch of ['amd64', 'arm64']) test(`${arch}: diagnostics integrate with clean pinned resource and task patches`, async t => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'a100-diagnostic-pinned-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const original = path.join(repository, '.deps/openclaw/package-linux-' + arch);
+  fs.copyFileSync(path.join(original, 'package.json'), path.join(work, 'package.json'));
+  fs.cpSync(path.join(original, 'dist'), path.join(work, 'dist'), { recursive: true });
+  fs.cpSync(path.join(repository, 'scripts/openclaw-runtime'), path.join(work, 'scripts'), { recursive: true });
+  for (const script of ['patch-openclaw-no-update.sh', 'patch-openclaw-arm-subagent-policy.sh',
+    'patch-openclaw-agent-execution-policy.sh', 'patch-openclaw-resource-notices.sh', 'patch-openclaw-request-diagnostics.sh']) {
+    execFileSync('bash', [path.join(repository, 'scripts', script), work], { stdio: 'pipe' });
+  }
+  execFileSync(process.execPath, [path.join(repository, 'scripts/patch-openclaw-channel-tasks.mjs'), work], { stdio: 'pipe' });
+  const selected = fs.readdirSync(path.join(work, 'dist')).filter(name =>
+    /^(selection-|agent-tools.before-tool-call-|server\.impl-).*\.js$/.test(name));
+  const before = selected.map(name => fs.readFileSync(path.join(work, 'dist', name), 'utf8'));
+  execFileSync('bash', [path.join(repository, 'scripts/patch-openclaw-request-diagnostics.sh'), work], { stdio: 'pipe' });
+  assert.deepEqual(selected.map(name => fs.readFileSync(path.join(work, 'dist', name), 'utf8')), before);
+  const server = before.find(source => source.includes('A100_STABILITY_DIAGNOSTICS'));
+  const selection = before.find(source => source.includes('A100_REQUEST_MODEL_DIAGNOSTICS'));
+  assert.ok(selection.includes('A100_RESOURCE_ACTIVE_MONITOR'));
+  assert.ok(selection.includes('A100_TASK_ACTUAL_ABORT_SETTLEMENT'));
+  assert.match(server, /instanceId:`\$\{process\.pid\}:\$\{serverStartedAt\}`/);
+  assert.match(server, /a100StopStabilityDiagnostics\("startup_failed"\);\n\t\tawait closeOnStartupFailure\(\);\n\t\tthrow err;/);
+  // Execute the actual patched close body, preserving its original hook/cleanup
+  // order and thrown-error identity. Only the dynamic module lookup is mocked.
+  const start = server.indexOf('\treturn { close: async (optsLocal) => {');
+  const end = server.indexOf('\n\t} };', start) + '\n\t} };'.length;
+  assert.ok(start >= 0 && end > start);
+  const closeBody = server.slice(start, end).replace(
+    'await import("./plugins/hook-runner-global.js")', '({runGlobalGatewayStopSafely:mockGatewayStop})');
+  for (const fail of [false, true]) {
+    const calls = [], failure = Error('native close failure');
+    const context = { markClosePreludeStarted: () => calls.push('prelude-start'),
+      stopRegisteredGatewayLifetimeSidecars: async () => calls.push('lifetime'),
+      stopRegisteredPostReadySidecars: async () => calls.push('ready'),
+      mockGatewayStop: async () => calls.push('hooks'), port: 18789, log: { warn() {} },
+      runClosePrelude: async () => calls.push('prelude'),
+      close: async () => { calls.push('close'); if (fail) throw failure; },
+      a100StopStabilityDiagnostics: reason => calls.push(reason),
+      clearFallbackGatewayContextForServer: () => calls.push('cleanup') };
+    const closed = vm.runInNewContext('(function(){' + closeBody + '})()', context);
+    if (fail) await assert.rejects(closed.close({ reason: 'restart requested' }), e => e === failure);
+    else await closed.close({ reason: 'shutdown' });
+    assert.deepEqual(calls, ['prelude-start', 'lifetime', 'ready', 'hooks', 'prelude', 'close', fail ? 'restart' : 'shutdown', 'cleanup']);
+  }
+});
 
 test('model and nested tool failures correlate without logging secrets or message content', async () => {
   const lines = [], d = createRequestDiagnostics({ log: line => lines.push(line) });
@@ -65,8 +113,10 @@ test('native diagnostic patch is idempotent, wraps the real model/tool calls and
   fs.mkdirSync(path.join(work, 'dist')); fs.mkdirSync(path.join(work, 'scripts'));
   fs.copyFileSync(path.join(native, 'package.json'), path.join(work, 'package.json'));
   fs.copyFileSync(new URL('./openclaw-runtime/request-diagnostics.cjs', import.meta.url), path.join(work, 'scripts/request-diagnostics.cjs'));
+  fs.copyFileSync(new URL('./openclaw-runtime/stability-diagnostics.cjs', import.meta.url), path.join(work, 'scripts/stability-diagnostics.cjs'));
   const selected = [[/^selection-.*\.js$/, 'async function runEmbeddedAttempt(params) {'],
-    [/^agent-tools.before-tool-call-.*\.js$/, 'function wrapToolWithBeforeToolCallHook(']].map(([pattern, anchor]) =>
+    [/^agent-tools.before-tool-call-.*\.js$/, 'function wrapToolWithBeforeToolCallHook('],
+    [/^server\.impl-.*\.js$/, 'async function startGatewayServer(']].map(([pattern, anchor]) =>
     fs.readdirSync(path.join(native, 'dist')).find(name => pattern.test(name) && fs.readFileSync(path.join(native, 'dist', name), 'utf8').includes(anchor)));
   const before = selected.map(name => fs.readFileSync(path.join(native, 'dist', name), 'utf8'));
   selected.forEach((name, i) => fs.writeFileSync(path.join(work, 'dist', name), before[i]));

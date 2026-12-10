@@ -73,6 +73,13 @@ function syncMemoryOverviewControls(){
  const close=document.querySelector('#modalFooter [data-action="close-modal"]');
  if(close)close.disabled=memoryBusy();
 }
+function syncMemoryFilesRefresh(){
+ const button=document.getElementById('memoryFilesRefresh');if(!button)return;
+ const pending=Boolean(state.memoryFiles?.loading);
+ const html=icon(pending?'loader-circle':'refresh-cw')+text('刷新','Refresh');
+ if(button.memoryHTML!==html){button.innerHTML=html;button.memoryHTML=html;}
+ button.setAttribute('aria-busy',String(pending));
+}
 function openMemoryModal(options){
  const unified=options.context.kind==='long-memory'&&!state.longMemoryDraft?.confirming;
  if(!unified){
@@ -97,7 +104,7 @@ function openMemoryModal(options){
  if(slot.memoryHTML!==options.body){slot.innerHTML=options.body;slot.memoryHTML=options.body;}
  document.getElementById('memorySettingsHeading').textContent=text('记忆设置','Memory settings');
  document.getElementById('memoryFilesHeading').textContent=text('我的记忆','My memories');
- document.getElementById('memoryFilesRefresh').innerHTML=icon('refresh-cw')+text('刷新','Refresh');
+ syncMemoryFilesRefresh();
  document.getElementById('modalTitle').textContent=options.title;
  const footer=document.getElementById('modalFooter');
  const close=`<button class="button ghost" data-action="close-modal">${text('关闭','Close')}</button>`;
@@ -260,6 +267,7 @@ function renderMemoryFiles(){
   if(el.memoryHTML!==html){el.innerHTML=html;el.memoryHTML=html;}
  }
  document.getElementById('memoryFilesSummary').textContent=memoryFileUsageSummary();
+ syncMemoryFilesRefresh();
  syncMemoryOverviewControls();
  document.getElementById('memoryFilesContent').setAttribute('aria-busy',pending?'true':'false');
  applyIcons();applyEnglishUI(document.getElementById('modal'));

@@ -81,7 +81,8 @@ run_root_shell "upgrade helper log" "tail -n 500 '$STATE_DIR/upgrade-helper.log'
 
 run_root "Gateway unit file" systemctl cat "$SERVICE"
 run_root "Gateway unit status" systemctl status "$SERVICE" --no-pager -l
-run_root "Gateway unit properties" systemctl show "$SERVICE" -p LoadState -p ActiveState -p SubState -p Result -p ExecMainCode -p ExecMainStatus -p MainPID -p User -p Group -p FragmentPath -p ExecStart -p ExecStartPre -p Restart -p NRestarts
+run_root "Gateway unit properties" systemctl show "$SERVICE" -p LoadState -p ActiveState -p SubState -p Result -p ExecMainCode -p ExecMainStatus -p MainPID -p User -p Group -p FragmentPath -p ExecStart -p ExecStartPre -p Restart -p NRestarts -p InvocationID -p ExecMainStartTimestamp -p MemoryCurrent -p MemoryPeak
+run_root_shell "Kernel memory failures (last 2 hours)" "journalctl -k --since '2 hours ago' --no-pager -o short-iso 2>&1 | grep -Ei 'out of memory|oom-kill|oom_reaper|killed process|memory cgroup out of memory' | tail -n 100 || true"
 run_root "Gateway journal (last 2 hours)" journalctl -u "$SERVICE" --since "2 hours ago" --no-pager -o short-iso
 run_root_shell "A100 Web journal (last 2 hours)" "journalctl -u a100-web.service --since '2 hours ago' --no-pager -o short-iso 2>&1 || true"
 

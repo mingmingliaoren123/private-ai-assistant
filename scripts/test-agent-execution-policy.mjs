@@ -383,6 +383,7 @@ test('native patch is idempotent, preserves upgrade gates, and executes after na
   fs.copyFileSync(path.join(root, 'scripts/openclaw-runtime/agent-execution-policy.cjs'), path.join(pkg, 'scripts/agent-execution-policy.cjs'));
   // Published runtimes already import independently installed diagnostics.
   fs.copyFileSync(path.join(root, 'scripts/openclaw-runtime/request-diagnostics.cjs'), path.join(pkg, 'scripts/request-diagnostics.cjs'));
+  fs.copyFileSync(path.join(root, 'scripts/openclaw-runtime/stability-diagnostics.cjs'), path.join(pkg, 'scripts/stability-diagnostics.cjs'));
   fs.copyFileSync(path.join(root, 'scripts/openclaw-runtime/channel-task-manager.cjs'), path.join(pkg, 'scripts/channel-task-manager.cjs'));
   fs.copyFileSync(path.join(root, 'scripts/openclaw-runtime/channel-task-recovery.cjs'), path.join(pkg, 'scripts/channel-task-recovery.cjs'));
   fs.copyFileSync(path.join(root, 'scripts/openclaw-runtime/channel-task-presentation.cjs'), path.join(pkg, 'scripts/channel-task-presentation.cjs'));

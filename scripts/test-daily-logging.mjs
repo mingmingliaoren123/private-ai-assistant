@@ -168,6 +168,7 @@ try {
     fs.linkSync(originalCopy, target);
     execFileSync('bash', [path.join(repo, 'scripts/patch-openclaw-log-retention.sh'), packageRoot]);
     const patched = content(target);
+    assert.match(patched, /A100_MANAGED_LOG_FILE_CAP/);
     assert.equal(content(originalCopy), original, 'hard-linked original must not be modified');
     execFileSync('bash', [path.join(repo, 'scripts/patch-openclaw-log-retention.sh'), packageRoot]);
     assert.equal(content(target), patched, 'patch must be idempotent');
@@ -203,6 +204,19 @@ try {
     fs.utimesSync(external, ancient, ancient);
     context.pruneOldRollingLogs(other);
     assert.ok(!fs.existsSync(external), 'unmanaged logger behavior changed');
+    // Exercise the pinned transport with its actual managed-cap expression.
+    for (const [destination,limit,expected] of [[managed,100*1024*1024,true],[managed,1024*1024,true],[other,100*1024*1024,false]]) {
+      let transport,rotations=0;
+      const invoke=vm.runInNewContext(extract(patched,'buildLogger')+'\nbuildLogger',{
+        Logger:class{attachTransport(fn){transport=fn;}},loggingState:{},isRollingPath:()=>false,
+        resolveActiveLogFile:file=>file,fs,path,process:{env:{A100_OPENCLAW_LOG_DIR:managed},stderr:{write(){}}},Buffer,
+        getCurrentLogFileBytes:()=>16*1024*1024,rotateLogFile:()=>{rotations++;return true;},appendLogLine:()=>true,
+        levelToMinLevel:()=>3,formatTimestamp:()=>'',buildTraceFileLogFields:()=>({}),buildStructuredFileLogFields:()=>({}),
+        withResolvedLogMetaHostname:()=>'',redactLogRecordForTransport:x=>x,redactSensitiveText:x=>x,attachDiagnosticEventTransport(){}
+      });
+      invoke({file:path.join(destination,'openclaw-2026-10-10.log'),level:'info',maxFileBytes:limit});
+      transport({date:fixed});assert.equal(rotations,Number(expected),`${arch}: managed cap or custom smaller limit changed`);
+    }
   }
   console.log('test-daily-logging: PASS (PID, exit status, TERM drain, failure fallback, native amd64/arm64 retention)');
 } finally {

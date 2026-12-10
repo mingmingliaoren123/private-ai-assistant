@@ -1,3 +1,10 @@
+// Expose a language only after its interface translations are available.
+// Native names stay recognizable regardless of the current UI language.
+const supportedLanguages = Object.freeze({
+  en: { name: 'English', htmlLang: 'en' },
+  zh: { name: '中文', htmlLang: 'zh-CN' },
+});
+
 const state = {
   page: 'model',
   branding: { profile: 'anfu', logoAsset: 'assets/anfu-icon.png', supportEmail: 'support@avwainfo.com', supportWebsite: 'https://www.avwainfo.com' },
@@ -391,7 +398,7 @@ function applyEmojiRenderingMode() {
 }
 
 function applyTranslations() {
-  document.documentElement.lang = state.lang === 'en' ? 'en' : 'zh-CN';
+  document.documentElement.lang = supportedLanguages[state.lang]?.htmlLang || 'en';
   document.querySelectorAll('[data-lang]').forEach(button => {
     button.classList.toggle('active', button.dataset.lang === state.lang);
   });
@@ -399,8 +406,8 @@ function applyTranslations() {
   if (languageSelect) {
     languageSelect.value = state.lang;
     for (const option of languageSelect.options) {
-      if (option.value === 'zh') option.textContent = text('中文', 'Chinese');
-      if (option.value === 'en') option.textContent = text('英文', 'English');
+      const language = supportedLanguages[option.value];
+      if (language) option.textContent = language.name;
     }
     languageSelect.closest('label')?.setAttribute('aria-label', text('语言', 'Language'));
   }
@@ -4989,7 +4996,7 @@ async function toggleMemoryPlugin(enabled) {
 }
 
 function switchLanguage(language) {
-  if (!['en', 'zh'].includes(language) || language === state.lang) return;
+  if (!Object.hasOwn(supportedLanguages, language) || language === state.lang) return;
   if (state.modalContext?.kind === 'web-search') captureWebSearchDraft();
   if (state.modalContext?.kind === 'long-memory') captureMemoryDraft();
   captureMemoryEditor();
