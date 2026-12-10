@@ -32,6 +32,7 @@ const feishuAccountConnectingMessage = "授权和配置已保存，正在确认�
 const feishuAccountUnconfirmedMessage = "授权和配置已保存，但尚未确认飞书连接。请稍后刷新通道状态。"
 
 type feishuQRSession struct {
+	connection *feishuBindingConnection
 	ID         string
 	Channel    string
 	Account    string
@@ -243,9 +244,12 @@ func (s *Service) completeFeishuRegistration(sessionID, account, domain, appID, 
 		return
 	}
 	parent := sessionRuntimeContext(session.runtimeCtx)
+	connection := newFeishuBindingConnection(account, appID, domain)
+	session.connection = connection
 	s.qrMu.Unlock()
 	ctx, cancel := context.WithTimeout(parent, channelBindingVerificationTimeout)
 	defer cancel()
+	ctx = withFeishuBindingConnection(ctx, connection)
 	progress := func(message string) {
 		s.qrMu.Lock()
 		defer s.qrMu.Unlock()
@@ -292,6 +296,7 @@ func (s *Service) continueFeishuAccountReadiness(sessionID, account string) {
 		return
 	}
 	parent := sessionRuntimeContext(session.runtimeCtx)
+	parent = withFeishuBindingConnection(parent, session.connection)
 	s.qrMu.Unlock()
 	ctx, cancel := context.WithTimeout(parent, channelBindingFollowupTimeout)
 	defer cancel()
@@ -301,6 +306,8 @@ func (s *Service) continueFeishuAccountReadiness(sessionID, account string) {
 			session.Status = "error"
 			if isChannelAccountReadinessPending(err) {
 				session.Message = feishuAccountUnconfirmedMessage
+			} else if errors.Is(err, ErrChannelAuth) {
+				session.Message = "飞书认证失败，请检查应用凭据后重新绑定"
 			} else {
 				session.Message = "飞书授权和配置已保存，但账号在等待时限内未连接就绪，请检查 Gateway 和通道日志后重试"
 			}
@@ -383,6 +390,11 @@ func (s *Service) applyFeishuRegistration(ctx context.Context, account, domain, 
 
 func (s *Service) applyFeishuRegistrationWithProgress(ctx context.Context, account, domain, appID, appSecret, openID string, progress func(string)) error {
 	account = firstNonEmpty(strings.TrimSpace(account), "default")
+	connection := feishuConnectionTarget(ctx, "feishu")
+	if connection == nil {
+		connection = newFeishuBindingConnection(account, appID, domain)
+		ctx = withFeishuBindingConnection(ctx, connection)
+	}
 	_, err := s.applyChannelConfigMutation(ctx, "A100 Private AI Assistant Feishu account binding", func(config map[string]any) error {
 		channels := ensureObject(config, "channels")
 		feishu := ensureObject(channels, "feishu")
@@ -402,6 +414,7 @@ func (s *Service) applyFeishuRegistrationWithProgress(ctx context.Context, accou
 			target["appId"] = appID
 			target["appSecret"] = appSecret
 		}
+		connection.webhook = firstNonEmpty(jsonString(target["connectionMode"]), jsonString(feishu["connectionMode"]), "websocket") == "webhook"
 		if openID != "" {
 			target["dmPolicy"] = "allowlist"
 			target["allowFrom"] = []any{openID}
@@ -500,7 +513,16 @@ func (s *Service) RestartGatewayForConfig(ctx context.Context) error {
 // the Gateway must have loaded that specific account before the UI tells an
 // operator that incoming messages can be handled.
 func (s *Service) waitForChannelAccountsReady(ctx context.Context, channel string, accountIDs []string) error {
+	return s.waitForChannelAccountsReadyWithPluginCheck(ctx, channel, accountIDs, false)
+}
+
+// confirmFeishuMissing is used only after channels.start reports a missing
+// Feishu plugin. Ordinary account readiness and other channels retain their
+// original behavior.
+func (s *Service) waitForChannelAccountsReadyWithPluginCheck(ctx context.Context, channel string, accountIDs []string, confirmFeishuMissing bool) error {
 	channel = strings.TrimSpace(strings.ToLower(channel))
+	binding := feishuConnectionTarget(ctx, channel)
+	confirmFeishuMissing = confirmFeishuMissing && channel == "feishu"
 	expected := make(map[string]bool, len(accountIDs))
 	for _, accountID := range accountIDs {
 		if accountID = strings.TrimSpace(accountID); accountID != "" {
@@ -528,7 +550,7 @@ func (s *Service) waitForChannelAccountsReady(ctx context.Context, channel strin
 			}
 		}
 		identityBefore := ""
-		if channel == "wecom" {
+		if channel == "wecom" || confirmFeishuMissing || binding != nil {
 			identityBefore = s.gatewayInstanceIdentity()
 		}
 		statusCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -537,7 +559,7 @@ func (s *Service) waitForChannelAccountsReady(ctx context.Context, channel strin
 		if err == nil {
 			missingEvidence.observe(false, "", false)
 			identity := s.gatewayInstanceIdentity()
-			if channel == "wecom" && identity != identityBefore {
+			if (channel == "wecom" || binding != nil) && identity != identityBefore {
 				// Do not attribute an old process's RPC snapshot to the replacement
 				// Gateway when a restart occurs while that RPC is in flight.
 				identity = ""
@@ -545,39 +567,51 @@ func (s *Service) waitForChannelAccountsReady(ctx context.Context, channel strin
 			if failure := channelAccountFatalFailure(status, channel, expected); failure != "" {
 				return fmt.Errorf("%w: %s", ErrChannelAuth, failure)
 			}
+			if binding != nil && identity != "" {
+				account := binding.account(status)
+				if jsonString(account["a100RecoveryState"]) == "blocked" && jsonString(account["a100RecoveryReason"]) == "credentials" {
+					return fmt.Errorf("%w: 飞书认证失败，请检查应用凭据后重新绑定", ErrChannelAuth)
+				}
+			}
 			if conflict := channelAccountConnectionConflict(status, channel, expected); conflict != "" {
 				return fmt.Errorf("%w: %s", ErrChannelConflict, conflict)
 			}
 			ready := channelAccountsReady(status, channel, expected)
-			if ready && channel != "wecom" {
+			if binding != nil {
+				ready = binding.ready(status)
+			}
+			if ready && channel != "wecom" && binding == nil {
 				return nil
 			}
-			// WeCom reports its WebSocket as connected before the server answers
-			// the authentication frame. Require two stable snapshots from the
-			// same Gateway instance so invalid credentials cannot be shown as a
-			// successful save during that brief window.
-			if channel == "wecom" && readyEvidence.observe(ready, identity) {
+			// Require two stable snapshots from the same Gateway for WeCom's
+			// authenticated connection and a QR-bound Feishu SDK connection.
+			if (channel == "wecom" || binding != nil) && readyEvidence.observe(ready, identity) {
 				return nil
 			}
 			// Configuration plus a running process is useful fallback evidence for
-			// slow channels, but it cannot prove that WeCom has accepted Bot ID and
-			// Secret. WeCom must report the plugin's authenticated `connected`
-			// status before the UI may show a successful binding.
-			provisioned := channel != "wecom" && time.Since(startedAt) >= 10*time.Second && channelAccountsProvisioned(status, channel, expected)
+			// slow channels, but cannot replace authenticated connection evidence
+			// for WeCom or a QR-bound Feishu account.
+			provisioned := channel != "wecom" && binding == nil && time.Since(startedAt) >= 10*time.Second && channelAccountsProvisioned(status, channel, expected)
 			if provisionedEvidence.observe(provisioned, identity) {
 				return nil
 			}
 			lastErr = errors.New("网关已启动，但通道账号尚未就绪")
 		} else {
 			provisionedEvidence.observe(false, "")
-			if channel == "wecom" {
+			if channel == "wecom" || binding != nil {
 				readyEvidence.observe(false, "")
 			}
 			lastErr = err
-			if channel == "openclaw-weixin" && channelPluginMissingFromGateway(err) {
+			if (channel == "openclaw-weixin" || confirmFeishuMissing) && channelPluginMissingFromGateway(err) {
 				readiness := s.GatewayReadiness(ctx, true)
 				identity := s.gatewayInstanceIdentity()
+				if confirmFeishuMissing && identity != identityBefore {
+					identity = ""
+				}
 				if missingEvidence.observe(readiness.Ready, identity, time.Since(startedAt) >= 10*time.Second) {
+					if confirmFeishuMissing {
+						return fmt.Errorf("飞书通道插件未在已就绪的 Gateway 中加载（连续确认 3 次）: %w", err)
+					}
 					return fmt.Errorf("微信通道插件未在已就绪的 Gateway 中加载（连续确认 3 次）: %w", err)
 				}
 			} else {

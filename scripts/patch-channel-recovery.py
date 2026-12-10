@@ -27,6 +27,14 @@ def patch(file,changes):
         text=text.replace(old,new,1)
     save(file,'// A100_CHANNEL_RECOVERY_V1\n'+text)
 
+def feature_patch(file, marker, changes):
+    text=file.read_text()
+    if marker in text:return
+    for old,new in changes:
+        if text.count(old)!=1:raise RuntimeError(f'{file}: expected one feature marker: {old[:100]!r}, got {text.count(old)}')
+        text=text.replace(old,new,1)
+    save(file,'// '+marker+'\n'+text)
+
 def span(file,start,end=None):
     text=file.read_text()
     if '// A100_CHANNEL_RECOVERY_V1' in text:return ''
@@ -105,6 +113,12 @@ if kind=='gateway':
                 const value = resolveRuntimeSnapshot(channelId, accountId, defaultAccountId)?.[field];
                 if (value !== undefined) snapshot[field] = value;
             }
+            const hookError = channelStatusFailureMessage''')
+    ])
+    feature_patch(rpc,'A100_FEISHU_CONNECTION_STATUS_V1',[
+      ('const channelsHandlers =', 'import { connectionMatchesAccount } from "./a100-channel-recovery.mjs";\nconst channelsHandlers ='),
+      ("'a100TransportManaged','busy','activeRuns'", "'a100TransportManaged','busy','activeRuns','a100ConnectionReady','a100ConnectionAppId','a100ConnectionDomain'"),
+      ('            const hookError = channelStatusFailureMessage', '''            if (channelId === 'feishu' && snapshot.a100ConnectionReady === true && !connectionMatchesAccount(channelId, accountId, account)) snapshot.a100ConnectionReady = false;
             const hookError = channelStatusFailureMessage''')
     ])
     readiness=one('dist/server.impl-*.js','function shouldIgnoreReadinessFailure')
@@ -308,6 +322,16 @@ elif kind=='feishu':
       ('\t}\n\tcleanupFeishuWsClient({\n\t\taccountId,\n\t\twsClient: void 0,','\t}\n\t} finally {recovery.managed(false);}\n\tcleanupFeishuWsClient({\n\t\taccountId,\n\t\twsClient: void 0,'),
       ("\t\t\tif (!await waitForAbortableDelay(delayMs, abortSignal)) break;\n\t\t} catch", "\t\t\tawait recovery.wait(abortSignal);\n\t\t\trecovery.begin();\n\t\t} catch"),
       ("\t\t\tif (!await waitForAbortableDelay(delayMs, abortSignal)) break;\n\t\t}\n", "\t\t\ttry { await recovery.wait(abortSignal); recovery.begin(); } catch {break;}\n\t\t}\n"),
+    ])
+    feature_patch(file,'A100_FEISHU_CONNECTION_STATUS_V1',[
+      ('\t\tlet wsClient;\n\t\ttry {', '\t\tlet wsClient;\n        const connection=recovery.trackConnection({appId:account.appId,domain:account.domain}, current=>current?.appId===account.appId && current?.appSecret===account.appSecret && current?.domain===account.domain);\n\t\ttry {'),
+      ('onError:err=>{rejectReady(err);handleWsError(err);},', 'onError:err=>{connection.close();rejectReady(err);handleWsError(err);},'),
+      ('onReconnecting:()=>handleWsError(new Error("WebSocket connection interrupted")),', 'onReconnecting:()=>{connection.close();handleWsError(new Error("WebSocket connection interrupted"));},'),
+      ('recovery.healthy();resolveReady();', 'connection.ready();recovery.healthy();resolveReady();'),
+      ('const closeOnAbort=()=>cleanupFeishuWsClient({accountId,wsClient,error,clearIdentity:false});', 'const closeOnAbort=()=>{connection.close();cleanupFeishuWsClient({accountId,wsClient,error,clearIdentity:false});};'),
+      ('\t\t\tif (cycleEnd === "abort") {', '\t\t\tconnection.close();\n\t\t\tif (cycleEnd === "abort") {'),
+      ('\t\t} catch (err) {\n\t\t\tcleanupFeishuWsClient({', '\t\t} catch (err) {\n\t\t\tconnection.close();\n\t\t\tcleanupFeishuWsClient({'),
+      ('\t\t}\n\t}\n\t} finally {recovery.managed(false);}', '\t\t} finally {connection.close();}\n\t}\n\t} finally {recovery.managed(false);}')
     ])
 elif kind=='wecom':
     helper(root/'dist')

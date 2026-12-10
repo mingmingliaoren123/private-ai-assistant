@@ -4,6 +4,13 @@ set -euo pipefail
 STATE_DIR="${OPENCLAW_STATE_DIR:-${OPENCLAW_HOME:-$HOME/.openclaw}}"
 CONFIG_PATH="${OPENCLAW_CONFIG_PATH:-$STATE_DIR/openclaw.json}"
 mkdir -p "$STATE_DIR"
+# Task records survive runtime replacement but remain private to the service user.
+A100_TASK_RECORD_DIR="${A100_CHANNEL_TASKS_PATH:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/.upgrade/state/channel-tasks/tasks.json}"
+A100_TASK_RECORD_DIR="$(dirname "$A100_TASK_RECORD_DIR")"
+if [[ ! -d "$A100_TASK_RECORD_DIR" ]]; then
+  mkdir -p "$A100_TASK_RECORD_DIR"
+  chmod 0700 "$A100_TASK_RECORD_DIR"
+fi
 
 # The WhatsApp bundled extension, including its compatibility entry, is
 # materialized during release construction. Startup must never write below
@@ -106,6 +113,24 @@ if (sta100Root) {
 }
 c.agents ??= {};
 c.agents.defaults ??= {};
+// Allow long foreground tasks on both architectures. Keep explicit operator
+// settings and the independent provider/tool/subagent timeouts unchanged.
+c.agents.defaults.timeoutSeconds ??= 7200;
+// Leave room for the next tool/model turn and check growth during long tasks.
+// Use native compaction/recovery; keep a higher reserve and all other settings.
+c.agents.defaults.compaction ??= {};
+const compaction=c.agents.defaults.compaction;
+if (compaction.reserveTokensFloor == null || (typeof compaction.reserveTokensFloor==='number' && compaction.reserveTokensFloor<35000)) {
+  compaction.reserveTokensFloor=35000;
+}
+compaction.midTurnPrecheck ??= {};
+compaction.midTurnPrecheck.enabled=true;
+// Bound an individual web fetch independently of the Agent's run budget.
+// Preserve explicit timeouts, disabled fetch and existing search credentials.
+c.tools ??= {};
+c.tools.web ??= {};
+c.tools.web.fetch ??= {};
+c.tools.web.fetch.timeoutSeconds ??= 60;
 // ARM resource policy is kept in one generated configuration object so limits
 // can be changed without touching Agent/channel code.
 c.agents.defaults.subagents ??= {};

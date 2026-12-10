@@ -43,6 +43,23 @@ test('running tasks receive advisory notices at 86%, continue normally, and next
   }
 });
 
+test('95% warns without interrupting running tasks but hard-blocks the next task', async () => {
+  for(const channel of ['webchat','openclaw-weixin','feishu','wecom-openclaw-plugin','whatsapp','telegram']) {
+    const f=fixture(channel);let finished=false;
+    await f.run(async()=>{
+      f.setMemory(95);f.setDisk(95);await f.poll();
+      const text=channel==='webchat'?f.visible[0].text:f.sends[0].content;
+      assert.match(text,/95%/);assert.match(text,/当前任务继续执行/);
+      assert.doesNotMatch(text,/先清理：|重新检测：/);
+      finished=true;
+    });
+    assert.equal(finished,true);
+    const next=await f.r.runReply({ctx:f.ctx},()=>assert.fail('hard-limited task ran'));
+    assert.match(next.text,/资源强制限制/);assert.doesNotMatch(next.text,/继续执行：/);
+    assert.equal(f.timers.size,0);
+  }
+});
+
 test('a background command keeps the shared sample timer alive after its model ends and removes it on exit', async () => {
   for (const channel of ['webchat', 'openclaw-weixin', 'feishu', 'wecom-openclaw-plugin', 'whatsapp', 'telegram']) {
     const f = fixture(channel);

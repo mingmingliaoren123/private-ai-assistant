@@ -419,6 +419,22 @@ func (s *Service) activateChannelAccounts(ctx context.Context, channel string, a
 		if !channelPluginMissingFromGateway(err) {
 			return fmt.Errorf("启动通道账号 %s/%s 失败: %w", channel, accountID, err)
 		}
+		if channel == "feishu" {
+			// A config patch can finish before the Feishu plugin registers on a
+			// busy ARM host. Observe the existing account first; do not submit the
+			// credentials or channels.start again during this window.
+			waitCtx, waitCancel := context.WithTimeout(ctx, 30*time.Second)
+			waitErr := s.waitForChannelAccountsReadyWithPluginCheck(waitCtx, channel, accountIDs, true)
+			waitCancel()
+			if waitErr == nil {
+				return nil
+			}
+			if errors.Is(waitErr, context.Canceled) || errors.Is(waitErr, context.DeadlineExceeded) || !channelPluginMissingFromGateway(waitErr) {
+				return waitErr
+			}
+			// Only confirmed absence on one stable, ready Gateway reaches the
+			// existing single restart fallback and its ownership checks below.
+		}
 		if channel == "openclaw-weixin" {
 			if enabled, configErr := s.weixinChannelEnabled(); configErr != nil {
 				return configErr
@@ -446,6 +462,12 @@ func (s *Service) activateChannelAccounts(ctx context.Context, channel string, a
 			restartErr = s.restartGatewayAfterChannelConfig(ctx)
 		}
 		if restartErr != nil {
+			if feishuConnectionTarget(ctx, channel) != nil && strings.Contains(restartErr.Error(), "A100_GATEWAY_RESTART_NOT_APPLIED:") {
+				// Config is already saved. A deferred restart is not proof that
+				// this account failed to connect. Reconcile read-only; never send
+				// another start/restart request or relax connection evidence.
+				return s.waitForChannelAccountsReady(ctx, channel, accountIDs)
+			}
 			return restartErr
 		}
 		if err := s.WaitForGatewayRPC(ctx); err != nil {

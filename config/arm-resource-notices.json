@@ -6,6 +6,8 @@
   "memoryCriticalPercent": 85,
   "minimumAvailableBytes": 314572800,
   "diskWarningPercent": 85,
+  "memoryHardLimitPercent": 95,
+  "diskHardLimitPercent": 95,
   "sampleIntervalSeconds": 30,
   "repeatNoticeSeconds": 600,
   "noticeIntervalsSeconds": [1800, 3600, 10800, 43200, 86400],

@@ -7,6 +7,64 @@ const { chromium } = require('../.deps/openclaw/linux-amd64/playwright-core');
 const { createResourceNotices } = require('./openclaw-runtime/arm-resource-notices.cjs');
 const policy = JSON.parse(fs.readFileSync(new URL('../config/arm-resource-notices.json', import.meta.url)));
 
+test('95% hard limit removes Continue, rejects old consent, and recheck restores the normal dialog without losing drafts', async () => {
+  const browser = await chromium.launch({ executablePath: process.env.A100_TEST_CHROME || '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  try {
+    for (const lang of ['zh', 'en']) {
+      let disk = 90, calls = 0;
+      const original = lang === 'zh' ? '分析原始报告' : 'Analyze the original report';
+      const resource = createResourceNotices({arch:'arm64',policyPath:'/policy',log(){},
+        readFile:p => p === '/policy' ? JSON.stringify(policy) : 'MemTotal: 4096000 kB\nMemAvailable: 3000000 kB\n',
+        statfs:() => ({blocks:10000,bfree:(100-disk)*100,bavail:(100-disk)*100})});
+      const ctx = text => ({SessionKey:'agent:main:hard-limit',Provider:'webchat',SenderId:'test',From:'browser',Body:text,RawBody:text});
+      const work = effective => {calls++;assert.equal(effective.Body,original);return {text:'finished'};};
+      const first = await resource.runReply({ctx:ctx(original)},work);
+      const page = await browser.newPage();
+      const errors=[];page.on('pageerror',e=>errors.push(e.message));
+      await page.setContent('<openclaw-app><div id="render"></div></openclaw-app>');
+      await page.exposeFunction('hardLimitChoice',command => resource.runReply({ctx:ctx(command)},work));
+      await page.evaluate(({first,lang}) => {
+        const app=document.querySelector('openclaw-app');
+        Object.assign(app,{tab:'chat',connected:true,sessionKey:'agent:main:hard-limit',settings:{locale:lang},chatMessage:'draft',chatAttachments:[{id:'draft-file'}],chatMessages:[{role:'assistant',content:first.text}]});
+        app.handleSendChat=async(command,options)=>{
+          if(!options.restoreDraft)throw Error('draft not preserved');
+          const reply=await window.hardLimitChoice(command);
+          app.chatMessages.push({role:'user',content:command},A100ResourceUI.localizeMessage({role:'assistant',content:reply.text}));
+          document.getElementById('render').textContent=A100ResourceUI.localizeText(reply.text);
+        };
+      },{first,lang});
+      await page.addScriptTag({path:new URL('./openclaw-runtime/resource-choice-ui.js',import.meta.url).pathname});
+      const dialog=page.locator('dialog.a100-resource-dialog');
+      await dialog.waitFor({state:'visible'});
+      disk=95;
+      await dialog.locator('[data-resource-action="CONTINUE"]').click();
+      await page.waitForFunction(()=>document.querySelector('dialog')?.a100Choice.kind==='blocked');
+      assert.equal(calls,0);
+      assert.deepEqual(await dialog.locator('[data-resource-action]').evaluateAll(nodes=>nodes.map(n=>n.dataset.resourceAction)),['DEFER','RECHECK']);
+      const text=await dialog.textContent();
+      assert.match(text,/95%/);assert.doesNotMatch(text,/A100_RESOURCE|eyJraW5k/);
+      if(lang==='en')assert.doesNotMatch(text,/[\u3400-\u9fff]/);
+      await dialog.locator('[data-resource-action="RECHECK"]').click();
+      const review=page.getByRole('button',{name:lang==='zh'?'查看待执行任务的资源选择':'Review resource choice for held task',exact:true});
+      await review.waitFor();assert.equal(calls,0);
+      disk=90;
+      await review.click();await dialog.locator('[data-resource-action="RECHECK"]').click();
+      // The original choice phase was already acknowledged before pressure
+      // rose. Preserve its existing manual-reopen behavior on returning to it.
+      await review.waitFor();await review.click();
+      await page.waitForFunction(()=>document.querySelector('dialog')?.a100Choice.kind==='choice');
+      assert.equal(calls,0,'falling below 95% must not bypass the original severe-resource rule');
+      assert.equal(await dialog.locator('[data-resource-action]').count(),3);
+      await dialog.locator('[data-resource-action="CONTINUE"]').click();
+      await page.waitForFunction(()=>document.getElementById('render').textContent==='finished');
+      assert.equal(calls,1);
+      assert.deepEqual(await page.evaluate(()=>{const app=document.querySelector('openclaw-app');return [app.chatMessage,app.chatAttachments];}),['draft',[{id:'draft-file'}]]);
+      assert.deepEqual(errors,[]);
+      await page.close();
+    }
+  } finally {await browser.close();}
+});
+
 test('running notices render immediately without changing the model stream, run, drafts or choice behavior', async () => {
   const browser = await chromium.launch({ executablePath: process.env.A100_TEST_CHROME || '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   try {

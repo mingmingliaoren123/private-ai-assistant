@@ -353,6 +353,8 @@ fi
 # files created by the root Helper in the installation user's group.
 install -d -o root -g "$service_group" -m 2750 "$UPGRADE_ROOT" "$UPGRADE_STATE_DIR"
 chmod 2750 "$UPGRADE_ROOT" "$UPGRADE_STATE_DIR"
+# Unprivileged local task ledger is separate from privileged upgrade records.
+install -d -o "$service_user" -g "$service_group" -m 0700 "$UPGRADE_STATE_DIR/channel-tasks"
 if [ ! -f "$UPGRADE_STATE_DIR/installation.json" ]; then
   install -o root -g "$service_group" -m 0640 /usr/share/a100-private-ai-assistant/installation-seed.json "$UPGRADE_STATE_DIR/installation.json"
 fi

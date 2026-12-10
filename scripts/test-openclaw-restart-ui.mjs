@@ -6,29 +6,30 @@ import { test } from 'node:test';
 const source = fs.readFileSync(new URL('../a100-web/assets/app.js', import.meta.url), 'utf8');
 const sync = source.slice(source.indexOf('function syncOpenClawGatePrompt()'), source.indexOf('\nasync function loadOpenClawModels('));
 
-function runPrompt({ gatewayState = '', manualRestarting = false, modelSyncing = false } = {}) {
+function runPrompt({ gatewayState = '', manualRestarting = false, modelSyncing = false, phase, operation, lang = 'zh' } = {}) {
   const backdrop = { hidden: false };
   const banner = { hidden: true, dataset: {} };
   const copy = { textContent: '' };
   const iconSlot = { innerHTML: '' };
-  const action = { hidden: true, innerHTML: '' };
+  const classes = new Set();
+  const action = { hidden: true, innerHTML: '', classList: { toggle(name,on) { if(on)classes.add(name);else classes.delete(name); }, contains:name=>classes.has(name) } };
   const nodes = { gatewayBlockBackdrop: backdrop, openClawStatusBanner: banner, openClawStatusCopy: copy, openClawStatusIcon: iconSlot, openClawStatusAction: action };
   const sandbox = {
     state: {
-      openClawOperationState: { gateway: { state: gatewayState } },
+      openClawOperationState: { gateway: { state: gatewayState, ready: gatewayState === 'ready' }, operation },
       openClawModels: { gatewaySyncState: modelSyncing ? 'syncing' : 'ready' },
-      openClawRestart: { phase: manualRestarting ? 'restarting' : 'idle' },
+      openClawRestart: { phase: phase ?? (manualRestarting ? 'restarting' : 'idle') },
       openClawGatePromptState: '',
     },
     document: { getElementById: id => nodes[id] || null },
     icon: name => `<i data-lucide="${name}"></i>`,
-    text: zh => zh,
+    text: (zh,en) => lang === 'zh' ? zh : en,
     applyIcons() {},
   };
   vm.createContext(sandbox);
-  vm.runInContext(sync, sandbox);
+  vm.runInContext(extract('openClawRestartButtonState')+sync, sandbox);
   sandbox.syncOpenClawGatePrompt();
-  return { backdrop, banner, copy, iconSlot, action };
+  return { backdrop, banner, copy, iconSlot, action, sandbox };
 }
 
 test('automatic OpenClaw restart uses the shared spinning loader icon', () => {
@@ -127,4 +128,61 @@ test('ready gateway permits chat during final verification but still blocks conf
  assert.ok(context.openClawCapabilityBlockReason('channel-write'));
  context.state.openClawOperationState.operation.kind='restore-initial';
  assert.ok(context.openClawCapabilityBlockReason('chat'));
+});
+
+for(const lang of ['zh','en'])test(`banner and Settings share restart button state and language: ${lang}`,()=>{
+ const cases=[
+  {gatewayState:'failed',label:lang==='zh'?'重启 OpenClaw':'Restart OpenClaw',disabled:false},
+  {gatewayState:'degraded',label:lang==='zh'?'重启 OpenClaw':'Restart OpenClaw',disabled:false},
+  {gatewayState:'unknown',label:lang==='zh'?'重启 OpenClaw':'Restart OpenClaw',disabled:false},
+  {gatewayState:'failed',manualRestarting:true,label:lang==='zh'?'重启中':'Restarting',disabled:true,spinning:true},
+  {gatewayState:'restarting',operation:{kind:'gateway-restart'},label:lang==='zh'?'重启中':'Restarting',disabled:true,spinning:true},
+  {gatewayState:'unknown',phase:'uncertain',operation:{kind:'gateway-restart'},label:lang==='zh'?'等待结果':'Awaiting result',disabled:true},
+  {gatewayState:'failed',operation:{kind:'model-config'},label:lang==='zh'?'重启 OpenClaw':'Restart OpenClaw',disabled:true},
+ ];
+ for(const scenario of cases){
+  const {action,sandbox}=runPrompt({...scenario,lang});
+  assert.equal(action.hidden,false);assert.equal(action.disabled,scenario.disabled);assert.equal(action.classList.contains('is-loading'),Boolean(scenario.spinning));
+  assert.ok(action.innerHTML.includes(scenario.label));assert.doesNotMatch(action.innerHTML,/Open System|打开系统页面/);
+  Object.assign(sandbox,{renderWebSearchRow:()=>'',renderLongMemoryRow:()=>'',escapeHTML:v=>String(v),escapeAttr:v=>String(v)});
+  vm.runInContext(extract('renderSettings'),sandbox);const html=sandbox.renderSettings();
+  assert.ok(html.includes(action.innerHTML));assert.equal(/data-action="restart-openclaw" disabled/.test(html),scenario.disabled);
+ }
+ const failed=runPrompt({gatewayState:'failed',lang});
+ assert.match(failed.copy.textContent,lang==='zh'?/未运行/:/not running/);
+ assert.doesNotMatch(failed.copy.textContent,/启动失败|failed to start/);
+ const degraded=runPrompt({gatewayState:'degraded',lang});assert.doesNotMatch(degraded.copy.textContent,/系统页面|check System/);
+});
+
+test('restart button visibility follows recovery without trapping local pages',()=>{
+ const starting=runPrompt({gatewayState:'starting'});assert.equal(starting.action.hidden,true);assert.equal(starting.backdrop.hidden,true);
+ const ready=runPrompt({gatewayState:'ready'});assert.equal(ready.banner.hidden,true);
+ const syncing=runPrompt({gatewayState:'ready',modelSyncing:true});assert.equal(syncing.action.hidden,true);assert.equal(syncing.banner.hidden,false);
+ const recovered=runPrompt({gatewayState:'failed'});recovered.sandbox.state.openClawOperationState.gateway={state:'ready',ready:true};recovered.sandbox.syncOpenClawGatePrompt();assert.equal(recovered.banner.hidden,true);
+});
+
+function restartHarness(overrides={}) {
+ const context={state:{openClawRestart:{phase:'idle'},openClawOperationState:{gateway:{state:'failed'}}},AbortController,setTimeout:()=>1,clearTimeout(){},window:{confirm:()=>true},text:(zh,en)=>en,monitorOpenClawOperationState(){},renderPage(){},syncOpenClawGatePrompt(){},loadOpenClawStatus:async()=>{},loadOpenClawOperationState:async()=>{},toast(){},...overrides};
+ vm.createContext(context);vm.runInContext(extract('restartOpenClaw'),context);return context;
+}
+test('banner is wired to the same restart handler; alternating entries submit once',async()=>{
+ const html=fs.readFileSync(new URL('../a100-web/index.html',import.meta.url),'utf8');
+ assert.match(html, /id="openClawStatusAction" data-action="restart-openclaw"/);
+ assert.doesNotMatch(html,/gateway-open-system/);
+ const binding=source.match(/'restart-openclaw':[^\n]+/)[0];
+ let finish,calls=0,confirmations=0;const result=new Promise(r=>finish=r);
+ const context=restartHarness({window:{confirm:()=>{confirmations++;return true;}},apiFetch:async(url,options)=>{
+  calls++;assert.equal(url,'/api/v1/openclaw/restart');assert.equal(options.method,'POST');return result;
+ }});
+ const handler=vm.runInContext('({'+binding+'})["restart-openclaw"]',context);
+ handler();await context.restartOpenClaw();handler();assert.equal(calls,1);assert.equal(confirmations,1);
+ finish({restarted:true,operation:{id:'same-operation',phase:'completed'}});await new Promise(setImmediate);
+ assert.equal(context.state.openClawRestart.phase,'completed');
+});
+test('cancelling restart or another active configuration operation sends no request',async()=>{
+ for(const busy of [false,true]){
+  let confirmations=0;const context=restartHarness({window:{confirm:()=>{confirmations++;return false;}},apiFetch:()=>assert.fail('unexpected restart')});
+  if(busy)context.state.openClawOperationState.operation={kind:'channel-config'};
+  await context.restartOpenClaw();assert.equal(confirmations,busy?0:1);assert.equal(context.state.openClawRestart.phase,'idle');
+ }
 });

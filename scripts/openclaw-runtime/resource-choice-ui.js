@@ -9,7 +9,7 @@
     if (!match) return null;
     try {
       const value = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(match[1].replace(/\s/g, '').replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))));
-      return value && ['choice', 'deferred', 'notice', 'expired', 'full', 'oversized', 'busy', 'replaced', 'resumed', 'handled'].includes(value.kind)
+      return value && ['choice', 'deferred', 'blocked', 'notice', 'expired', 'full', 'oversized', 'busy', 'replaced', 'resumed', 'handled'].includes(value.kind)
         && Array.isArray(value.levels) && value.levels.every(level => ['memory-warning', 'memory-critical', 'disk-warning'].includes(level))
         && [value.memoryPercent, value.availableMB, value.diskPercent].every(number => number === null || Number.isFinite(number))
         ? value : null;
@@ -49,6 +49,7 @@
       lines.push(disk + (zh ? '。' : '.'));
     }
     const messages = {
+      blocked: zh ? '已达到资源强制限制，任务尚未执行，不能继续放行。请先清理资源，再选择“重新检测”。' : 'The resource hard limit has been reached. The task has not run and cannot be approved to continue. Free up resources, then select “Recheck”.',
       choice: zh ? '任务尚未开始，继续可能导致任务失败或系统无响应。' : 'The task has not started. Continuing may cause task failure or make the system unresponsive.',
       deferred: zh ? '任务尚未执行。请自行清理资源，再选择“重新检测”。' : 'The task has not run. Free resources yourself, then select “Recheck”.',
       notice: zh ? '资源使用偏高，当前任务继续执行。' : 'Resource usage is high. The current task will continue.',
@@ -81,10 +82,14 @@
         ? (zh ? `请在 ${minutes} 分钟内选择：` : `Choose within ${minutes} minute${minutes === 1 ? '' : 's'}:`)
         : (zh ? '选择已过期，请重新发送原任务。' : 'This choice has expired. Resend the original task.'));
     }
+    if (data.kind === 'blocked') lines.push(zh
+      ? `强制限制阈值：运行内存 ${data.memoryHardLimitPercent}%，数据分区 ${data.diskHardLimitPercent}%。`
+      : `Hard limits: memory ${data.memoryHardLimitPercent}%, data partition ${data.diskHardLimitPercent}%.`);
     let text = (data.kind === 'resumed' ? '✅ ' : '⚠️ ') + lines.join('\n\n');
-    if (data.token && Number.isFinite(data.expiresAt) && data.expiresAt > Date.now()) text += zh
-      ? '\n- 继续执行：接受风险，执行原任务。\n- 先清理：暂不执行，请自行清理资源后再来重试任务。\n- 重新检测：清理后检测，资源恢复才执行。'
-      : '\n- Continue: accept the risk and run the original task.\n- Clean up first: do not run the task yet. Free up resources yourself, then retry the task.\n- Recheck: check after cleanup; run only once resources recover.';
+    if (data.token && Number.isFinite(data.expiresAt) && data.expiresAt > Date.now()) text += (data.kind === 'blocked' ? '' : zh
+      ? '\n- 继续执行：接受风险，执行原任务。' : '\n- Continue: accept the risk and run the original task.') + (zh
+      ? '\n- 先清理：暂不执行，请自行清理资源后再来重试任务。\n- 重新检测：清理后检测，资源恢复才执行。'
+      : '\n- Clean up first: do not run the task yet. Free up resources yourself, then retry the task.\n- Recheck: check after cleanup; run only once resources recover.');
     return text;
   }
   function localizeText(text) {
@@ -184,7 +189,7 @@
       if (message.role !== 'assistant') continue;
       const data = message.a100ResourceNotice ?? decode(textOf(message));
       if (data?.kind === 'notice') continue;
-      if (data && ['choice', 'deferred'].includes(data.kind) && /^[a-f0-9]{32}$/.test(data.token ?? '') && Number.isFinite(data.expiresAt)) choice = data;
+      if (data && ['choice', 'deferred', 'blocked'].includes(data.kind) && /^[a-f0-9]{32}$/.test(data.token ?? '') && Number.isFinite(data.expiresAt)) choice = data;
       break;
     }
     // Changing measurements/reason must not reopen the same task's dialog.
@@ -241,6 +246,7 @@
       ['DEFER', zh ? '先清理' : 'Clean up first'],
       ['RECHECK', zh ? '重新检测' : 'Recheck'],
     ]) {
+      if (choice.kind === 'blocked' && action === 'CONTINUE') continue;
       const button = document.createElement('button'); button.type = 'button'; button.className = 'btn'; button.textContent = label;
       button.dataset.resourceAction = action;
       button.disabled = expired;

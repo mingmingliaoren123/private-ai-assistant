@@ -175,6 +175,8 @@ func modelTestFailureMessage(err error, fallback string) string {
 		return "OpenAI API 余额不足，请前往 OpenAI 平台的 Billing 页面充值后重试"
 	}
 	switch {
+	case err.Error() == miniMaxM4IncompleteMessage:
+		return err.Error()
 	case strings.Contains(detail, "credit balance is too low to access the anthropic api"):
 		return "Anthropic 账户余额不足，请前往 Anthropic 控制台的 Plans & Billing 充值后重试"
 	case modelProbeModelUnavailable(err):
@@ -461,6 +463,9 @@ func probeAnthropicModel(ctx context.Context, request modelProbeRequest, baseURL
 }
 
 func probeMiniMaxAnthropicModel(ctx context.Context, request modelProbeRequest, baseURL string) error {
+	if request.model == "MiniMax-M4" {
+		return probeMiniMaxM4Model(ctx, request, baseURL)
+	}
 	payload := map[string]any{
 		"model":      request.model,
 		"max_tokens": 32,
@@ -556,11 +561,14 @@ func probeCohereModel(ctx context.Context, request modelProbeRequest, baseURL st
 }
 
 func postModelProbe(ctx context.Context, baseURL, path string, data []byte, headers map[string]string) error {
+	return postModelProbeWithPolicy(ctx, baseURL, path, data, headers, 30*time.Second, 2, 64<<10, nil)
+}
+
+func postModelProbeWithPolicy(ctx context.Context, baseURL, path string, data []byte, headers map[string]string, timeout time.Duration, attempts int, responseLimit int64, validate func([]byte) error) error {
 	// ARM devices can spend several seconds in DNS/TLS setup after another
 	// model has just been saved. Keep provider failures bounded, but allow one
 	// retry for transport/5xx/transient rate-limit responses.
-	const probeTimeout = 30 * time.Second
-	client := &http.Client{Timeout: probeTimeout}
+	client := &http.Client{Timeout: timeout}
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if baseURL == "" {
 		return fmt.Errorf("probe endpoint is empty")
@@ -570,7 +578,7 @@ func postModelProbe(ctx context.Context, baseURL, path string, data []byte, head
 		path = ""
 	}
 	var lastErr error
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; attempt < attempts; attempt++ {
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
@@ -589,18 +597,23 @@ func postModelProbe(ctx context.Context, baseURL, path string, data []byte, head
 		resp, err := client.Do(req)
 		if err != nil {
 			lastErr = err
-			if ctx.Err() != nil || attempt == 1 {
+			if ctx.Err() != nil || attempt == attempts-1 {
 				return err
 			}
 			continue
 		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, responseLimit))
 		resp.Body.Close()
 		if readErr != nil {
 			return fmt.Errorf("read model probe response: %w", readErr)
 		}
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			validationErr := validateModelProbeResponse(responsePath, body)
+			var validationErr error
+			if validate != nil {
+				validationErr = validate(body)
+			} else {
+				validationErr = validateModelProbeResponse(responsePath, body)
+			}
 			if validationErr != nil && headers["x-goog-api-key"] != "" {
 				return fmt.Errorf("%s", strings.ReplaceAll(validationErr.Error(), headers["x-goog-api-key"], "[REDACTED]"))
 			}

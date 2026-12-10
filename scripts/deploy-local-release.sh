@@ -1575,6 +1575,8 @@ EOF
 
 copy_runtime() {
   mkdir -p "$RELEASE_DIR/bin" "$RELEASE_DIR/assets" "$RELEASE_DIR/apps" "$RELEASE_DIR/scripts" "$RELEASE_DIR/runtime" "$RELEASE_DIR/openclaw/bin" "$RELEASE_DIR/openclaw/scripts" "$RELEASE_DIR/data" "$RELEASE_DIR/logs" "$RELEASE_DIR/.run"
+  mkdir -p "$RELEASE_DIR/.upgrade/state/channel-tasks"
+  chmod 0700 "$RELEASE_DIR/.upgrade/state/channel-tasks"
   # Himalaya is an optional OpenClaw skill dependency. Keep it private to the
   # release and validate it during build; the launcher only exposes this bin
   # directory on PATH and never starts the CLI during Gateway initialization.
@@ -1622,12 +1624,21 @@ copy_runtime() {
   copy_tree_fast "$package_source" "$RELEASE_DIR/openclaw"
   node "$ROOT/scripts/patch-openclaw-brave-search.mjs" "$RELEASE_DIR/openclaw" --check
   mkdir -p "$RELEASE_DIR/openclaw/bin" "$RELEASE_DIR/openclaw/scripts"
+  node "$ROOT/scripts/patch-openclaw-minimax-m4.mjs" "$RELEASE_DIR/openclaw"
   install -m 0755 "$ROOT/scripts/openclaw-runtime/openclaw" "$RELEASE_DIR/openclaw/bin/openclaw"
   install -m 0755 "$ROOT/scripts/openclaw-runtime/bootstrap-state.sh" "$RELEASE_DIR/openclaw/scripts/bootstrap-state.sh"
+  install -m 0644 "$ROOT/scripts/openclaw-runtime/weather.SKILL.md" "$RELEASE_DIR/openclaw/skills/weather/SKILL.md"
   install -m 0644 "$ROOT/scripts/openclaw-runtime/register-feishu-install.mjs" "$RELEASE_DIR/openclaw/scripts/register-feishu-install.mjs"
   install -m 0644 "$ROOT/scripts/openclaw-runtime/arm-execution-policy.cjs" "$RELEASE_DIR/openclaw/scripts/arm-execution-policy.cjs"
   install -m 0644 "$ROOT/scripts/openclaw-runtime/agent-execution-policy.cjs" "$RELEASE_DIR/openclaw/scripts/agent-execution-policy.cjs"
   install -m 0644 "$ROOT/scripts/openclaw-runtime/skill-tool-visibility.cjs" "$RELEASE_DIR/openclaw/scripts/skill-tool-visibility.cjs"
+  install -m 0644 "$ROOT/scripts/openclaw-runtime/channel-task-manager.cjs" "$RELEASE_DIR/openclaw/scripts/channel-task-manager.cjs"
+  install -m 0644 "$ROOT/scripts/openclaw-runtime/channel-task-web.cjs" "$RELEASE_DIR/openclaw/scripts/channel-task-web.cjs"
+  install -m 0644 "$ROOT/scripts/openclaw-runtime/channel-task-config.cjs" "$RELEASE_DIR/openclaw/scripts/channel-task-config.cjs"
+  install -m 0644 "$ROOT/scripts/openclaw-runtime/channel-task-recovery.cjs" "$RELEASE_DIR/openclaw/scripts/channel-task-recovery.cjs"
+  install -m 0644 "$ROOT/scripts/openclaw-runtime/channel-task-presentation.cjs" "$RELEASE_DIR/openclaw/scripts/channel-task-presentation.cjs"
+  install -m 0644 "$ROOT/scripts/openclaw-runtime/channel-task-preparation.cjs" "$RELEASE_DIR/openclaw/scripts/channel-task-preparation.cjs"
+  rm -f "$RELEASE_DIR/openclaw/scripts/channel-task-preparation-runtime.cjs"
   install -m 0644 "$ROOT/scripts/openclaw-runtime/arm-resource-notices.cjs" "$RELEASE_DIR/openclaw/scripts/arm-resource-notices.cjs"
   install -m 0644 "$ROOT/scripts/openclaw-runtime/resource-choice-ui.js" "$RELEASE_DIR/openclaw/scripts/resource-choice-ui.js"
   install -m 0644 "$ROOT/scripts/openclaw-runtime/request-diagnostics.cjs" "$RELEASE_DIR/openclaw/scripts/request-diagnostics.cjs"
@@ -1763,11 +1774,13 @@ copy_runtime() {
   python3 "$ROOT/scripts/patch-channel-recovery.py" whatsapp "$preinstalled_channel_dir/whatsapp"
   python3 "$ROOT/scripts/patch-channel-recovery.py" feishu "$preinstalled_channel_dir/feishu"
   python3 "$ROOT/scripts/patch-channel-recovery.py" wecom "$preinstalled_channel_dir/wecom-openclaw-plugin"
+  node "$ROOT/scripts/patch-feishu-reply-display.mjs" "$preinstalled_channel_dir/feishu"
   # WhatsApp 2026.06.08 declares its persisted-auth probe relative to the
   # package root although the published module lives under dist/.
   if [[ -f "$preinstalled_channel_dir/whatsapp/dist/auth-presence.js" && ! -f "$preinstalled_channel_dir/whatsapp/auth-presence.js" ]]; then
     printf '%s\n' 'export { hasAnyWhatsAppAuth } from "./dist/auth-presence.js";' > "$preinstalled_channel_dir/whatsapp/auth-presence.js"
   fi
+  node "$ROOT/scripts/patch-openclaw-channel-tasks.mjs" "$RELEASE_DIR/openclaw" "$preinstalled_channel_dir"
   # Regenerate every patched channel fingerprint after all runtime changes so
   # bootstrap installs exactly the bundled source, including recovery fixes.
   for channel_dir in openclaw-weixin whatsapp feishu wecom-openclaw-plugin; do

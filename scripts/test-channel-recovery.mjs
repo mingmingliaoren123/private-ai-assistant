@@ -7,7 +7,7 @@ import {execFileSync} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {test,after} from 'node:test';
 import {getEventListeners} from 'node:events';
-import {accountRecovery,terminalRecoveryReason,abortableDelay,abortableOperation,boundedCleanup,recoveryPolicy} from './openclaw-runtime/channel-recovery.mjs';
+import {accountRecovery,connectionMatchesAccount,terminalRecoveryReason,abortableDelay,abortableOperation,boundedCleanup,recoveryPolicy} from './openclaw-runtime/channel-recovery.mjs';
 
 const root=path.resolve(import.meta.dirname,'..');
 const fixture=fs.mkdtempSync(path.join(os.tmpdir(),'a100-channel-recovery-'));
@@ -36,12 +36,38 @@ function find(kind,prefix,marker=''){
  assert.ok(name,prefix);return fs.readFileSync(path.join(dir,name),'utf8');
 }
 function evaluate(source,dependencies,names){
- const context=vm.createContext({setTimeout,clearTimeout,setInterval,clearInterval,setImmediate,AbortController,Date,Map,Set,Promise,Error,...dependencies});
+ const context=vm.createContext({a100Tasks:{ingress:run=>run()},setTimeout,clearTimeout,setInterval,clearInterval,setImmediate,AbortController,Date,Map,Set,Promise,Error,...dependencies});
  source=source.replace(/^import .*;\n/gm,'').replace(/^export \{[^\n]*\};?$/gm,'').replaceAll('export async function','async function').replaceAll('export function','function').replaceAll('export const','const');
  vm.runInContext(source+`\n;globalThis.exports={${names}}`,context);
  return context.exports;
 }
 const silent={info(){},warn(){},error(){},debug(){}};
+
+test('Feishu connection evidence belongs to the current socket and is cleared on close',()=>{
+ const reports=[],recovery=accountRecovery('feishu','binding-evidence',value=>reports.push(value));
+ const old=recovery.trackConnection({appId:'old-app',domain:'feishu'});
+ assert.equal(recovery.snapshot().a100ConnectionReady,false);
+ old.ready();assert.equal(recovery.snapshot().a100ConnectionReady,true);
+ const current=recovery.trackConnection({appId:'new-app',domain:'lark'});
+ old.ready();old.close();assert.equal(recovery.snapshot().a100ConnectionReady,false);
+ current.ready();
+ assert.equal(recovery.snapshot().a100ConnectionAppId,'new-app');
+ assert.equal(recovery.snapshot().a100ConnectionDomain,'lark');
+ assert.equal(recovery.snapshot().a100ConnectionReady,true);
+ current.close();current.ready();assert.equal(recovery.snapshot().a100ConnectionReady,false);
+ assert.ok(reports.some(value=>value.a100ConnectionReady===true));
+ assert.equal(accountRecovery('openclaw-weixin','binding-evidence').snapshot().a100ConnectionReady,undefined);
+});
+
+test('Feishu connection evidence rejects stale credentials without publishing them',()=>{
+ const account={appId:'app',appSecret:'test-secret',domain:'feishu'};
+ const recovery=accountRecovery('feishu','credential-evidence');
+ recovery.trackConnection(account,current=>current?.appId===account.appId&&current?.appSecret===account.appSecret&&current?.domain===account.domain).ready();
+ assert.equal(connectionMatchesAccount('feishu','credential-evidence',{...account}),true);
+ assert.equal(connectionMatchesAccount('feishu','credential-evidence',{...account,appSecret:'replacement'}),false);
+ assert.equal(connectionMatchesAccount('feishu','other',account),false);
+ assert.equal(JSON.stringify(recovery.snapshot()).includes(account.appSecret),false);
+});
 
 test('per-account recovery is bounded, shared across layers and stable connections reset it',()=>{
  for(const channel of ['whatsapp','openclaw-weixin','wecom','feishu','telegram']){
@@ -312,7 +338,8 @@ test('real Feishu SDK disconnect notifies account recovery without a second conn
  const server=new WebSocketServer({port:0,host:'127.0.0.1'});
  await new Promise(r=>server.on('listening',r));
  let connections=0,client;const logs=[];const ctl=new AbortController();
- const record=accountRecovery('feishu','real-sdk');record.reset();
+ const connectionReports=[];
+ const record=accountRecovery('feishu','real-sdk',value=>connectionReports.push(value));record.reset();
  const source=find('feishu','monitor.account-');const begin=source.indexOf('async function monitorWebSocket('),end=source.indexOf('async function monitorWebhook(',begin);
  const clients=new Map();
  server.on('connection',socket=>{connections++;setTimeout(()=>socket.terminate(),10);});
@@ -326,8 +353,10 @@ test('real Feishu SDK disconnect notifies account recovery without a second conn
   waitForFeishuWsCycleEnd:({terminalError})=>terminalError,formatFeishuWsErrorForLog:String
  },'monitorWebSocket');
  try{
-  await monitorWebSocket({account:{},accountId:'real-sdk',runtime:{log:m=>logs.push(m),error:m=>logs.push(m)},abortSignal:ctl.signal,eventDispatcher:{}});
+  await monitorWebSocket({account:{appId:'cli_0123456789abcdef',domain:'feishu'},accountId:'real-sdk',runtime:{log:m=>logs.push(m),error:m=>logs.push(m)},abortSignal:ctl.signal,eventDispatcher:{}});
   assert.equal(connections,1,JSON.stringify(logs));assert.equal(record.snapshot().a100RecoveryState,'cooldown');
+  assert.ok(connectionReports.some(value=>value.a100ConnectionReady===true&&value.a100ConnectionAppId==='cli_0123456789abcdef'));
+  assert.equal(record.snapshot().a100ConnectionReady,false);
   assert.equal(client.dataCache.a100ClearTimer,undefined);
  }finally{
   ctl.abort();client?.close({force:true});for(const socket of server.clients)socket.terminate();

@@ -940,6 +940,15 @@ func TestActivateFactoryRuntimeMovesOnlyManagedDirectoriesAndData(t *testing.T) 
 	if err := os.MkdirAll(filepath.Join(root, ".upgrade", "state"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	taskDir := filepath.Join(root, ".upgrade", "state", "channel-tasks")
+	if err := os.MkdirAll(taskDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	taskPath := filepath.Join(taskDir, "tasks.json")
+	taskRecord := []byte(`{"version":1,"sequence":1,"tasks":[{"number":1,"state":"interrupted"}]}`)
+	if err := os.WriteFile(taskPath, taskRecord, 0600); err != nil {
+		t.Fatal(err)
+	}
 	for _, component := range factoryRuntimeComponents {
 		for directory, marker := range map[string]string{
 			filepath.Join(root, component):                          "old-" + component,
@@ -961,6 +970,9 @@ func TestActivateFactoryRuntimeMovesOnlyManagedDirectoriesAndData(t *testing.T) 
 	}
 	if err := activateFactoryRuntime(root, &transaction); err != nil {
 		t.Fatal(err)
+	}
+	if saved, err := os.ReadFile(taskPath); err != nil || string(saved) != string(taskRecord) {
+		t.Fatalf("factory reset changed task records: %q, %v", saved, err)
 	}
 	for _, component := range factoryRuntimeComponents {
 		for directory, want := range map[string]string{

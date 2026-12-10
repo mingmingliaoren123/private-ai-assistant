@@ -2688,7 +2688,7 @@ func configuredCatalogModel(modelID string) map[string]any {
 		"reasoning": true,
 	}
 	provider, _, _ := strings.Cut(modelID, "/")
-	if fixedProviderConfigs[provider].NativeModelMetadata {
+	if fixedProviderConfigs[provider].NativeModelMetadata || modelID == "minimax/MiniMax-M4" {
 		entry["input"] = strings.Split(model.Input, "+")
 		entry["contextWindow"] = model.ContextWindow
 		if model.ThinkingLevelMap != nil {

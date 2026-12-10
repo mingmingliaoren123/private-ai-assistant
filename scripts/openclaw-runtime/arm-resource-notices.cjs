@@ -13,7 +13,7 @@ function createResourceNotices({
   statfs = file => fs.statfsSync(file),
   diskPath = process.env.OPENCLAW_STATE_DIR || path.resolve(__dirname, '../../data'),
   setTimer = setInterval, clearTimer = clearInterval, token = () => randomBytes(16).toString('hex'),
-  log = message => console.warn('[A100 resource notices] ' + message),
+  log = message => console.warn('[A100 resource notices] ' + message), taskManager,
 } = {}) {
   let policy, loaded = false, cached, timer, adapters = {};
   const pending = new Map(), recent = new Map(), active = new Map(), notices = new Map(), inFlight = new Set(), retries = new Map();
@@ -27,11 +27,13 @@ function createResourceNotices({
       loaded = true;
       try {
         const value = { notificationRetrySeconds: 60, notificationMaxAttempts: 3, notificationTimeoutSeconds: 2,
+          memoryHardLimitPercent: 95, diskHardLimitPercent: 95,
           noticeIntervalsSeconds: [1800, 3600, 10800, 43200, 86400], recoveryStableSeconds: 180, ...JSON.parse(readFile(policyPath)) };
-        const numbers = ['memoryWarningPercent', 'memoryCriticalPercent', 'minimumAvailableBytes', 'diskWarningPercent', 'sampleIntervalSeconds', 'repeatNoticeSeconds', 'choiceTimeoutSeconds', 'maximumPendingChoices', 'maximumPendingBytes', 'maximumTaskBytes', 'notificationRetrySeconds', 'notificationMaxAttempts', 'notificationTimeoutSeconds'];
+        const numbers = ['memoryWarningPercent', 'memoryCriticalPercent', 'minimumAvailableBytes', 'diskWarningPercent', 'memoryHardLimitPercent', 'diskHardLimitPercent', 'sampleIntervalSeconds', 'repeatNoticeSeconds', 'choiceTimeoutSeconds', 'maximumPendingChoices', 'maximumPendingBytes', 'maximumTaskBytes', 'notificationRetrySeconds', 'notificationMaxAttempts', 'notificationTimeoutSeconds'];
         if (value.formatVersion === 1 && value.enabled === true && value.architectures?.includes(arch)
           && numbers.every(k => Number.isFinite(value[k]) && value[k] > 0)
           && value.memoryWarningPercent < value.memoryCriticalPercent && value.memoryCriticalPercent <= 100 && value.diskWarningPercent <= 100
+          && value.memoryHardLimitPercent <= 100 && value.diskHardLimitPercent <= 100
           && Number.isSafeInteger(value.maximumPendingChoices) && Number.isSafeInteger(value.notificationMaxAttempts)
           && Number.isFinite(value.recoveryStableSeconds) && value.recoveryStableSeconds > 0
           && Array.isArray(value.noticeIntervalsSeconds) && value.noticeIntervalsSeconds.length > 0
@@ -82,6 +84,11 @@ function createResourceNotices({
     if (sample.disk?.percent >= p.diskWarningPercent) result.push('disk-warning');
     return result;
   }
+  function hardLimited(sample) {
+    const p = readPolicy();
+    return Boolean(p && (sample.memory?.percent >= p.memoryHardLimitPercent || sample.disk?.percent >= p.diskHardLimitPercent));
+  }
+  const choiceKind = entry => entry?.hardBlocked ? 'blocked' : entry?.deferred ? 'deferred' : 'choice';
   const resourceGroup = level => level.startsWith('memory-') ? 'memory' : 'disk';
   const severity = level => level === 'memory-critical' ? 2 : 1;
   function observeRecovery(sample) {
@@ -193,12 +200,14 @@ function createResourceNotices({
   }
   function payload(kind, sample, lang, id, reason) {
     const p = readPolicy(), found = levels(sample), zh = lang === 'zh';
+    if (['choice', 'deferred'].includes(kind) && (hardLimited(sample) || pending.get(id)?.hardBlocked)) kind = 'blocked';
     const parts = resourceDetails(sample, p, zh);
     if (!parts.length) {
       if (found.some(x => x.startsWith('memory-'))) parts.push(zh ? '设备内存资源偏高。' : 'Device memory resources are high.');
       if (found.includes('disk-warning')) parts.push(zh ? '应用数据所在分区可用空间偏低。' : 'The application data filesystem has low free space.');
     }
     const tail = {
+      blocked: zh ? '已达到资源强制限制，任务尚未执行，不能继续放行。请先清理资源，再选择“重新检测”。' : 'The resource hard limit has been reached. The task has not run and cannot be approved to continue. Free up resources, then select “Recheck”.',
       choice: reason === 'reading-unavailable'
         ? (zh ? '暂时无法确认资源是否恢复，原任务尚未执行。请稍后重新检测，或明确选择了解风险后继续。' : 'Resource recovery could not be confirmed. The original task has not run. Recheck later, or explicitly accept the risk and continue.')
         : (zh ? '任务尚未开始，继续可能导致任务失败或系统无响应。' : 'The task has not started. Continuing may cause task failure or make the system unresponsive.'),
@@ -222,10 +231,14 @@ function createResourceNotices({
       const minutes = Math.max(1, Math.ceil((expiresAt - now()) / 60000));
       text += zh ? `\n\n请在 ${minutes} 分钟内选择：` : `\n\nChoose within ${minutes} minute${minutes === 1 ? '' : 's'}:`;
     }
-    if (id) text += zh ? '\n- 继续执行：接受风险，执行原任务。\n- 先清理：暂不执行，请自行清理资源后再来重试任务。\n- 重新检测：清理后检测，资源恢复才执行。' : '\n- Continue: accept the risk and run the original task.\n- Clean up first: do not run the task yet. Free up resources yourself, then retry the task.\n- Recheck: check after cleanup; run only once resources recover.';
+    if (kind === 'blocked') text += zh
+      ? `\n\n强制限制阈值：运行内存 ${p.memoryHardLimitPercent}%，数据分区 ${p.diskHardLimitPercent}%。`
+      : `\n\nHard limits: memory ${p.memoryHardLimitPercent}%, data partition ${p.diskHardLimitPercent}%.`;
+    if (id) text += (kind === 'blocked' ? '' : zh ? '\n- 继续执行：接受风险，执行原任务。' : '\n- Continue: accept the risk and run the original task.') + (zh ? '\n- 先清理：暂不执行，请自行清理资源后再来重试任务。\n- 重新检测：清理后检测，资源恢复才执行。' : '\n- Clean up first: do not run the task yet. Free up resources yourself, then retry the task.\n- Recheck: check after cleanup; run only once resources recover.');
     text += '\n' + encode({ kind, levels: found, memoryPercent: sample.memory ? Math.round(sample.memory.percent) : null, availableMB: sample.memory?.availableMB ?? null, diskPercent: sample.disk?.percent ?? null,
       memoryWarningPercent: p?.memoryWarningPercent ?? null, memoryCriticalPercent: p?.memoryCriticalPercent ?? null,
       minimumAvailableMB: p ? Math.floor(p.minimumAvailableBytes / 1048576) : null, diskWarningPercent: p?.diskWarningPercent ?? null,
+      memoryHardLimitPercent: p?.memoryHardLimitPercent ?? null, diskHardLimitPercent: p?.diskHardLimitPercent ?? null,
       token: id ?? null, lang, reason, expiresAt });
     return { text };
   }
@@ -360,15 +373,29 @@ function createResourceNotices({
       if (!active.size && timer) { clearTimer(timer); timer = undefined; }
     };
   }
+  let taskEvents = taskManager;
+  try { taskEvents ??= require('./channel-task-manager.cjs'); } catch { /* Standalone resource tests/old development layouts. */ }
+  function pendingChoice(ctx) {
+    const key = identity(ctx), value = choiceText(ctx);
+    return Boolean(key && ([...pending.values()].some(entry => entry.key === key) && shortAction(value)
+      || /^A100_RESOURCE [a-f0-9]{32} (CONTINUE|DEFER|RECHECK)$/i.test(value)));
+  }
+  function clearChoice(ctx, choiceToken) { const key=identity(ctx); if(!key)return; for(const [id,entry] of pending)if(entry.key===key && (!choiceToken || id===choiceToken))pending.delete(id); if(!choiceToken)recent.delete(key); }
+  taskEvents?.configure({isResourceChoice:pendingChoice,clearResource:clearChoice});
   async function runReply({ ctx, opts, prepareHeldTurn }, run) {
     const p = readPolicy(), key = identity(ctx), text = incomingText(ctx), replyText = choiceText(ctx), lang = language(ctx);
     if (!p || !key) return run(ctx, opts);
     if (excluded(ctx, opts)) return contexts.run({ excluded: true }, () => run(ctx, opts));
     const heldReply = async (...args) => {
+      const entry = pending.get(args[3]);
+      if (entry && hardLimited(args[1])) entry.hardBlocked = true;
       // Use the native session initializer/recorder before an early reply, so
       // a new chat and its original user message survive history reloads.
       const prepared = await prepareHeldTurn?.();
       const reply = payload(...args);
+      // Optional task tracking does not change resource admission decisions.
+      taskEvents?.resourceEvent(ctx, args[0] === 'blocked' ? 'choice' : args[0], args[3], p.choiceTimeoutSeconds * 1000,
+        {hardBlocked:entry?.hardBlocked===true||hardLimited(args[1])});
       const channel = ctx.OriginatingChannel ?? ctx.Provider ?? ctx.Surface;
       if (channels.has(channel)) await bounded(() => adapters.mirror?.({
         sessionKey: prepared?.sessionKey ?? ctx.SessionKey, agentId: prepared?.agentId,
@@ -398,6 +425,16 @@ function createResourceNotices({
       if (!entry || entry.key !== key) return heldReply('expired', {}, lang);
       if (entry.running) return heldReply('busy', {}, entry.lang);
       sample = snapshot(true);
+      if (hardLimited(sample)) entry.hardBlocked = true;
+      if (entry.hardBlocked) {
+        if (action === 'DEFER') entry.deferred = true;
+        // An old CONTINUE button, typed consent or a stale low sample must not
+        // bypass the hard limit. Only a successful explicit recheck unlocks it.
+        if (action !== 'RECHECK' || !sample.memory || !sample.disk || hardLimited(sample)) {
+          return heldReply('blocked', sample, entry.lang, id);
+        }
+        entry.hardBlocked = false;
+      }
       if (action === 'DEFER') { entry.deferred = true; return heldReply('deferred', sample, entry.lang, id); }
       if (action === 'RECHECK' && (!sample.memory || !sample.disk)) return heldReply('choice', sample, entry.lang, id, 'reading-unavailable');
       if (action === 'RECHECK' && levels(sample).some(x => x !== 'memory-warning')) return heldReply('choice', sample, entry.lang, id, 'still-high');
@@ -405,6 +442,7 @@ function createResourceNotices({
       entry.running = true;
       pending.delete(id);
       remember(key, entry.lang, 'handled');
+      taskEvents?.resourceEvent(ctx, 'resumed', id);
       acceptedLevels = levels(sample);
       if (acceptedLevels.includes('memory-critical')) acceptedLevels.push('memory-warning');
       // Retain the currently authenticated sender, route, and message ID. Only
@@ -424,10 +462,10 @@ function createResourceNotices({
       const looksLikeChoice = /^A100_RESOURCE\b/i.test(replyText)
         || (/^\[引用:/.test(replyText) && Boolean(shortAction(replyText.split('\n').at(-1))))
         || (/^(?:继续执行|了解风险|暂不执行|先清理|重新检测|continue(?:\s|$)|clean up first|recheck(?:\s|$))/i.test(replyText) && replyText.length < 120);
-      if (looksLikeChoice && previous) return heldReply(previous[1].deferred ? 'deferred' : 'choice', sample, previous[1].lang, previous[0], 'unrecognized-choice');
+      if (looksLikeChoice && previous) return heldReply(choiceKind(previous[1]), sample, previous[1].lang, previous[0], 'unrecognized-choice');
       if (/^A100_RESOURCE\b/i.test(replyText) || (short && !['continue', '继续', 'not now'].includes(replyText.toLowerCase()))) return heldReply('expired', {}, lang);
       const replacePrevious = () => { if (previous) pending.delete(previous[0]); };
-      if (!levels(sample).some(x => x !== 'memory-warning')) {
+      if (!hardLimited(sample) && !levels(sample).some(x => x !== 'memory-warning')) {
         replacePrevious();
         recent.delete(key);
         if (previous) void publish({ ctx, opts }, payload('replaced', {}, lang), 'a100-resource-replaced:' + token()).catch(() => {});
@@ -435,7 +473,7 @@ function createResourceNotices({
       }
       if (pending.size - (previous ? 1 : 0) >= p.maximumPendingChoices) return heldReply('full', sample, lang);
       const oversized = () => previous
-        ? heldReply(previous[1].deferred ? 'deferred' : 'choice', sample, previous[1].lang, previous[0], 'replacement-too-large')
+        ? heldReply(choiceKind(previous[1]), sample, previous[1].lang, previous[0], 'replacement-too-large')
         : heldReply('oversized', sample, lang);
       const content = {};
       for (const field of ['Body', 'BodyForAgent', 'BodyForCommands', 'CommandBody', 'RawBody', 'A100ResourceReplyText', 'MediaPath', 'MediaPaths', 'MediaType', 'MediaTypes', 'MediaUrl', 'MediaUrls', 'Transcript']) {
@@ -451,7 +489,7 @@ function createResourceNotices({
       const id = token();
       replacePrevious();
       recent.delete(key);
-      pending.set(id, { key, created: now(), content, attachments, bytes, lang });
+      pending.set(id, { key, created: now(), content, attachments, bytes, lang, hardBlocked: hardLimited(sample) });
       return heldReply('choice', sample, lang, id, previous ? 'replaced' : undefined);
     }
     const context = { ctx: effective, opts: effectiveOpts, lang: language(effective), acceptedLevels };
@@ -520,7 +558,7 @@ function createResourceNotices({
     processes.get(id)?.();
     processes.delete(id);
   }
-  return { configure, isEnabled: () => Boolean(readPolicy()), snapshot, levels, runReply, monitorRun, bindSessionWriter, trackProcess, finishProcess };
+  return { configure, pendingChoice, clearChoice, isEnabled: () => Boolean(readPolicy()), snapshot, levels, runReply, monitorRun, bindSessionWriter, trackProcess, finishProcess };
 }
 
 const instance = createResourceNotices();

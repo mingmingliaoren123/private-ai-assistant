@@ -73,6 +73,7 @@ var fixedModelCatalog = []Model{
 	{Key: "deepseek/deepseek-reasoner", Name: "DeepSeek Reasoner", Input: "text", ContextWindow: 131072},
 	{Key: "deepseek/deepseek-v4-flash", Name: "DeepSeek V4 Flash", Input: "text", ContextWindow: 1000000, Tags: []string{"alias:DeepSeek"}},
 	{Key: "deepseek/deepseek-v4-pro", Name: "DeepSeek V4 Pro", Input: "text", ContextWindow: 1000000, MaxTokens: 384000},
+	{Key: "minimax/MiniMax-M4", Name: "MiniMax M4", Input: "text+image", ContextWindow: 1000000, MaxTokens: 131072, Reasoning: true},
 	{Key: "minimax/MiniMax-M3", Name: "MiniMax M3", Input: "text+image", ContextWindow: 1000000, MaxTokens: 131072},
 	{Key: "minimax/MiniMax-M2.7", Name: "MiniMax M2.7", Input: "text+image", ContextWindow: 1000000, MaxTokens: 131072},
 	{Key: "minimax/MiniMax-M2.7-highspeed", Name: "MiniMax M2.7 Highspeed", Input: "text+image", ContextWindow: 1000000, MaxTokens: 131072},

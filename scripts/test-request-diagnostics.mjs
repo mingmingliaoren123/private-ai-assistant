@@ -81,6 +81,7 @@ test('native diagnostic patch is idempotent, wraps the real model/tool calls and
   }
   const calls = [], result = { untouched: true };
   const sandbox = {
+    a100Tasks: { attempt: (params, run) => run(params) },
     a100RequestDiagnostics: createRequestDiagnostics({ log: () => {} }),
     resolveAttemptStreamAuthProfileId: () => undefined,
     a100ResourceNotices: { monitorRun: (params, run) => { calls.push(params); return run(); } },

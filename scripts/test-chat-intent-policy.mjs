@@ -107,7 +107,13 @@ for(const arch of ['arm64','amd64'])test(`${arch} release patch migration, execu
  assert.equal(blocks('rm '+path.join(workspace,'escape/a100-target')),true);
  const linked=path.join(workspace,'hardlink.md');fs.linkSync(note,linked);
  assert.equal(blocks('rm '+linked),true);
- for(const command of ['openclaw update','sudo apt install openclaw','rm /opt/a100-private-ai-assistant/bin/a100-web'])assert.equal(blocks(command),true,command);
+ for(const command of ['ls /opt/a100-private-ai-assistant/.upgrade/state/',
+  'cat /opt/a100-private-ai-assistant/.upgrade/state/channel-tasks/tasks.json',
+  'sudo head -n 20 /opt/a100-private-ai-assistant/.upgrade/state/channel-tasks/tasks.json',
+  'find /opt/a100-private-ai-assistant/.upgrade/state -type f',
+  'stat /opt/a100-private-ai-assistant/.upgrade/state/channel-tasks/tasks.json',
+  'echo "openclaw update"'])assert.equal(blocks(command),false,command);
+ for(const command of ['openclaw update' ,'sudo apt install openclaw','rm /opt/a100-private-ai-assistant/bin/a100-web'])assert.equal(blocks(command),true,command);
 
  assert.ok(patched.includes('A100_CURRENT_TURN_INTENT_V1'));
  assert.ok(!/if \(a100BlocksManagedWeixinRemoval\(promptFor/.test(patched));

@@ -778,7 +778,7 @@ test('pinned native integration is idempotent, retains upgrade guards, and route
   let prepared = 0, persisted = 0;
   const sandbox = { process: { env: {} }, resolveGetReplyConfig: ({ configOverride }) => configOverride, getRuntimeConfig: () => ({}),
     finalizeInboundContext: value => value, resolveSessionAgentId: () => 'main', initSessionState: () => { prepared++; },
-    a100ResourceNotices: fixture.instance, a100RequestDiagnostics: { model: (_params, run) => run() },
+    a100Tasks: { attempt: (params, run) => run(params) }, a100ResourceNotices: fixture.instance, a100RequestDiagnostics: { model: (_params, run) => run() },
     resolveAttemptStreamAuthProfileId: () => undefined, a100GetReplyWithoutResourceAdmission: async (input, opts, cfg) => {
     nativeCalls++; assert.equal(input.Body, 'original task'); assert.equal(opts.test, true); assert.equal(cfg.original, true); return 'original reply';
   }, a100RunEmbeddedAttemptWithResourceMonitor: params => params.originalResult };

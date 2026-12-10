@@ -130,7 +130,7 @@ func (a *businessAPI) testModelConfigurationNative(w http.ResponseWriter, r *htt
 			var failure *modelProbeHTTPError
 			if errors.As(probeErr, &failure) {
 				endpoint := "custom-endpoint"
-				if failure.endpoint == "https://api.minimax.io/anthropic" || failure.endpoint == "https://api.minimaxi.com/anthropic" {
+				if failure.endpoint == "https://api.minimax.io/anthropic" || failure.endpoint == "https://api.minimaxi.com/anthropic" || failure.endpoint == "https://api.minimax.cn/anthropic" {
 					endpoint = failure.endpoint
 				}
 				response["providerError"] = map[string]any{"endpoint": endpoint, "httpStatus": failure.status, "code": failure.providerCode, "type": failure.providerType}

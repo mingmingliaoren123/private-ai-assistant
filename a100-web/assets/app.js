@@ -948,7 +948,7 @@ function openClawCapabilityBlockReason(capability) {
 		return {
 			title: gatewayState === 'failed' ? text('OpenClaw 启动失败', 'OpenClaw failed to start') : gatewayState === 'degraded' ? text('Gateway 控制连接未恢复', 'Gateway control connection is unavailable') : gatewayState === 'restarting' ? text('OpenClaw 正在重启', 'OpenClaw is restarting') : text('OpenClaw 正在启动', 'OpenClaw is starting'),
 			message: gatewayState === 'failed' || gatewayState === 'degraded'
-				? text('本地功能仍可使用；请在系统页面恢复 Gateway 后再执行此操作。', 'Local features remain available. Recover the Gateway from System before performing this action.')
+				? text('本地功能仍可使用；请重启 OpenClaw 后再执行此操作。', 'Local features remain available. Restart OpenClaw before trying this action again.')
         : text('当前操作依赖 Gateway，请等待它恢复后再试。', 'This action depends on the Gateway. Wait for it to recover and try again.'),
     };
   }
@@ -986,6 +986,21 @@ function blockOpenClawCapability(capability) {
   return true;
 }
 
+function openClawRestartButtonState() {
+  const operation = state.openClawOperationState?.operation;
+  const busy = state.openClawRestart?.phase === 'restarting' || operation?.kind === 'gateway-restart';
+  const spinning = busy && state.openClawRestart?.phase !== 'uncertain';
+  const ready = state.openClawOperationState?.gateway?.ready === true;
+  return {
+    busy,
+    spinning,
+    disabled: busy || Boolean(operation && operation.kind !== 'gateway-restart'),
+    label: busy
+      ? spinning ? ready ? text('处理中', 'Processing') : text('重启中', 'Restarting') : text('等待结果', 'Awaiting result')
+      : text('重启 OpenClaw', 'Restart OpenClaw'),
+  };
+}
+
 function syncOpenClawGatePrompt() {
   const backdrop = document.getElementById('gatewayBlockBackdrop');
   const banner = document.getElementById('openClawStatusBanner');
@@ -1020,16 +1035,19 @@ function syncOpenClawGatePrompt() {
     : syncing
     ? text('OpenClaw 正在应用模型配置；模型写入和依赖新配置的聊天暂时暂停。', 'OpenClaw is applying the model configuration; model writes and chats that depend on it are temporarily paused.')
 		: failed
-			? text('OpenClaw 启动失败；本地功能仍可使用，模型、通道和聊天操作需要恢复 Gateway。', 'OpenClaw failed to start; local features remain available, while model, channel, and chat actions need the Gateway to recover.')
+			? text('OpenClaw 未运行，本地功能仍可使用。请重启后再使用模型、通道和聊天。', 'OpenClaw is not running. Local features remain available. Restart it to use models, channels, and chat.')
 			: degraded
-				? text('OpenClaw 已启动，但 Gateway 控制连接未恢复；本地功能仍可使用，请在系统页面查看状态或重启 Gateway。', 'OpenClaw has started, but its Gateway control connection has not recovered. Local features remain available; check System or restart the Gateway.')
+				? text('OpenClaw 已启动，但 Gateway 控制连接未恢复。本地功能仍可使用，可尝试重启 OpenClaw。', 'OpenClaw has started, but its Gateway control connection has not recovered. Local features remain available. Try restarting OpenClaw.')
 			: restarting
         ? text('OpenClaw 正在重启；本地功能仍可使用，相关 AI 操作会在恢复后自动可用。', 'OpenClaw is restarting; local features remain available and dependent AI actions will return when it recovers.')
         : text('OpenClaw 正在启动；本地功能仍可使用，相关 AI 操作会在恢复后自动可用。', 'OpenClaw is starting; local features remain available and dependent AI actions will return when it recovers.');
 	if (iconSlot) iconSlot.innerHTML = icon(failed || degraded || unknown ? 'triangle-alert' : syncing ? 'settings-2' : 'loader-circle');
 	if (action) {
-		action.hidden = !(failed || degraded || unknown);
-		action.innerHTML = failed || degraded || unknown ? `${icon('settings-2')}${text('打开系统页面', 'Open System')}` : '';
+    const restart = openClawRestartButtonState();
+    action.hidden = !(failed || degraded || unknown || restart.busy);
+    action.disabled = restart.disabled;
+    action.classList.toggle('is-loading', restart.spinning);
+    action.innerHTML = `${icon(restart.spinning ? 'loader-circle' : 'rotate-cw')}${restart.label}`;
   }
   if (previous !== gateState || shouldShow) applyIcons();
 }
@@ -1745,18 +1763,14 @@ async function showUpgradeHistory() {
 }
 
 function renderSettings() {
-  const operation = state.openClawOperationState?.operation;
-  const restartBusy = state.openClawRestart?.phase === 'restarting' || operation?.kind === 'gateway-restart';
-  const restartSpinning = restartBusy && state.openClawRestart?.phase !== 'uncertain';
-  const restartReady = state.openClawOperationState?.gateway?.ready === true;
-  const otherOperationBusy = Boolean(operation && operation.kind !== 'gateway-restart');
+  const restart = openClawRestartButtonState();
   const status = state.openClawStatus;
   const restartState = state.openClawRestart || { phase: 'idle', message: '' };
   return `<section class="panel settings-controls-panel">
     <header class="panel-head"><div><h2>${icon('settings-2')}${text('设置','Settings')}</h2><p>${text('管理 OpenClaw 运行操作。','Manage OpenClaw runtime operations.')}</p></div></header>
     ${renderWebSearchRow()}
     ${renderLongMemoryRow()}
-    <div class="setting-row"><span class="setting-icon">${icon('bot')}</span><div class="setting-copy"><strong>OpenClaw</strong><span>${state.openClawStatusLoading?text('正在读取状态','Loading status'):status?.available?text('运行中','Running'):escapeHTML(status?.error||text('状态未知','Status unknown'))}</span><small class="setting-inline-help">${text('重启会短暂中断聊天与通道连接。','Restart briefly interrupts chat and channel connections.')}</small>${restartState.phase!=='idle'?`<small class="setting-inline-help restart-status ${escapeAttr(restartState.phase)}">${escapeHTML(restartState.message)}</small>`:''}</div><button class="button small warning ${restartSpinning?'is-loading':''}" data-action="restart-openclaw" ${restartBusy||otherOperationBusy?'disabled':''}>${icon(restartSpinning?'loader-circle':'rotate-cw')}${restartBusy?(restartSpinning?(restartReady?text('处理中','Processing'):text('重启中','Restarting')):text('等待结果','Awaiting result')):text('重启 OpenClaw','Restart OpenClaw')}</button></div>
+    <div class="setting-row"><span class="setting-icon">${icon('bot')}</span><div class="setting-copy"><strong>OpenClaw</strong><span>${state.openClawStatusLoading?text('正在读取状态','Loading status'):status?.available?text('运行中','Running'):escapeHTML(status?.error||text('状态未知','Status unknown'))}</span><small class="setting-inline-help">${text('重启会短暂中断聊天与通道连接。','Restart briefly interrupts chat and channel connections.')}</small>${restartState.phase!=='idle'?`<small class="setting-inline-help restart-status ${escapeAttr(restartState.phase)}">${escapeHTML(restartState.message)}</small>`:''}</div><button class="button small warning ${restart.spinning?'is-loading':''}" data-action="restart-openclaw" ${restart.disabled?'disabled':''}>${icon(restart.spinning?'loader-circle':'rotate-cw')}${restart.label}</button></div>
   </section>`;
 }
 
@@ -2633,6 +2647,7 @@ function shortModelTestMessage(message) {
       ['API 入口验证失败，请检查 Key 权限、额度或服务状态', 'API endpoint validation failed. Check key permissions, quota or service status.'],
       ['该提供商需要在 OpenClaw 中完成专用认证和模型配置，当前窗口不支持直接添加或测试；已有配置不受影响', 'This provider requires dedicated authentication and model setup in OpenClaw. Direct addition and testing are unavailable in this dialog; existing configurations are unaffected.'],
       ['模型提供商返回了无效的模型响应，请检查服务入口或代理', 'The provider returned an invalid model response. Check the endpoint or proxy.'],
+      ['MiniMax M4 测试未收到完整正文，可能已耗尽测试输出预算，请稍后重试', 'MiniMax M4 returned no complete text response and may have exhausted the test output budget. Try again later.'],
       ['模型提供商未返回有效的模型调用结果，请检查模型和服务入口', 'The provider returned no valid model result. Check the model and endpoint.'],
       ['读取模型测试配置失败', 'Could not read the model test configuration.'],
       ['创建模型测试配置失败', 'Could not create the temporary model test configuration.'],
@@ -2877,6 +2892,7 @@ function channelLocalizedMessage(message, fallbackZh = '', fallbackEn = '') {
     ['已识别为 Lark，正在切换授权区域', 'Lark was detected. Switching authorization region'],
     ['授权服务要求降低轮询频率，正在继续等待', 'The authorization service requested a slower polling interval. Waiting'],
     ['飞书授权失败', 'Feishu authorization failed'],
+    ['飞书认证失败，请检查应用凭据后重新绑定', 'Feishu authentication failed. Check the app credentials and bind again.'],
     ['飞书授权已确认，正在等待 OpenClaw 网关就绪后继续', 'Feishu authorization is confirmed. Waiting for the OpenClaw Gateway before continuing automatically'],
     ['授权和配置已保存，正在确认飞书连接…', 'Authorization and settings saved. Checking the Feishu connection…'],
     ['授权和配置已保存，但尚未确认飞书连接。请稍后刷新通道状态。', 'Authorization and settings saved, but the Feishu connection is not yet confirmed. Refresh the channel status shortly.'],
@@ -5047,7 +5063,6 @@ document.addEventListener('click', e => {
     'toggle-channel-skill-route':()=>void toggleChannelSkillRoute(el.dataset.id,el.dataset.enabled==='true'),
     'delete-channel-skill-route':()=>void deleteChannelSkillRoute(el.dataset.id),
     'refresh-openclaw-system':async()=>{await Promise.all([loadOpenClawStatus(true),loadSystemHealth(true)]);},
-    'gateway-open-system':()=>{setPage('system');},
     'open-long-memory':()=>void openLongMemory(),
     'memory-settings-tab':()=>returnMemorySettings(),
     'memory-save':()=>void saveLongMemory(),

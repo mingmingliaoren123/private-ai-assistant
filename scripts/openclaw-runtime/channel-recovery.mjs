@@ -11,6 +11,10 @@ export const recoveryPolicy = {
 const registryKey = Symbol.for('a100.channel-recovery.v1');
 const registry = globalThis[registryKey] ??= new Map();
 export const managedChannels = new Set(['openclaw-weixin','whatsapp','feishu','wecom','telegram']);
+// Compare inside the process; credentials must never enter status snapshots.
+export function connectionMatchesAccount(channel, accountId, account) {
+  return registry.get(JSON.stringify([channel,accountId || 'default']))?.connectionMatches?.(account) === true;
+}
 export function terminalRecoveryReason(channel, error) {
   const code = error?.output?.statusCode ?? error?.error_code ?? error?.errorCode ?? error?.statusCode ?? error?.status;
   const message = String(error?.message ?? error ?? '').toLowerCase();
@@ -59,9 +63,22 @@ export function accountRecovery(channel, accountId='default', report) {
   }
   if(report) record.report=report;
   const emit=()=>record.report?.(snapshot());
-  const snapshot=()=>({a100RecoveryState:record.state,a100RecoveryReason:record.reason,a100RetryAt:record.next,a100TransportManaged:record.managed});
+  const snapshot=()=>({a100RecoveryState:record.state,a100RecoveryReason:record.reason,a100RetryAt:record.next,a100TransportManaged:record.managed,...record.connection});
   const api={
     snapshot,
+    // Opt-in connection evidence for Feishu binding. A replaced/closed socket
+    // cannot publish a late success for the current account lifecycle.
+    trackConnection({appId,domain}={}, matchesAccount){
+      const owner={};let closed=false;
+      record.connectionOwner=owner;
+      record.connectionMatches=matchesAccount;
+      record.connection={a100ConnectionReady:false,a100ConnectionAppId:String(appId??''),a100ConnectionDomain:String(domain??'feishu')};
+      emit();
+      return {
+        ready(){if(closed||record.connectionOwner!==owner)return;record.connection.a100ConnectionReady=true;emit();},
+        close(){closed=true;if(record.connectionOwner!==owner)return;record.connection.a100ConnectionReady=false;emit();}
+      };
+    },
     reset(){record.failures=0;record.next=0;record.state='';record.reason='';record.healthySince=0;emit();},
     managed(value=true){record.managed=value;emit();},
     begin(){

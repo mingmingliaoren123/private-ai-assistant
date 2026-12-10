@@ -195,6 +195,8 @@ test('full bootstrap seeds ARM settings idempotently and preserves explicit sett
   assert.equal(config.tools.profile, 'coding');
   assert.equal(config.agents.defaults.thinkingDefault, undefined);
   assert.equal(config.agents.defaults.contextTokens, 131072);
+  assert.equal(config.agents.defaults.timeoutSeconds, 7200);
+  assert.equal(config.tools.web.fetch.timeoutSeconds, 60);
   assert.equal(config.agents.defaults.heartbeat, undefined);
   const normalized = policyRuntime.normalizeSubagentPolicy(subagentPolicy).policy;
   assert.equal(config.agents.defaults.subagents.maxChildrenPerAgent, normalized.perAgentMaxChildren);
@@ -207,6 +209,8 @@ test('full bootstrap seeds ARM settings idempotently and preserves explicit sett
   config.agents.defaults.thinkingDefault = 'high';
   config.agents.defaults.contextTokens = 65536;
   config.agents.defaults.heartbeat = { every: '30m', target: 'none' };
+  config.agents.defaults.timeoutSeconds = 1800;
+  config.tools.web.fetch = { enabled: false, timeoutSeconds: 45 };
   config.agents.list.find(a => a.id === 'mail_reader').thinkingDefault = 'off';
   fs.writeFileSync(configPath, JSON.stringify(config));
   run();
@@ -214,6 +218,8 @@ test('full bootstrap seeds ARM settings idempotently and preserves explicit sett
   const preserved = JSON.parse(fs.readFileSync(configPath, 'utf8'));
   assert.equal(preserved.agents.defaults.thinkingDefault, 'high');
   assert.equal(preserved.agents.defaults.contextTokens, 65536);
+  assert.equal(preserved.agents.defaults.timeoutSeconds, 1800);
+  assert.deepEqual(preserved.tools.web.fetch, { enabled: false, timeoutSeconds: 45 });
   assert.deepEqual(preserved.agents.defaults.heartbeat, { every: '30m', target: 'none' });
   assert.equal(preserved.agents.list.find(a => a.id === 'mail_reader').thinkingDefault, 'off');
   fs.writeFileSync(subagentPolicyPath, JSON.stringify({ enabled: false, runTimeoutSeconds: 600 }));

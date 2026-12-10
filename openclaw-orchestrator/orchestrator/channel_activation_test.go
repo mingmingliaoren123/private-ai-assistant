@@ -138,7 +138,11 @@ func activationResetFixture(t *testing.T, channel, mode string, starts, probes *
 				_ = tcp.Close()
 				return
 			}
-			_ = conn.WriteJSON(map[string]any{"type": "res", "id": req.ID, "ok": false, "error": map[string]any{"code": "INVALID_REQUEST", "message": "invalid credentials"}})
+			message := "invalid credentials"
+			if mode == "missing" {
+				message = "invalid channels.start channel: " + channel
+			}
+			_ = conn.WriteJSON(map[string]any{"type": "res", "id": req.ID, "ok": false, "error": map[string]any{"code": "INVALID_REQUEST", "message": message}})
 		case "config.get":
 			probes.Add(1)
 			_ = conn.WriteJSON(map[string]any{"type": "res", "id": req.ID, "ok": true, "payload": map[string]any{}})
@@ -172,14 +176,19 @@ func TestFeishuFollowupOnlyConfirmsExistingAccount(t *testing.T) {
 		ready := ready
 		t.Run(strconv.FormatBool(ready), func(t *testing.T) {
 			service := New(Config{StateDir: t.TempDir()})
-			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			timeout := 100 * time.Millisecond
+			if ready {
+				timeout = 3 * time.Second
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), timeout)
 			defer cancel()
-			service.qrSessions["binding"] = &feishuQRSession{ID: "binding", Status: "connecting", Message: feishuAccountConnectingMessage, runtimeCtx: ctx}
+			service.gatewayIdentity = func() string { return "current-gateway" }
+			service.qrSessions["binding"] = &feishuQRSession{ID: "binding", Status: "connecting", Message: feishuAccountConnectingMessage, runtimeCtx: ctx, connection: newFeishuBindingConnection("default", "app", "feishu")}
 			service.channelStatusGatewayCall = func(context.Context, string) (map[string]any, error) {
 				if !ready {
 					return nil, errors.New("Gateway unavailable")
 				}
-				return map[string]any{"channelAccounts": map[string]any{"feishu": []any{map[string]any{"accountId": "default", "running": true}}}}, nil
+				return bindingConnectionStatus(true), nil
 			}
 			service.continueFeishuAccountReadiness("binding", "default")
 			session := service.qrSessions["binding"]
@@ -190,6 +199,23 @@ func TestFeishuFollowupOnlyConfirmsExistingAccount(t *testing.T) {
 				t.Fatalf("unexpected pending result: %+v", session)
 			}
 		})
+	}
+}
+
+func TestFeishuFollowupKeepsAuthenticationFailureSpecific(t *testing.T) {
+	service := New(Config{})
+	service.gatewayIdentity = func() string { return "current-gateway" }
+	service.qrSessions["binding"] = &feishuQRSession{Status: "connecting", runtimeCtx: t.Context(), connection: newFeishuBindingConnection("default", "app", "feishu")}
+	service.channelStatusGatewayCall = func(context.Context, string) (map[string]any, error) {
+		status := bindingConnectionStatus(false)
+		account := status["channelAccounts"].(map[string]any)["feishu"].([]any)[0].(map[string]any)
+		account["a100RecoveryState"], account["a100RecoveryReason"] = "blocked", "credentials"
+		return status, nil
+	}
+	service.continueFeishuAccountReadiness("binding", "default")
+	session := service.qrSessions["binding"]
+	if session.Status != "error" || session.Message != "飞书认证失败，请检查应用凭据后重新绑定" {
+		t.Fatalf("authentication failure became a generic timeout: %+v", session)
 	}
 }
 
