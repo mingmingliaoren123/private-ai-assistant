@@ -1,4 +1,5 @@
 'use strict';
+const i18n=require('./a100-i18n.cjs');
 // Display-only names use local message metadata. Never read attachments,
 // transcribe audio or call a model to name a task. Preserve the original input.
 const MAX_TITLE = 30;
@@ -40,19 +41,20 @@ function description(ctx, text) {
   return '';
 }
 function attachmentTitle(ctx, chinese) {
+  const locale=typeof chinese==='boolean'?(chinese?'zh':'en'):(i18n.normalize(chinese)||'en');chinese=locale==='zh';
   const items=media(ctx);
-  if(items.length>1)return chinese?`附件（${items.length}个）`:`Attachments (${items.length})`;
+  if(items.length>1)return chinese?`附件（${items.length}个）`:i18n.format("Attachments ({0})",[items.length],locale);
   const type=items[0]?.type??'';
-  if(type.startsWith('audio/')||/<media:audio>/i.test(ctx.Body??ctx.RawBody??''))return chinese?'语音任务':'Voice task';
-  if(type.startsWith('image/')||/<media:image>/i.test(ctx.Body??ctx.RawBody??''))return chinese?'图片任务':'Image task';
-  if(type.startsWith('video/')||/<media:video>/i.test(ctx.Body??ctx.RawBody??''))return chinese?'视频任务':'Video task';
+  if(type.startsWith('audio/')||/<media:audio>/i.test(ctx.Body??ctx.RawBody??''))return chinese?'语音任务':i18n.translate('Voice task',locale);
+  if(type.startsWith('image/')||/<media:image>/i.test(ctx.Body??ctx.RawBody??''))return chinese?'图片任务':i18n.translate('Image task',locale);
+  if(type.startsWith('video/')||/<media:video>/i.test(ctx.Body??ctx.RawBody??''))return chinese?'视频任务':i18n.translate('Video task',locale);
   const placeholder=/^\s*<media:[a-z_-]+>\s*\(([^\n]+)\)\s*$/iu.exec(String(ctx.RawBody??ctx.Body??''));
   const rawName=items[0]?.name ?? placeholder?.[1];
   const name=clean(rawName);
   // Only platform-supplied basenames, never local download paths or URLs.
   if(name && !/[\\/]|:\/\//u.test(name) && !/^\d+\s+(?:attachments?|images?|videos?|audio attachments?)$/i.test(name))return shorten(name);
-  if(type==='application/pdf')return chinese?'PDF 文档':'PDF document';
-  return chinese?'附件任务':'Attachment task';
+  if(type==='application/pdf')return chinese?'PDF 文档':i18n.translate('PDF document',locale);
+  return chinese?'附件任务':i18n.translate('Attachment task',locale);
 }
 function attachmentKind(ctx) {
   const cn=attachmentTitle(ctx,true), en=attachmentTitle(ctx,false);

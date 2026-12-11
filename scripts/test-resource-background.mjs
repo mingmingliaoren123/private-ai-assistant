@@ -28,7 +28,7 @@ function fixture(channel = 'webchat') {
 }
 
 test('running tasks receive advisory notices at 86%, continue normally, and next tasks still need independent consent', async () => {
-  for (const channel of ['webchat', 'openclaw-weixin', 'feishu', 'wecom-openclaw-plugin', 'whatsapp', 'telegram']) {
+  for (const channel of ['webchat', 'openclaw-weixin', 'feishu', 'wecom', 'whatsapp', 'telegram']) {
     const f = fixture(channel); let operations = 0;
     await f.run(async () => {
       operations++; f.setMemory(86); await f.poll(); operations++;
@@ -44,7 +44,7 @@ test('running tasks receive advisory notices at 86%, continue normally, and next
 });
 
 test('95% warns without interrupting running tasks but hard-blocks the next task', async () => {
-  for(const channel of ['webchat','openclaw-weixin','feishu','wecom-openclaw-plugin','whatsapp','telegram']) {
+  for(const channel of ['webchat','openclaw-weixin','feishu','wecom','whatsapp','telegram']) {
     const f=fixture(channel);let finished=false;
     await f.run(async()=>{
       f.setMemory(95);f.setDisk(95);await f.poll();
@@ -61,7 +61,7 @@ test('95% warns without interrupting running tasks but hard-blocks the next task
 });
 
 test('a background command keeps the shared sample timer alive after its model ends and removes it on exit', async () => {
-  for (const channel of ['webchat', 'openclaw-weixin', 'feishu', 'wecom-openclaw-plugin', 'whatsapp', 'telegram']) {
+  for (const channel of ['webchat', 'openclaw-weixin', 'feishu', 'wecom', 'whatsapp', 'telegram']) {
     const f = fixture(channel);
     await f.run(async () => { f.r.trackProcess({ id: 'one' }); f.r.trackProcess({ id: 'two' }); f.r.trackProcess({ id: 'one' }); });
     assert.equal(f.timers.size, 1);

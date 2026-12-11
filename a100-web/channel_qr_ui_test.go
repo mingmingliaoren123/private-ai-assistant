@@ -181,7 +181,7 @@ func TestChannelBindingHeaderAndTelegramTokenVisibility(t *testing.T) {
 		`data-action="toggle-channel-secret"`,
 		`data-target="channelToken"`,
 		`data-target="channelSecret"`,
-		`channel==='wecom'?'Bot ID':'Token'`,
+		`channel==='wecom'?text('机器人 ID','Bot ID'):text('令牌','Token')`,
 		`class="form-field${channel==='wecom'?' full':''}"><label for="channelToken"`,
 		`class="form-field${channel==='wecom'?' full':''}"><label for="channelSecret"`,
 		`class="form-field${channel==='wecom'?' full':''}"><label for="channelAccount"`,

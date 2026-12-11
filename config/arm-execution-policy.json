@@ -20,8 +20,5 @@
       "knownPollNoProgress": true,
       "pingPong": true
     }
-  },
-  "agentDefaults": {
-    "contextTokens": 131072
   }
 }

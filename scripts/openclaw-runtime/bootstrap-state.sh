@@ -51,11 +51,15 @@ c.session.dmScope='per-account-channel-peer';
 // preserving an operator's explicit profile choice.
 c.tools ??= {};
 if (c.tools.profile == null) c.tools.profile='coding';
-// Seed ARM defaults without changing explicit operator or per-agent settings.
+// Keep ARM loop protection; context size now follows each model.
 const armExecutionPolicy=require(path.resolve(process.argv[4]));
 armExecutionPolicy.applyLoopDetection(c);
-armExecutionPolicy.applyAgentDefaults(c);
 const stateDir=path.resolve(process.argv[3]);
+// Retire the old 131072 appliance cap once. A later operator choice of that
+// same value must survive restarts. Never remove per-model/per-agent limits.
+const contextDefaultsMarker=path.join(stateDir,'.a100-model-context-defaults-v1');
+const retireContextDefault=process.arch==='arm64' && !fs.existsSync(contextDefaultsMarker);
+if (retireContextDefault) armExecutionPolicy.removeLegacyContextCap(c);
 const openclawRepo=process.env.OPENCLAW_REPO;
 const sta100Root=openclawRepo?path.resolve(path.dirname(openclawRepo)):'';
 if (sta100Root) {
@@ -186,6 +190,7 @@ for (const agent of c.agents.list) if (agent && agent.default===true) delete age
 if (c.meta && typeof c.meta==='object') delete c.meta.migrations;
 if (c.ui && typeof c.ui==='object') delete c.ui.prefs;
 fs.writeFileSync(p,JSON.stringify(c,null,2)+'\n');
+if (retireContextDefault) fs.writeFileSync(contextDefaultsMarker,'1\n',{mode:0o600});
 NODE
 chmod 600 "$CONFIG_PATH"
 

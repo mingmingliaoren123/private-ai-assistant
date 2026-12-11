@@ -1,4 +1,5 @@
 'use strict';
+const i18n=require('./a100-i18n.cjs');
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -82,13 +83,13 @@ function createAgentExecutionPolicy({
       }
       return;
     }
-    state.language = /[\u3400-\u9fff]/.test(String(prompt ?? '')) ? 'zh' : 'en';
+    state.language = i18n.detect(prompt,ctx.A100TaskLanguage);
     state.ctx = ctx;
     state.owner = { agentId: ctx.agentId, sessionKey: ctx.sessionKey };
     const channel = ctx.messageChannel ?? ctx.messageProvider;
     state.interactive = !/:(?:cron):/.test(ctx.sessionKey ?? '') && !ctx.isHeartbeat
       && ctx.bootstrapContextRunKind !== 'heartbeat';
-    if (state.interactive && ['openclaw-weixin', 'wecom-openclaw-plugin', 'feishu', 'whatsapp', 'telegram'].includes(channel) && ctx.messageTo) {
+    if (state.interactive && ['openclaw-weixin', 'wecom', 'feishu', 'whatsapp', 'telegram'].includes(channel) && ctx.messageTo) {
       state.delivery = { cfg: ctx.config, channel, to: ctx.messageTo, accountId: ctx.agentAccountId,
         threadId: ctx.messageThreadId, requesterSessionKey: ctx.sessionKey, mirror: { sessionKey: ctx.sessionKey } };
       const { cfg: _cfg, ...route } = state.delivery;
@@ -113,18 +114,18 @@ function createAgentExecutionPolicy({
     const zh = state?.language === 'zh';
     return {
       progress: zh ? `工具累计耗时已达到 ${Math.floor((state?.time ?? 0) / 1000)} 秒，任务正在继续执行，无需操作。`
-        : `Cumulative tool time has reached ${Math.floor((state?.time ?? 0) / 1000)} seconds. The task is continuing; no action is needed.`,
+        : i18n.format("Cumulative tool time has reached {0} seconds. The task is continuing; no action is needed.",[Math.floor((state?.time ?? 0) / 1000)],state?.language),
       confirm: zh ? '当前操作需要安装或更新软件、工具，可能占用磁盘、内存和网络资源。请确认是否仅允许本次操作；未确认前不会执行。'
-        : 'This operation installs or updates software/tools and may use disk, memory and network resources. Confirm whether to allow this operation once. It will not run without confirmation.',
+        : i18n.translate('This operation installs or updates software/tools and may use disk, memory and network resources. Confirm whether to allow this operation once. It will not run without confirmation.',state?.language),
       denied: zh ? '未获得本次安装或更新操作的确认，操作未执行。可使用已有工具继续任务。'
-        : 'This installation or update was not approved and was not executed. Existing tools may still be used.',
+        : i18n.translate('This installation or update was not approved and was not executed. Existing tools may still be used.',state?.language),
       timeout: zh ? '安装或更新确认已超时，操作未执行。需要时请重新发起。'
-        : 'The installation or update confirmation expired. The operation was not executed. Request it again if needed.',
+        : i18n.translate('The installation or update confirmation expired. The operation was not executed. Request it again if needed.',state?.language),
       unavailable: zh ? '暂时无法取得安装或更新确认，操作未执行。请稍后重试或使用已有工具。'
-        : 'Installation or update confirmation is unavailable. The operation was not executed. Try later or use existing tools.',
-      cancelled: zh ? '任务已取消，本次安装或更新操作未执行。' : 'The task was cancelled. The installation or update was not executed.',
+        : i18n.translate('Installation or update confirmation is unavailable. The operation was not executed. Try later or use existing tools.',state?.language),
+      cancelled: zh ? '任务已取消，本次安装或更新操作未执行。' : i18n.translate('The task was cancelled. The installation or update was not executed.',state?.language),
       changed: zh ? '待确认命令已变化，本次安装或更新操作未执行，请重新发起确认。'
-        : 'The pending command changed. The installation or update was not executed. Request confirmation again.',
+        : i18n.translate('The pending command changed. The installation or update was not executed. Request confirmation again.',state?.language),
     }[kind];
   }
   async function deliver(state, content, id) {
@@ -320,9 +321,9 @@ function createAgentExecutionPolicy({
         if (Object.hasOwn(request, 'decision')) return request.decision === 'allow-once' ? 'allowed' : 'unavailable';
         if (route) {
           const zh = state.language === 'zh';
-          const prompt = text(state, 'confirm') + '\n\n' + (zh ? '待执行命令：\n' : 'Pending command:\n') + params.command
-            + '\n\n' + (zh ? '允许本次操作，请回复：\n' : 'To allow this operation once, reply:\n') + `/approve ${id} allow-once`
-            + '\n' + (zh ? '取消，请回复：\n' : 'To cancel, reply:\n') + `/approve ${id} deny`;
+          const prompt = text(state, 'confirm') + '\n\n' + (zh ? '待执行命令：\n' : i18n.translate('Pending command:\n',state.language)) + params.command
+            + '\n\n' + (zh ? '允许本次操作，请回复：\n' : i18n.translate('To allow this operation once, reply:\n',state.language)) + `/approve ${id} allow-once`
+            + '\n' + (zh ? '取消，请回复：\n' : i18n.translate('To cancel, reply:\n',state.language)) + `/approve ${id} deny`;
           if (!await deliver(state, prompt, 'a100-install:' + id)) return 'unavailable';
         }
         if (finished || signal?.aborted) return 'cancelled';

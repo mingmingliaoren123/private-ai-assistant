@@ -421,6 +421,11 @@ func (s *Service) finalizeWeixinLogin(id string, accountIDs []string) {
 			s.finishLogin(id, "cancelled", "微信通道已停用或绑定会话已取消")
 			return
 		}
+		if isChannelAccountReadinessPending(err) {
+			s.setLoginConnecting(id, "微信授权和配置已保存，正在等待账号连接就绪")
+			go s.continueWeixinAccountReadiness(id, accountIDs)
+			return
+		}
 		s.finishLogin(id, "error", "微信授权和配置已保存，但账号连接未就绪，请检查 Gateway 和通道日志后重试: "+err.Error())
 		return
 	}
@@ -757,9 +762,8 @@ func (s *Service) continueWeixinAccountReadiness(id string, accountIDs []string)
 		s.finishLogin(id, "cancelled", "微信通道已停用，本次绑定收尾已取消")
 		return
 	}
-	// The initial finalizer may have timed out while a targeted stop was still
-	// draining the plugin's long poll. Resume with start/readiness only; do not
-	// stop the account a second time on constrained ARM systems.
+	// The initial connection check may time out on constrained ARM hosts.
+	// Continue with start/readiness only; never stop an already running account.
 	if err := s.activateWeixinAccounts(ctx, accountIDs, nil); err != nil {
 		s.finishLogin(id, "error", "微信授权和配置已保存，但账号在等待时限内未连接就绪，请检查 Gateway 和通道日志后重试")
 		return

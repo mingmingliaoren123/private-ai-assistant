@@ -33,6 +33,7 @@ test('95% hard limit removes Continue, rejects old consent, and recheck restores
           document.getElementById('render').textContent=A100ResourceUI.localizeText(reply.text);
         };
       },{first,lang});
+      await page.addScriptTag({path:new URL('../a100-web/assets/a100-i18n.js',import.meta.url).pathname});
       await page.addScriptTag({path:new URL('./openclaw-runtime/resource-choice-ui.js',import.meta.url).pathname});
       const dialog=page.locator('dialog.a100-resource-dialog');
       await dialog.waitFor({state:'visible'});
@@ -80,6 +81,7 @@ test('running notices render immediately without changing the model stream, run,
             document.getElementById('chat').textContent = this.chatMessages.at(-1).content;
           } });
       }, lang);
+      await page.addScriptTag({path:new URL('../a100-web/assets/a100-i18n.js',import.meta.url).pathname});
       await page.addScriptTag({ path: new URL('./openclaw-runtime/resource-choice-ui.js', import.meta.url).pathname });
       const result = await page.evaluate(lang => {
         const app = document.querySelector('openclaw-app');
@@ -118,6 +120,7 @@ test('resource choice expires without DOM activity, cannot execute, and history 
           chatMessages: [{ role: 'assistant', a100ResourceNotice: { kind: 'choice', lang, token: 'a'.repeat(32), expiresAt: Date.now() + 700, levels: ['disk-warning'], diskPercent: 90 } }],
           handleSendChat: async () => { window.sent++; } });
       }, lang);
+      await page.addScriptTag({path:new URL('../a100-web/assets/a100-i18n.js',import.meta.url).pathname});
       await page.addScriptTag({ path: new URL('./openclaw-runtime/resource-choice-ui.js', import.meta.url).pathname });
       const dialog = page.locator('dialog.a100-resource-dialog');
       await dialog.waitFor({ state: 'visible' });
@@ -170,6 +173,7 @@ test('Chromium resource choices preserve drafts, respect language, defer without
           document.getElementById('render').textContent = reply.text;
         };
       }, { first, lang, originalText });
+      await page.addScriptTag({path:new URL('../a100-web/assets/a100-i18n.js',import.meta.url).pathname});
       await page.addScriptTag({ path: new URL('./openclaw-runtime/resource-choice-ui.js', import.meta.url).pathname });
       const dialog = page.locator('dialog.a100-resource-dialog');
       await dialog.waitFor({ state: 'visible' });
@@ -247,13 +251,15 @@ test('same held task stays dismissed across measurement changes and page reload;
     Object.assign(document.querySelector('openclaw-app'),{tab:'chat',connected:true,sessionKey:'session',settings:{locale:lang},chatMessages:[{role:'assistant',a100ResourceNotice:{kind:'choice',lang,token,expiresAt:Date.now()+600000,levels:['disk-warning'],diskPercent:90}}]});
    },{token,lang});
    await page.goto('http://resource-repeat.test/');await seed('a'.repeat(32));
-   await page.addScriptTag({path:new URL('./openclaw-runtime/resource-choice-ui.js',import.meta.url).pathname});
+   await page.addScriptTag({path:new URL('../a100-web/assets/a100-i18n.js',import.meta.url).pathname});
+      await page.addScriptTag({path:new URL('./openclaw-runtime/resource-choice-ui.js',import.meta.url).pathname});
    await page.locator('dialog').waitFor();
    await page.keyboard.press('Escape');
    await page.evaluate(()=>{const app=document.querySelector('openclaw-app');app.chatMessages[0].a100ResourceNotice.diskPercent=94;document.getElementById('render').textContent='update';});
    await page.waitForTimeout(60);assert.equal(await page.locator('dialog').count(),0);
    await page.reload();await seed('a'.repeat(32));
-   await page.addScriptTag({path:new URL('./openclaw-runtime/resource-choice-ui.js',import.meta.url).pathname});
+   await page.addScriptTag({path:new URL('../a100-web/assets/a100-i18n.js',import.meta.url).pathname});
+      await page.addScriptTag({path:new URL('./openclaw-runtime/resource-choice-ui.js',import.meta.url).pathname});
    await page.waitForFunction(()=>document.querySelector('button')?.textContent.includes('resource choice')||document.querySelector('button')?.textContent.includes('资源选择'));
    assert.equal(await page.locator('dialog').count(),0);
    await page.getByRole('button',{name:lang==='zh'?'查看待执行任务的资源选择':'Review resource choice for held task',exact:true}).click();

@@ -1337,8 +1337,8 @@ type mailAccountSaveRequest struct {
 }
 
 var mailChatAddressPattern = regexp.MustCompile(`(?i)[a-z0-9.!#$%&'*+/=?^_` + "`" + `{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+`)
-var mailChatCredentialPattern = regexp.MustCompile(`(?i)((密码|授权码|password|passcode|authorization[[:space:]]+code)[[:space:]]*(是|为|[:：=])[[:space:]]*)[^[:space:],，。；;]+`)
-var mailChatUsernamePattern = regexp.MustCompile(`(?i)(?:用户名|登录名|username|login)[[:space:]]*(?:是|为|[:：=])?[[:space:]]*([a-z0-9.!#$%&'*+/=?^_` + "`" + `{|}~@-]+)`)
+var mailChatCredentialPattern = regexp.MustCompile(`(?i)((密码|授权码|password|passcode|authorization[[:space:]]+code|mot[[:space:]]+de[[:space:]]+passe|code[[:space:]]+d[’']autorisation)[[:space:]]*(是|为|[:：=])[[:space:]]*)[^[:space:],，。；;]+`)
+var mailChatUsernamePattern = regexp.MustCompile(`(?i)(?:用户名|登录名|username|login|nom[[:space:]]+d[’']utilisateur)[[:space:]]*(?:是|为|[:：=])?[[:space:]]*([a-z0-9.!#$%&'*+/=?^_` + "`" + `{|}~@-]+)`)
 
 const mailSetupCandidateTTL = 20 * time.Minute
 
@@ -1364,7 +1364,7 @@ func mailChatSetupIntent(message string, draft *MailAccount) mailChatIntent {
 		return mailChatIntent{Requested: true, ProviderID: strings.TrimSpace(draft.Provider), Address: address}
 	}
 	hasSetupWord := false
-	for _, word := range []string{"配置", "新增", "添加", "设置", "绑定", "修改", "configure", "setup", "set up", "add account", "mail account", "imap", "smtp"} {
+	for _, word := range []string{"配置", "新增", "添加", "设置", "绑定", "修改", "configure", "setup", "set up", "add account", "mail account", "imap", "smtp", "ajouter", "ajoutez", "configurer", "configurez", "paramétrer", "paramétrez", "associer", "associez"} {
 		if strings.Contains(value, word) {
 			hasSetupWord = true
 			break
@@ -1409,7 +1409,12 @@ func mailChatProviderIDFromText(value string) string {
 func mailChatConfirmationIntent(message string) bool {
 	value := strings.ToLower(strings.TrimSpace(message))
 	value = strings.Trim(value, " ,，。.!！?？;；")
-	for _, negative := range []string{"不添加", "不要添加", "取消添加", "暂不添加", "don't add", "do not add", "cancel"} {
+	for _, phrase := range []string{"confirmer l’ajout", "confirmer l'ajout", "confirmez l’ajout", "confirmez l'ajout", "ajoutez ce compte", "oui"} {
+		if value == phrase {
+			return true
+		}
+	}
+	for _, negative := range []string{"不添加", "不要添加", "取消添加", "暂不添加", "don't add", "do not add", "cancel", "ne pas ajouter", "n’ajoute pas", "n'ajoute pas", "annuler", "annulez", "ne confirme pas", "ne confirmez pas"} {
 		if strings.Contains(value, negative) {
 			return false
 		}
@@ -1436,7 +1441,7 @@ func mailChatSetupEvidence(message string) bool {
 	for _, word := range []string{
 		"配置", "新增", "添加", "设置", "绑定", "邮箱信息", "邮箱账号", "我的邮箱", "用户名", "登录名",
 		"imap", "smtp", "授权码", "密码", "configure", "setup", "set up", "mail account", "username", "login",
-		"authorization code", "password", "passcode",
+		"authorization code", "password", "passcode", "ajouter", "ajoutez", "configurer", "configurez", "paramétrer", "nom d’utilisateur", "nom d'utilisateur", "mot de passe", "code d’autorisation", "code d'autorisation",
 	} {
 		if strings.Contains(value, word) {
 			strongEvidence = true
@@ -1970,6 +1975,9 @@ func (a *businessAPI) mailAgentChatRouter(w http.ResponseWriter, r *http.Request
 			setup["credentialRedacted"] = true
 			setup["text"] = setup["text"].(string) + " 安全凭据不会通过聊天处理，请在账号配置框的安全凭据区域填写。"
 		}
+		if mailChatLanguage(req.Lang) == "fr" {
+			setup["text"] = frenchMailSetupText(setup, safeMessage != req.Message)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"agentId":      "mail_reader",
 			"sessionKey":   "a100-mail-reader",
@@ -1994,10 +2002,11 @@ func (a *businessAPI) mailAgentChatRouter(w http.ResponseWriter, r *http.Request
 	sources := []string{"邮箱"}
 	var allowlist []string
 	if req.InternetSearch {
+		// Source values are protocol fields; translate only the rendered prompt.
 		sources = append(sources, "联网检索")
 		allowlist = req.Allowlist
 	}
-	result, err := a.openClaw.service.SendAgentMessage(r.Context(), orchestrator.AgentMessageInput{AgentID: "mail_reader", Model: req.Model, Message: safeMessage, SessionKey: "a100-mail-reader", Sources: sources, Allowlist: allowlist, Attachments: req.Attachments})
+	result, err := a.openClaw.service.SendAgentMessage(r.Context(), orchestrator.AgentMessageInput{AgentID: "mail_reader", Language: mailChatLanguage(req.Lang), Model: req.Model, Message: safeMessage, SessionKey: "a100-mail-reader", Sources: sources, Allowlist: allowlist, Attachments: req.Attachments})
 	if err != nil {
 		writeOpenClawError(w, err)
 		return
@@ -2982,4 +2991,39 @@ func (a *businessAPI) businessOpenClawRouter(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	writeAPIError(w, 404, "OPENCLAW_ENDPOINT_NOT_FOUND", "OpenClaw 接口不存在")
+}
+
+// Only local system instructions and setup notices are translated. User text,
+// attachment names, account fields and the mail confirmation protocol stay intact.
+func mailChatLanguage(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "fr" || strings.HasPrefix(value, "fr-") {
+		return "fr"
+	}
+	return ""
+}
+
+func frenchMailSetupText(setup map[string]any, redacted bool) string {
+	text := "Les informations du compte e-mail ont été reconnues. "
+	missing, _ := setup["missing"].([]string)
+	if len(missing) > 0 {
+		labels := map[string]string{"IMAP 主机": "serveur IMAP", "SMTP 主机": "serveur SMTP", "邮箱地址": "adresse e-mail", "用户名": "nom d’utilisateur"}
+		translated := make([]string, 0, len(missing))
+		for _, field := range missing {
+			if label, ok := labels[field]; ok {
+				translated = append(translated, label)
+			} else {
+				translated = append(translated, field)
+			}
+		}
+		text += "Les champs reconnus sont préremplis. Informations manquantes : " + strings.Join(translated, ", ") + ". Complétez-les dans le formulaire du compte ou dans le chat."
+	} else if synced, _ := setup["openClawSynced"].(bool); synced {
+		text += "Les paramètres non sensibles sont synchronisés avec A100 et OpenClaw. Saisissez le mot de passe ou le code d’autorisation dans la fenêtre sécurisée, puis testez et enregistrez."
+	} else {
+		text += "Les paramètres non sensibles sont enregistrés dans A100. OpenClaw les lira automatiquement après son rétablissement. Saisissez le mot de passe ou le code d’autorisation dans la fenêtre sécurisée, puis testez et enregistrez."
+	}
+	if redacted {
+		text += " Les identifiants sensibles ne sont pas traités dans le chat. Saisissez-les dans la zone sécurisée du formulaire du compte."
+	}
+	return text
 }

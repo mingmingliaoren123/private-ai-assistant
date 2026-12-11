@@ -7,7 +7,7 @@ import {test} from 'node:test';
 import {execFileSync} from 'node:child_process';
 import policy from './openclaw-runtime/chat-intent-policy.cjs';
 const root=path.resolve(import.meta.dirname,'..');
-const channels=['webchat','openclaw-weixin','feishu','wecom-openclaw-plugin','whatsapp','telegram'];
+const channels=['webchat','openclaw-weixin','feishu','wecom','whatsapp','telegram'];
 const blockedReply={role:'assistant',content:[{type:'text',text:policy.a100WeixinPolicyMessage('中文')}],__openclaw:{beforeAgentRunBlockedReply:{blockedBy:'a100-weixin-policy'}}};
 
 test('current turn excludes envelopes, hooks, old requests and merged orphan text on every channel',()=>{
@@ -158,4 +158,17 @@ for(const arch of ['arm64','amd64'])test(`${arch} release patch migration, execu
  assert.equal(fs.readFileSync(path.join(dir,'dist',selected),'utf8'),patched);
  // Native synchronization and prompt submission code outside the policy stay intact.
  for(const marker of ['installPromptSubmissionLockRelease','if (!skipPromptSubmission) {','flushSessionManagerFile(activeSessionManager); // A100_BLOCKED_ASSISTANT_REPLY_PERSISTED'])assert.equal(patched.includes(marker),original.includes(marker));
+});
+
+test('French safety instructions preserve precise removal, cleanup and quoting boundaries',()=>{
+ for(const channel of channels){
+  for(const prompt of ['Supprime le compte WeChat','Déconnectez WeChat','Dissocier la liaison WeChat'])assert.equal(policy.a100BlocksManagedWeixinRemoval(prompt,channel,[]),true,prompt);
+  for(const prompt of ['Supprimer les fichiers de cache du compte WeChat','Pourquoi supprimer le compte WeChat','Ne supprimez pas le compte WeChat','Expliquez « Supprime le compte WeChat »'])assert.equal(policy.a100BlocksManagedWeixinRemoval(prompt,channel,[]),false,prompt);
+ }
+ const frReply={role:'assistant',content:policy.a100WeixinPolicyMessage('Supprime le compte WeChat')};
+ assert.match(frReply.content,/liaison WeChat/);
+ assert.equal(policy.a100BlocksManagedWeixinRemoval('continuer','feishu',[frReply]),true);
+ assert.equal(policy.a100BlocksManagedWeixinRemoval('bonjour','feishu',[frReply]),false);
+ for(const prompt of ['Mets à jour OpenClaw','Installe la nouvelle version de A100'])assert.equal(policy.a100FrenchRuntimeUpgradeRequest(prompt),true);
+ for(const prompt of ['Comment mettre à jour OpenClaw ?','Mets à jour mon fichier MEMORY.md','« Mets à jour OpenClaw »'])assert.equal(policy.a100FrenchRuntimeUpgradeRequest(prompt),false);
 });

@@ -44,11 +44,11 @@ export async function verifyOtherChannelResults({plugins,pkg,tmp}){
   let cleanups=0;
   try{
    const dispatch=extracted(wecomFile,'async function a100FinishWeComReply(ctx) {','// ============================================================================',{
-    a100Tasks:m,CHANNEL_ID:'wecom-openclaw-plugin',
+    a100Tasks:m,CHANNEL_ID:'wecom',
     getWeComRuntime:()=>({channel:{session:{recordInboundSession:async()=>{}},reply:{dispatchReplyWithBufferedBlockDispatcher:async()=>{if(mode==='dispatch-error')throw Error('dispatch failed');}}}}),
     processTemplateCardsIfNeeded:async()=>null,finishThinkingStream:async()=>{if(mode==='finish-error')throw Error('finish failed');},
    },'routeAndDispatchMessage');
-   await m.run(context('wecom-openclaw-plugin'),{},()=>dispatch({ctxPayload:{},route:{},config:{},account:{},runtime:quiet,state:{hasMediaFailed:mode==='partial-media',hasMedia:mode==='partial-media'},onCleanup:()=>cleanups++}));
+   await m.run(context('wecom'),{},()=>dispatch({ctxPayload:{},route:{},config:{},account:{},runtime:quiet,state:{hasMediaFailed:mode==='partial-media',hasMedia:mode==='partial-media'},onCleanup:()=>cleanups++}));
    assert.equal(m.snapshot().tasks[0].state,mode.endsWith('error')?'failed':'completed',mode);
    if(mode==='partial-media')assert.equal(m.snapshot().tasks[0].partialFailure,true);
    assert.equal(cleanups,1);
@@ -82,7 +82,7 @@ export async function verifyOtherChannelResults({plugins,pkg,tmp}){
  const dispatcherDir=path.join(pkg,'dist');
  const dispatcherFile=fs.readdirSync(dispatcherDir).find(n=>/^reply-dispatcher.types-.*\.js$/.test(n));
  const dispatcherSource=fs.readFileSync(path.join(dispatcherDir,dispatcherFile),'utf8').replace(/^import .*;\n/gm,'').replace(/^export \{.*\};?$/gm,'');
- for(const provider of ['feishu','telegram','whatsapp','wecom-openclaw-plugin','openclaw-weixin','webchat']){
+ for(const provider of ['feishu','telegram','whatsapp','wecom','openclaw-weixin','webchat']){
   for(const mode of ['success','failed','partial','silent','answer-failed-warning-sent','answer-sent-warning-failed','media-only']){
    const m=createTaskManager({file:path.join(tmp,provider+'-native-'+mode+'.json'),setTimer:()=>({}),clearTimer:()=>{},log(){}});m.configure({notify:async()=>true});
    try{

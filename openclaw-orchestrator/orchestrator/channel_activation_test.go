@@ -306,3 +306,23 @@ func TestChannelConfigResetRequiresPersistedMutation(t *testing.T) {
 		})
 	}
 }
+
+func TestWeixinReadinessRequiresConnectedTransport(t *testing.T) {
+	account := map[string]any{"accountId": "wx", "configured": true, "running": true, "lastInboundAt": 12345}
+	status := map[string]any{"channelAccounts": map[string]any{"openclaw-weixin": []any{account}, "feishu": []any{account}}}
+	expected := map[string]bool{"wx": true}
+	if channelAccountsReady(status, "openclaw-weixin", expected) {
+		t.Fatal("running alone incorrectly confirmed WeChat connection")
+	}
+	if !channelAccountsReady(status, "feishu", expected) {
+		t.Fatal("unrelated channel readiness changed")
+	}
+	account["connected"] = true
+	if !channelAccountsReady(status, "openclaw-weixin", expected) {
+		t.Fatal("confirmed transport rejected")
+	}
+	account["lastError"] = "expired"
+	if channelAccountsReady(status, "openclaw-weixin", expected) {
+		t.Fatal("explicit transport error ignored")
+	}
+}

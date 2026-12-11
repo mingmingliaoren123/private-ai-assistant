@@ -1632,7 +1632,15 @@ copy_runtime() {
   install -m 0644 "$ROOT/scripts/openclaw-runtime/arm-execution-policy.cjs" "$RELEASE_DIR/openclaw/scripts/arm-execution-policy.cjs"
   install -m 0644 "$ROOT/scripts/openclaw-runtime/agent-execution-policy.cjs" "$RELEASE_DIR/openclaw/scripts/agent-execution-policy.cjs"
   install -m 0644 "$ROOT/scripts/openclaw-runtime/skill-tool-visibility.cjs" "$RELEASE_DIR/openclaw/scripts/skill-tool-visibility.cjs"
+  node "$ROOT/scripts/build-a100-locales.mjs" --check
+  install -m 0644 "$ROOT/scripts/openclaw-runtime/a100-i18n.cjs" "$RELEASE_DIR/openclaw/scripts/a100-i18n.cjs"
+  mkdir -p "$RELEASE_DIR/openclaw/scripts/locales"
+  for locale_file in fr aliases errors; do
+    install -m 0644 "$ROOT/scripts/openclaw-runtime/locales/$locale_file.json" "$RELEASE_DIR/openclaw/scripts/locales/$locale_file.json"
+  done
+  install -m 0644 "$ROOT/a100-web/assets/a100-i18n.js" "$RELEASE_DIR/openclaw/scripts/a100-i18n.js"
   install -m 0644 "$ROOT/scripts/openclaw-runtime/channel-task-manager.cjs" "$RELEASE_DIR/openclaw/scripts/channel-task-manager.cjs"
+  install -m 0644 "$ROOT/scripts/openclaw-runtime/channel-receive-inbox.cjs" "$RELEASE_DIR/openclaw/scripts/channel-receive-inbox.cjs"
   install -m 0644 "$ROOT/scripts/openclaw-runtime/channel-task-web.cjs" "$RELEASE_DIR/openclaw/scripts/channel-task-web.cjs"
   install -m 0644 "$ROOT/scripts/openclaw-runtime/channel-task-config.cjs" "$RELEASE_DIR/openclaw/scripts/channel-task-config.cjs"
   install -m 0644 "$ROOT/scripts/openclaw-runtime/channel-task-recovery.cjs" "$RELEASE_DIR/openclaw/scripts/channel-task-recovery.cjs"
@@ -1782,6 +1790,7 @@ copy_runtime() {
     printf '%s\n' 'export { hasAnyWhatsAppAuth } from "./dist/auth-presence.js";' > "$preinstalled_channel_dir/whatsapp/auth-presence.js"
   fi
   node "$ROOT/scripts/patch-openclaw-channel-tasks.mjs" "$RELEASE_DIR/openclaw" "$preinstalled_channel_dir"
+  node "$ROOT/scripts/patch-openclaw-french.mjs" "$RELEASE_DIR/openclaw"
   # Regenerate every patched channel fingerprint after all runtime changes so
   # bootstrap installs exactly the bundled source, including recovery fixes.
   for channel_dir in openclaw-weixin whatsapp feishu wecom-openclaw-plugin; do

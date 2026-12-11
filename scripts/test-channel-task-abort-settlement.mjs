@@ -24,7 +24,7 @@ test('unqualified stop commands remain exact, authorized control commands',()=>{
   for(const text of ['请不要停止任务','解释停止任务的含义','“停止任务”','`停止任务`','停止任务\n然后继续','stop tasks'])assert.equal(parseCommand(text),null);
 });
 
-for(const entry of ['openclaw-weixin','feishu','telegram','whatsapp','wecom-openclaw-plugin','web'])test(`${entry}: stop keeps the shared conversation queued until real prompt and abort settlement`,async t=>{
+for(const entry of ['openclaw-weixin','feishu','telegram','whatsapp','wecom','web'])test(`${entry}: stop keeps the shared conversation queued until real prompt and abort settlement`,async t=>{
   const {m,notes,advance}=setup(t),prompt=defer(),abort=defer(),entered=defer(),writes=[];let abortCalls=0;
   const extra=entry==='web'?{A100WebTask:true,A100WebAgent:'main',A100TaskNotify:text=>notes.push(text)}:{Provider:entry};
   m.configure({abort:()=>{abortCalls++;}});

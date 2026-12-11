@@ -2,6 +2,12 @@
 
 适用版本：随应用打包的 OpenClaw 2026.6.8，ARM64 与 X86。
 
+## 上下文窗口
+
+ARM 不再自动设置 `agents.defaults.contextTokens = 131072`，窗口由当前模型配置与 OpenClaw 原生解析决定，不修改模型的 `contextWindow`、输出上限或每个 Agent 的显式限制。取消统一上限不会自动修正已有模型元数据，服务端实际支持范围仍需满足。
+
+ARM 升级后首次初始化，仅删除全局值恰好为 `131072` 的旧应用默认；其他全局值和所有 Agent/模型级配置保留。迁移完成记录在 OpenClaw 状态目录的 `.a100-model-context-defaults-v1`，之后用户主动设置的 `131072` 不再删除。旧配置没有来源标记，无法区分同值的手动设置；需要继续使用该值的设备可在首次迁移后显式设置。X86 不执行这项迁移。模型、会话历史、任务账本及以下压缩保护不变。
+
 ## 默认设置
 
 初始化脚本 `scripts/openclaw-runtime/bootstrap-state.sh` 设置：

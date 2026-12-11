@@ -49,7 +49,7 @@ test('fresh process restores saved input only after user command, with fresh rou
  assert.match(s.notes.at(-1).content,/无需重复提交/);
 });
 test('all five channels and web use authenticated recovery; other peers/accounts/threads cannot restore',async t=>{
- for(const channel of ['feishu','telegram','whatsapp','openclaw-weixin','wecom-openclaw-plugin','webchat']){
+ for(const channel of ['feishu','telegram','whatsapp','openclaw-weixin','wecom','webchat']){
   const s=setup(t),old=s.make(),extra=channel==='webchat'?{Provider:'webchat',A100WebTask:true,A100WebAgent:'main',A100TaskNotify:()=>{}}:{Provider:channel};
   await pending(old,'original',extra);const m=s.make();
   for(const deny of [{SenderId:'other'},{AccountId:'other'},{MessageThreadId:'other'},{CommandAuthorized:false}])await m.run(ctx('恢复任务 1',{...extra,...deny}),{},()=>assert.fail());

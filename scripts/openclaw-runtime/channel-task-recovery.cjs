@@ -1,4 +1,5 @@
 'use strict';
+const i18n=require('./a100-i18n.cjs');
 const fs = require('node:fs');
 // Only message content is replayed. Authorization, routing, callbacks and
 // configuration always come from the new authenticated recovery request.
@@ -15,7 +16,7 @@ function pick(ctx,keys) {
 }
 function snapshot(ctx,text) {
   const content=pick(ctx,CONTENT),route=pick(ctx,ROUTE);
-  route.A100TaskLanguage??=/[\u3400-\u9fff]/.test(text)?'zh':'en';
+  route.A100TaskLanguage??=i18n.detect(text);
   // Consistent fallbacks also support channels that only supply RawBody.
   content.RawBody??=text;content.Body??=text;
   const paths=[...new Set([content.MediaPath,...(Array.isArray(content.MediaPaths)?content.MediaPaths:[])].filter(p=>typeof p==='string'&&p))];

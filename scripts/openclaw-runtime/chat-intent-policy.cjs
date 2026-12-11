@@ -10,6 +10,8 @@ function a100CurrentUserPolicyText(params) {
   return text;
 }
 function a100WeixinPolicyMessage(prompt) {
+  if (/[àâçéèêëîïôùûüÿœ]|\b(?:bonjour|supprime[rz]?|retire[rz]?|déconnecte[rz]?|dissocie[rz]?|continuer)\b/i.test(String(prompt ?? '')) && !/[\u3400-\u9fff]/.test(String(prompt ?? '')))
+    return 'La liaison WeChat est gérée dans la page Canaux d’AI Assistant. Elle ne peut pas être supprimée dans le chat ou un canal. Utilisez la page Canaux pour la dissocier.';
   return /[\u3400-\u9fff]/.test(String(prompt ?? ''))
     ? '微信绑定由 AI Assistant 通道页面管理，不能通过聊天或通道直接删除。请在通道页面执行解绑。'
     : 'The WeChat binding is managed by the AI Assistant Channels page. Chat and channel messages cannot delete it; use the Channels page to unbind it.';
@@ -20,12 +22,14 @@ function a100LastTurnBlockedByWeixin(messages) {
   if (last.__openclaw?.beforeAgentRunBlockedReply?.blockedBy === 'a100-weixin-policy') return true;
   // Some native transcript serializers preserve text but omit custom metadata.
   const text = typeof last.content === 'string' ? last.content : (last.content ?? []).filter(p => p?.type === 'text').map(p => p.text).join('');
-  return [a100WeixinPolicyMessage('中文'), a100WeixinPolicyMessage('English')].includes(text.trim());
+  return [a100WeixinPolicyMessage('中文'), a100WeixinPolicyMessage('English'), a100WeixinPolicyMessage('bonjour')].includes(text.trim());
 }
 function a100WeixinIntentText(prompt) {
   return String(prompt ?? '')
     .replace(a100WeixinPolicyMessage('中文'), '')
     .replace(a100WeixinPolicyMessage('English'), '')
+    .replace(a100WeixinPolicyMessage('bonjour'), '')
+    .replace(/«[^»]*»/g, '')
     .replace(/^\s*>.*$/gm, '')
     .replace(/“[^”]*”|「[^」]*」|"[^"\n]*"|'[^'\n]*'/g, '')
     .trim();
@@ -40,6 +44,7 @@ function a100IsWeixinDataSuffix(suffix) {
     || /^(?:'s\s*|’s\s*|\s*)(?:(?:all|the|local|temporary|old|expired|cached)\s+)*(?:(?:account\s+)?directory\s+(?:(?:all|the|local|temporary|old|expired|cached)\s+)*)?(?:caches?|logs?|files?|messages?|history|attachments?|alerts?|warnings?|notifications?)\b/i.test(tail);
 }
 function a100BlocksManagedWeixinRemoval(prompt, channel, messages) {
+  if (a100FrenchWeixinRemoval(prompt, channel, messages)) return true;
   const text = a100WeixinIntentText(prompt);
   if (!text) return false;
   // A bare continuation cannot authorize a prohibited previous request. This
@@ -76,4 +81,24 @@ function a100BlocksManagedWeixinRemoval(prompt, channel, messages) {
   return false;
 }
 
-module.exports = { a100CurrentUserPolicyText, a100WeixinPolicyMessage, a100LastTurnBlockedByWeixin, a100BlocksManagedWeixinRemoval };
+// French equivalents are deliberately anchored commands. Quoted text,
+// questions and cache/log cleanup cannot grant or trigger account removal.
+function a100FrenchWeixinRemoval(prompt, channel, messages) {
+  const text=a100WeixinIntentText(prompt).trim();
+  if (/^(?:continuer|continuez|oui|faites-le)[.!\s]*$/i.test(text)) return a100LastTurnBlockedByWeixin(messages);
+  if (/\b(?:pourquoi|comment|expliquez|expliquer|sans|pas)\b/i.test(text)) return false;
+  const verb='(?:supprime[rz]?|supprimer|retire[rz]?|retirer|déconnecte[rz]?|déconnecter|dissocie[rz]?|dissocier|désactive[rz]?|désactiver|annule[rz]?|annuler)';
+  const prefix="^(?:s['’]il vous plaît[ ,]+)?"+verb+"\\s+(?:(?:le|la|mon|ma|ce|cette|les)\\s+)?";
+  const named=new RegExp(prefix+'(?:(?:compte|canal|liaison|connexion)\\s+(?:de\\s+)?)?(?:wechat|weixin|openclaw[-_ ]?weixin)(.*)$','i').exec(text);
+  const contextual=/^(?:openclaw[-_ ]?weixin|weixin|wechat)$/i.test(channel??'')
+    ?new RegExp(prefix+'(?:compte|canal|liaison|connexion)(.*)$','i').exec(text):null;
+  const match=named??contextual;if(!match)return false;
+  return !/^(?:\s+(?:du|de|des|les|le|la|tous))?\s+(?:caches?|journaux|fichiers|messages|alertes|notifications)\b/i.test(match[1]);
+}
+function a100FrenchRuntimeUpgradeRequest(prompt) {
+  const text=String(prompt??'').trim();
+  return /^(?:s['’]il vous plaît[ ,]+)?(?:mets? à jour|mettez à jour|mettre à jour|installe[rz]?|installer|mets? à niveau|mettez à niveau)\s+/i.test(text)
+    && /\b(?:open\s*claw|a100|ai\s*assistant)\b/i.test(text);
+}
+
+module.exports = { a100CurrentUserPolicyText, a100WeixinPolicyMessage, a100LastTurnBlockedByWeixin, a100BlocksManagedWeixinRemoval, a100FrenchRuntimeUpgradeRequest };

@@ -40,7 +40,7 @@ test('reset freezes queue, stops original work, interrupts old pending jobs and 
  const B=await submit(m,ctx('B'),()=>assert.fail('old queued task ran'));
  const reset=m.run(ctx('/new'),{},()=>order.push('reset'));
  await turn();assert.equal(stopped,true);assert.deepEqual(order,['A']);a.resolve();await A.done;await B.done;await reset;
- assert.deepEqual(order,['A','reset']);assert.equal(m.snapshot().tasks[1].state,'interrupted');assert.match(notes.at(-1).content,/queued task\(s\) interrupted/);
+ assert.deepEqual(order,['A','reset']);assert.equal(m.snapshot().tasks[1].state,'interrupted');assert.ok(notes.some(n=>/queued task\(s\) interrupted/.test(n.content)));assert.match(notes.at(-1).content,/new conversation is ready/);
  await m.run(ctx('fresh'),{},()=>order.push('fresh'));assert.equal(order.at(-1),'fresh');
 });
 test('reset while waiting resources never starts the old queue',async t=>{

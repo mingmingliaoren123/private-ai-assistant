@@ -296,3 +296,54 @@ func TestRequestLogRecordsAPIErrorCodeWithoutResponseMessage(t *testing.T) {
 		t.Fatalf("log entry exposed an API error message: %q", entry)
 	}
 }
+
+func TestFrenchDashboardLocaleAndMailSetup(t *testing.T) {
+	if got := dashboardEntryURL("http://127.0.0.1:18789/", "fr"); got != "http://127.0.0.1:18789/chat?session=agent%3Amain%3Amain&lang=fr" {
+		t.Fatal(got)
+	}
+	if got := mailChatLanguage("fr-FR"); got != "fr" {
+		t.Fatal(got)
+	}
+	for _, lang := range []string{"en", "zh", "invalid"} {
+		if mailChatLanguage(lang) != "" {
+			t.Fatal(lang)
+		}
+	}
+	for _, synced := range []bool{true, false} {
+		message := frenchMailSetupText(map[string]any{"missing": []string{}, "openClawSynced": synced}, true)
+		if !strings.Contains(message, "identifiants") || !strings.Contains(message, "A100") {
+			t.Fatal(message)
+		}
+	}
+	message := frenchMailSetupText(map[string]any{"missing": []string{"IMAP 主机", "邮箱地址"}}, false)
+	if strings.Contains(message, "主机") || !strings.Contains(message, "adresse e-mail") {
+		t.Fatal(message)
+	}
+	for _, message := range []string{"mot de passe: sample-secret", "code d’autorisation=sample-secret"} {
+		if strings.Contains(redactMailChatMessage(message), "sample-secret") {
+			t.Fatal("French credential was not redacted")
+		}
+	}
+}
+
+func TestFrenchMailSetupUsesExistingExplicitConfirmation(t *testing.T) {
+	for _, message := range []string{"Ajoutez mon compte Gmail alice@example.com", "Configurer Gmail alice@example.com"} {
+		intent := mailChatSetupIntent(message, nil)
+		if !intent.Requested || intent.ProviderID != "gmail" || intent.Address != "alice@example.com" {
+			t.Fatalf("French setup not recognized: %+v", intent)
+		}
+	}
+	for _, message := range []string{"oui", "confirmez l’ajout", "ajoutez ce compte"} {
+		if !mailChatConfirmationIntent(message) {
+			t.Fatal(message)
+		}
+	}
+	for _, message := range []string{"ne confirmez pas l’ajout", "n’ajoute pas ce compte", "pourquoi confirmer l’ajout ?"} {
+		if mailChatConfirmationIntent(message) {
+			t.Fatal(message)
+		}
+	}
+	if intent := mailChatSetupIntent("Envoyez un e-mail à alice@example.com", nil); intent.Requested {
+		t.Fatal("send request treated as account setup")
+	}
+}

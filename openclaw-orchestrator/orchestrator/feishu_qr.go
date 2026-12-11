@@ -591,7 +591,7 @@ func (s *Service) waitForChannelAccountsReadyWithPluginCheck(ctx context.Context
 			// Configuration plus a running process is useful fallback evidence for
 			// slow channels, but cannot replace authenticated connection evidence
 			// for WeCom or a QR-bound Feishu account.
-			provisioned := channel != "wecom" && binding == nil && time.Since(startedAt) >= 10*time.Second && channelAccountsProvisioned(status, channel, expected)
+			provisioned := channel != "wecom" && channel != "openclaw-weixin" && binding == nil && time.Since(startedAt) >= 10*time.Second && channelAccountsProvisioned(status, channel, expected)
 			if provisionedEvidence.observe(provisioned, identity) {
 				return nil
 			}
@@ -719,10 +719,9 @@ func channelAccountsReady(status map[string]any, channel string, expected map[st
 		if !expected[accountID] {
 			continue
 		}
-		if channel == "wecom" {
-			// The WeCom plugin sets connected only after its SDK emits the
-			// authenticated event. `running` alone merely means the connection
-			// task started and must never validate arbitrary credentials.
+		if channel == "wecom" || channel == "openclaw-weixin" {
+			// WeCom authenticates through its SDK; WeChat confirms a successful
+			// long poll. A running task alone is not connection evidence.
 			connected, _ := account["connected"].(bool)
 			if !connected {
 				continue

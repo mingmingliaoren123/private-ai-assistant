@@ -38,7 +38,7 @@ test('bulk hint appears only for the current owner with pending recovery',async 
  await n.run(ctx('查看任务',{SenderId:'other'}),{},()=>assert.fail());assert.doesNotMatch(s.notes.at(-1),/恢复所有待恢复任务/);
  await n.run(ctx('恢复所有待恢复任务'),{},()=>{});await turn();await n.run(ctx('查看任务'),{},()=>assert.fail());assert.doesNotMatch(s.notes.at(-1),/恢复所有待恢复任务/);
 });
-for(const provider of ['feishu','telegram','whatsapp','openclaw-weixin','wecom-openclaw-plugin','webchat'])test(`${provider}: one command queues all in original order without waiting for work`,async t=>{
+for(const provider of ['feishu','telegram','whatsapp','openclaw-weixin','wecom','webchat'])test(`${provider}: one command queues all in original order without waiting for work`,async t=>{
  const s=setup(t),extra=provider==='webchat'?{Provider:provider,A100WebTask:true,A100WebAgent:'main',A100TaskNotify:message=>s.notes.push(message)}:{Provider:provider};
  await seed(s,[{text:'original one',extra},{text:'original two',extra},{text:'original three',extra}]);const m=s.make(),hold=defer(),order=[];
  const command=ctx('恢复所有待恢复任务',extra);

@@ -352,6 +352,7 @@ type Agent struct {
 }
 
 type AgentMessageInput struct {
+	Language    string
 	AgentID     string
 	Model       string
 	Message     string
@@ -3399,6 +3400,42 @@ func (s *Service) agentMessageModelOverride(model string) string {
 }
 
 func buildAgentMessage(input AgentMessageInput) string {
+	if input.Language == "fr" {
+		var builder strings.Builder
+		builder.WriteString("[Contraintes de sources A100 Private AI Assistant]\nRépondez en français. Catégories de sources autorisées : ")
+		// Keep validated source identifiers independent of display language.
+		sourceLabels := map[string]string{
+			"本地业务数据库":   "base de données métier locale",
+			"客户私有知识库":   "base de connaissances privée du client",
+			"Agent 知识库": "base de connaissances de l’agent",
+			"联网检索":      "recherche en ligne",
+			"邮箱":        "e-mail",
+		}
+		labels := make([]string, len(input.Sources))
+		for i, source := range input.Sources {
+			labels[i] = sourceLabels[source]
+			if labels[i] == "" {
+				labels[i] = source
+			}
+		}
+		builder.WriteString(strings.Join(labels, ", "))
+		if len(input.Allowlist) > 0 {
+			builder.WriteString("\nLa recherche en ligne est limitée aux domaines suivants : ")
+			builder.WriteString(strings.Join(input.Allowlist, ", "))
+		}
+		if len(input.Attachments) > 0 {
+			builder.WriteString("\nPièces jointes enregistrées localement par l’application : utilisez les outils de lecture disponibles. Si un fichier est inaccessible, signalez-le ; ne prétendez pas l’avoir lu.")
+			for _, attachment := range input.Attachments {
+				builder.WriteString("\n- " + attachment.Name + " | " + attachment.Path)
+				if attachment.Mime != "" {
+					builder.WriteString(" | " + attachment.Mime)
+				}
+			}
+		}
+		builder.WriteString("\nDistinguez les sources factuelles. Si une source autorisée est inaccessible, indiquez-le ; ne prétendez pas l’avoir consultée.\n\n[Message utilisateur]\n")
+		builder.WriteString(input.Message)
+		return builder.String()
+	}
 	var builder strings.Builder
 	builder.WriteString("[A100 Private AI Assistant 本次来源约束]\n允许来源类别：")
 	builder.WriteString(strings.Join(input.Sources, "、"))

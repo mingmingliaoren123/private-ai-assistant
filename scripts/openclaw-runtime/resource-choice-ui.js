@@ -1,6 +1,7 @@
 /* A100 resource choices: use the Control UI's native chat sender and history. */
 (() => {
   'use strict';
+  const i18n=globalThis.A100I18n;
   const pattern = /\[A100_RESOURCE:([A-Za-z0-9_\s-]+)\]/;
   const markerPattern = /\[A100_RESOURCE:[^\]]*(?:\]|$)/g;
   function decode(text) {
@@ -16,10 +17,9 @@
     } catch { return null; }
   }
   function lang(fallback = 'en') {
-    const url = new URL(location.href), explicit = url.searchParams.get('lang');
-    if (explicit === 'zh' || explicit === 'en') return explicit;
-    const locale = document.querySelector('openclaw-app')?.settings?.locale;
-    return locale ? (/^zh/i.test(locale) ? 'zh' : 'en') : fallback;
+    const locale = i18n.normalize(document.querySelector('openclaw-app')?.settings?.locale);
+    if (locale) return locale;
+    return i18n.normalize(new URL(location.href).searchParams.get('lang')) || fallback;
   }
   function describe(data) {
     const zh = lang(data.lang) === 'zh', lines = [];
@@ -30,66 +30,66 @@
       const available = Number.isFinite(data.availableMB) ? Math.max(0, Math.floor(data.availableMB)) : null;
       const minimum = Number.isFinite(data.minimumAvailableMB) ? Math.max(0, Math.floor(data.minimumAvailableMB)) : null;
       let memory = current === null
-        ? (zh ? '设备内存资源偏高' : 'Device memory resources are high')
-        : (zh ? `内存使用率 ${current}%` : `Memory usage is ${current}%`);
+        ? (zh ? '设备内存资源偏高' : i18n.translate('Device memory resources are high',lang(data.lang)))
+        : (zh ? `内存使用率 ${current}%` : i18n.format("Memory usage is {0}%",[current],lang(data.lang)));
       if (warning !== null && critical !== null) memory += zh
         ? `（提醒阈值 ${warning}%，确认阈值 ${critical}%）`
-        : ` (warning at ${warning}%, confirmation at ${critical}%)`;
-      if (available !== null) memory += zh ? `；可用内存 ${available} MB` : `; available memory is ${available} MB`;
+        : i18n.format(" (warning at {0}%, confirmation at {1}%)",[warning,critical],lang(data.lang));
+      if (available !== null) memory += zh ? `；可用内存 ${available} MB` : i18n.format("; available memory is {0} MB",[available],lang(data.lang));
       if (available !== null && minimum !== null) memory += zh
-        ? `（确认阈值 <${minimum} MB）` : ` (confirmation below ${minimum} MB)`;
+        ? `（确认阈值 <${minimum} MB）` : i18n.format(" (confirmation below {0} MB)",[minimum],lang(data.lang));
       lines.push(memory + (zh ? '。' : '.'));
     }
     if (data.levels?.includes('disk-warning')) {
       const current = Number.isFinite(data.diskPercent) ? Math.round(data.diskPercent) : null;
       const warning = Number.isFinite(data.diskWarningPercent) ? Math.round(data.diskWarningPercent) : null;
-      let disk = current === null ? (zh ? '应用数据所在分区可用空间偏低' : 'The application data filesystem has low free space')
-        : (zh ? `数据分区已使用 ${current}%` : `Data partition usage: ${current}%`);
-      if (warning !== null) disk += zh ? `（提醒阈值 ${warning}%）` : ` (warning at ${warning}%)`;
+      let disk = current === null ? (zh ? '应用数据所在分区可用空间偏低' : i18n.translate('The application data filesystem has low free space',lang(data.lang)))
+        : (zh ? `数据分区已使用 ${current}%` : i18n.format("Data partition usage: {0}%",[current],lang(data.lang)));
+      if (warning !== null) disk += zh ? `（提醒阈值 ${warning}%）` : i18n.format(" (warning at {0}%)",[warning],lang(data.lang));
       lines.push(disk + (zh ? '。' : '.'));
     }
     const messages = {
-      blocked: zh ? '已达到资源强制限制，任务尚未执行，不能继续放行。请先清理资源，再选择“重新检测”。' : 'The resource hard limit has been reached. The task has not run and cannot be approved to continue. Free up resources, then select “Recheck”.',
-      choice: zh ? '任务尚未开始，继续可能导致任务失败或系统无响应。' : 'The task has not started. Continuing may cause task failure or make the system unresponsive.',
-      deferred: zh ? '任务尚未执行。请自行清理资源，再选择“重新检测”。' : 'The task has not run. Free resources yourself, then select “Recheck”.',
-      notice: zh ? '资源使用偏高，当前任务继续执行。' : 'Resource usage is high. The current task will continue.',
-      expired: zh ? '待执行任务已过期或已被处理。请重新发送原任务；未自动执行。' : 'The held task has expired or has already been handled. Send the original task again; it was not started automatically.',
-      full: zh ? '待确认任务数量已达到上限，本任务尚未执行。请清理资源后重新发送任务。' : 'The pending confirmation limit has been reached. This task has not run. Free resources and send it again.',
-      oversized: zh ? '任务或附件超过暂存上限，本任务尚未执行。请先清理资源，再重新发送原任务及附件。' : 'The task or attachments exceed the holding limit. This task has not run. Free resources, then resend the original task and attachments.',
-      busy: zh ? '该任务已在处理中，请勿重复提交。' : 'This task is already being processed. Do not submit it again.',
-      replaced: zh ? '此前暂存的未执行任务已由本次新任务替换，旧任务不会执行。' : 'This new task has replaced the previously held task. The previous task will not run.',
-      resumed: zh ? '已确认，正在执行此前暂存的原任务；无需重复发送。' : 'Confirmed. Starting the original held task; do not send it again.',
-      handled: zh ? '此前任务已确认执行，请勿重复提交。可查看原任务的执行结果；如需新任务，请发送具体任务内容。' : 'The previous task was already accepted for execution. Do not submit it again. Check its result, or send the details of a new task.',
+      blocked: zh ? '已达到资源强制限制，任务尚未执行，不能继续放行。请先清理资源，再选择“重新检测”。' : i18n.translate('The resource hard limit has been reached. The task has not run and cannot be approved to continue. Free up resources, then select “Recheck”.',lang(data.lang)),
+      choice: zh ? '任务尚未开始，继续可能导致任务失败或系统无响应。' : i18n.translate('The task has not started. Continuing may cause task failure or make the system unresponsive.',lang(data.lang)),
+      deferred: zh ? '任务尚未执行。请自行清理资源，再选择“重新检测”。' : i18n.translate('The task has not run. Free resources yourself, then select “Recheck”.',lang(data.lang)),
+      notice: zh ? '资源使用偏高，当前任务继续执行。' : i18n.translate('Resource usage is high. The current task will continue.',lang(data.lang)),
+      expired: zh ? '待执行任务已过期或已被处理。请重新发送原任务；未自动执行。' : i18n.translate('The held task has expired or has already been handled. Send the original task again; it was not started automatically.',lang(data.lang)),
+      full: zh ? '待确认任务数量已达到上限，本任务尚未执行。请清理资源后重新发送任务。' : i18n.translate('The pending confirmation limit has been reached. This task has not run. Free resources and send it again.',lang(data.lang)),
+      oversized: zh ? '任务或附件超过暂存上限，本任务尚未执行。请先清理资源，再重新发送原任务及附件。' : i18n.translate('The task or attachments exceed the holding limit. This task has not run. Free resources, then resend the original task and attachments.',lang(data.lang)),
+      busy: zh ? '该任务已在处理中，请勿重复提交。' : i18n.translate('This task is already being processed. Do not submit it again.',lang(data.lang)),
+      replaced: zh ? '此前暂存的未执行任务已由本次新任务替换，旧任务不会执行。' : i18n.translate('This new task has replaced the previously held task. The previous task will not run.',lang(data.lang)),
+      resumed: zh ? '已确认，正在执行此前暂存的原任务；无需重复发送。' : i18n.translate('Confirmed. Starting the original held task; do not send it again.',lang(data.lang)),
+      handled: zh ? '此前任务已确认执行，请勿重复提交。可查看原任务的执行结果；如需新任务，请发送具体任务内容。' : i18n.translate('The previous task was already accepted for execution. Do not submit it again. Check its result, or send the details of a new task.',lang(data.lang)),
     };
     if (data.kind === 'choice' && data.reason === 'reading-unavailable') messages.choice = zh
       ? '暂时无法确认资源是否恢复，原任务尚未执行。请稍后重新检测，或明确选择了解风险后继续。'
-      : 'Resource recovery could not be confirmed. The original task has not run. Recheck later, or explicitly accept the risk and continue.';
+      : i18n.translate('Resource recovery could not be confirmed. The original task has not run. Recheck later, or explicitly accept the risk and continue.',lang(data.lang));
     lines.push(messages[data.kind]);
     if (data.reason === 'replaced') lines.push(messages.replaced);
     if (data.reason === 'replacement-too-large') lines.push(zh
       ? '新消息或附件超过暂存上限，未替换此前任务；下方选择仍对应此前暂存的原任务。'
-      : 'The new message or attachments exceed the holding limit. The previous task is retained; these choices still apply to that original task.');
+      : i18n.translate('The new message or attachments exceed the holding limit. The previous task is retained; these choices still apply to that original task.',lang(data.lang)));
     if (data.reason === 'unrecognized-choice') lines.push(zh
       ? '未识别本次选择，原任务仍保留，尚未执行。请重新选择。'
-      : 'The choice was not recognized. The original task is retained and has not run. Choose again.');
+      : i18n.translate('The choice was not recognized. The original task is retained and has not run. Choose again.',lang(data.lang)));
     if (data.reason === 'still-high') lines.push(zh
       ? '重新检测后资源仍未恢复，原任务尚未执行。'
-      : 'Resources are still low after rechecking. The original task has not run.');
+      : i18n.translate('Resources are still low after rechecking. The original task has not run.',lang(data.lang)));
     if (Number.isFinite(data.expiresAt)) {
       const remaining = data.expiresAt - Date.now();
       const minutes = Math.max(1, Math.ceil(remaining / 60000));
       lines.push(remaining > 0
-        ? (zh ? `请在 ${minutes} 分钟内选择：` : `Choose within ${minutes} minute${minutes === 1 ? '' : 's'}:`)
-        : (zh ? '选择已过期，请重新发送原任务。' : 'This choice has expired. Resend the original task.'));
+        ? (zh ? `请在 ${minutes} 分钟内选择：` : i18n.format("Choose within {0} minute{1}:",[minutes,minutes === 1 ? '' : 's'],lang(data.lang)))
+        : (zh ? '选择已过期，请重新发送原任务。' : i18n.translate('This choice has expired. Resend the original task.',lang(data.lang))));
     }
     if (data.kind === 'blocked') lines.push(zh
       ? `强制限制阈值：运行内存 ${data.memoryHardLimitPercent}%，数据分区 ${data.diskHardLimitPercent}%。`
-      : `Hard limits: memory ${data.memoryHardLimitPercent}%, data partition ${data.diskHardLimitPercent}%.`);
+      : i18n.format("Hard limits: memory {0}%, data partition {1}%.",[data.memoryHardLimitPercent,data.diskHardLimitPercent],lang(data.lang)));
     let text = (data.kind === 'resumed' ? '✅ ' : '⚠️ ') + lines.join('\n\n');
     if (data.token && Number.isFinite(data.expiresAt) && data.expiresAt > Date.now()) text += (data.kind === 'blocked' ? '' : zh
-      ? '\n- 继续执行：接受风险，执行原任务。' : '\n- Continue: accept the risk and run the original task.') + (zh
+      ? '\n- 继续执行：接受风险，执行原任务。' : i18n.translate('\n- Continue: accept the risk and run the original task.',lang(data.lang))) + (zh
       ? '\n- 先清理：暂不执行，请自行清理资源后再来重试任务。\n- 重新检测：清理后检测，资源恢复才执行。'
-      : '\n- Clean up first: do not run the task yet. Free up resources yourself, then retry the task.\n- Recheck: check after cleanup; run only once resources recover.');
+      : i18n.translate('\n- Clean up first: do not run the task yet. Free up resources yourself, then retry the task.\n- Recheck: check after cleanup; run only once resources recover.',lang(data.lang)));
     return text;
   }
   function localizeText(text) {
@@ -210,7 +210,7 @@
       if (reopen?.dataset.key === key && reopen.isConnected) return;
       clearReopen();
       reopen = document.createElement('button'); reopen.type = 'button'; reopen.className = 'btn'; reopen.dataset.key = key;
-      reopen.textContent = lang(choice.lang) === 'zh' ? '查看待执行任务的资源选择' : 'Review resource choice for held task';
+      reopen.textContent = lang(choice.lang) === 'zh' ? '查看待执行任务的资源选择' : i18n.translate('Review resource choice for held task',lang(choice.lang));
       reopen.style.cssText = 'position:fixed;right:24px;bottom:24px;z-index:1000;max-width:90vw;';
       reopen.addEventListener('click', () => { dismissed.delete(choiceKey); clearReopen(); schedule(); });
       document.body.append(reopen);
@@ -224,7 +224,7 @@
         dialog.querySelectorAll('[data-resource-action]').forEach(button => { button.disabled = true; });
         dialog.querySelector('[role="alert"]').textContent = lang(choice.lang) === 'zh'
           ? '选择已过期，请重新发送原任务；未自动执行。'
-          : 'This choice has expired. Resend the original task; it was not started automatically.';
+          : i18n.translate('This choice has expired. Resend the original task; it was not started automatically.',lang(choice.lang));
       }
       return;
     }
@@ -237,14 +237,14 @@
     dialog.className = 'a100-resource-dialog';
     dialog.style.cssText = 'max-width:560px;width:calc(100% - 48px);padding:24px;border:1px solid #9b8548;border-radius:12px;background:var(--bg,#fff);color:var(--text,#222);box-shadow:0 16px 64px #0005;';
     const title = document.createElement('h3');
-    title.textContent = zh ? '设备资源提醒' : 'Device resource warning';
+    title.textContent = zh ? '设备资源提醒' : i18n.translate('Device resource warning',lang(choice.lang));
     const content = document.createElement('p'); content.dataset.resourceDescription = ''; content.textContent = describe(choice); content.style.cssText = 'line-height:1.65;white-space:pre-line';
     const actions = document.createElement('div'); actions.style.cssText = 'display:flex;gap:10px;flex-wrap:wrap;margin-top:20px';
     const error = document.createElement('p'); error.setAttribute('role', 'alert');
     for (const [action, label] of [
-      ['CONTINUE', zh ? '继续执行' : 'Continue'],
-      ['DEFER', zh ? '先清理' : 'Clean up first'],
-      ['RECHECK', zh ? '重新检测' : 'Recheck'],
+      ['CONTINUE', zh ? '继续执行' : i18n.translate('Continue',lang(choice.lang))],
+      ['DEFER', zh ? '先清理' : i18n.translate('Clean up first',lang(choice.lang))],
+      ['RECHECK', zh ? '重新检测' : i18n.translate('Recheck',lang(choice.lang))],
     ]) {
       if (choice.kind === 'blocked' && action === 'CONTINUE') continue;
       const button = document.createElement('button'); button.type = 'button'; button.className = 'btn'; button.textContent = label;
@@ -252,10 +252,10 @@
       button.disabled = expired;
       button.addEventListener('click', async () => {
         if (choice.expiresAt <= Date.now()) {
-          error.textContent = zh ? '选择已过期，请重新发送原任务；未自动执行。' : 'This choice has expired. Resend the original task; it was not started automatically.'; return;
+          error.textContent = zh ? '选择已过期，请重新发送原任务；未自动执行。' : i18n.translate('This choice has expired. Resend the original task; it was not started automatically.',lang(choice.lang)); return;
         }
         if (app.sessionKey !== session || !app.connected || app.chatSending || app.chatRunId) {
-          error.textContent = zh ? '请等待当前操作完成或重新检测；尚未启动任务。' : 'Wait for the current operation or recheck. The task has not started.'; return;
+          error.textContent = zh ? '请等待当前操作完成或重新检测；尚未启动任务。' : i18n.translate('Wait for the current operation or recheck. The task has not started.',lang(choice.lang)); return;
         }
         actions.querySelectorAll('button').forEach(node => { node.disabled = true; });
         try {
@@ -265,14 +265,14 @@
           dismissed.add(choiceKey); close();
           if (dismissed.size > 128) dismissed = new Set([choiceKey]);
         } catch {
-          error.textContent = zh ? '选择提交未确认，请重试；不会自动重复执行任务。' : 'The choice was not confirmed. Retry; the task will not be repeated automatically.';
+          error.textContent = zh ? '选择提交未确认，请重试；不会自动重复执行任务。' : i18n.translate('The choice was not confirmed. Retry; the task will not be repeated automatically.',lang(choice.lang));
           actions.querySelectorAll('button').forEach(node => { node.disabled = false; });
         }
       });
       actions.append(button);
     }
     dialog.append(title, content, actions, error);
-    if (expired) error.textContent = zh ? '选择已过期，请重新发送原任务；未自动执行。' : 'This choice has expired. Resend the original task; it was not started automatically.';
+    if (expired) error.textContent = zh ? '选择已过期，请重新发送原任务；未自动执行。' : i18n.translate('This choice has expired. Resend the original task; it was not started automatically.',lang(choice.lang));
     dialog.addEventListener('cancel', () => { dismissed.add(choiceKey); schedule(); });
     document.body.append(dialog); dialog.showModal();
   }

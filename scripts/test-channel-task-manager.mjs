@@ -74,7 +74,7 @@ test('duplicate delivery, bounded queue, failure and notification failure never 
  assert.equal(m.snapshot().tasks[1].state,'failed');
 });
 test('identical queued text is accepted once across five channels and replay remains deduplicated after completion',async t=>{
- for(const Provider of ['feishu','telegram','whatsapp','openclaw-weixin','wecom-openclaw-plugin']){
+ for(const Provider of ['feishu','telegram','whatsapp','openclaw-weixin','wecom']){
   const {manager:m,notes}=setup(t,{maxQueued:1}),hold=deferred();let calls=0;
   const A=await submit(m,ctx('blocking',{Provider}),()=>hold.promise);
   const B=await submit(m,ctx('查询深圳天气',{Provider}),()=>{calls++;});
@@ -224,7 +224,7 @@ test('cancel before acknowledgement completes cannot execute; failed writes fail
  assert.equal(m.snapshot().tasks.length,2);
 });
 test('all five channels handle authenticated controls with account/thread isolation',async t=>{
- for(const channel of ['feishu','telegram','whatsapp','openclaw-weixin','wecom-openclaw-plugin']){
+ for(const channel of ['feishu','telegram','whatsapp','openclaw-weixin','wecom']){
   const {manager:m,notes}=setup(t);const a=deferred();
   const A=await submit(m,ctx('Task A',{Provider:channel}),()=>a.promise);
   await m.run(ctx('查看任务',{Provider:channel,MessageThreadId:'other'}),{},()=>assert.fail());assert.match(notes.at(-1).content,/没有待处理任务/);

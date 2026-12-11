@@ -122,7 +122,7 @@ test('history only appears on request and indexed deletion cannot fall back to a
  await s.send('删除任务记录1');assert.equal(s.m.snapshot().tasks.length,1);assert.equal(s.m.snapshot().tasks[0].request,undefined);assert.equal(s.m.snapshot().tasks[0].summary,'first');
 });
 test('history navigation remains read-only and bypasses active work across all channels and web chat', {timeout:5000}, async t=>{
- const surfaces=['feishu','telegram','whatsapp','openclaw-weixin','wecom-openclaw-plugin','webchat'];
+ const surfaces=['feishu','telegram','whatsapp','openclaw-weixin','wecom','webchat'];
  for(const Provider of surfaces){
   const s=setup(t),extra={Provider,...(Provider==='webchat'?{A100WebTask:true,A100WebAgent:'main'}:{})};
   for(let i=1;i<=12;i++){await s.send(`历史示例${i}`,()=>{},extra);s.advance(1);}

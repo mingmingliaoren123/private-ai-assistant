@@ -1,3 +1,4 @@
+import {copyLocales} from './test-support/copy-locales.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -42,7 +43,7 @@ function data(reply) { return JSON.parse(Buffer.from(/\[A100_RESOURCE:([^\]]+)\]
 function select(id, action = 'CONTINUE', fields = {}) { return ctx(`A100_RESOURCE ${id} ${action}`, fields); }
 
 test('each channel admission refreshes cached resources without sharing another channel consent', async () => {
-  for (const Provider of ['webchat', 'openclaw-weixin', 'feishu', 'telegram', 'whatsapp', 'wecom-openclaw-plugin']) {
+  for (const Provider of ['webchat', 'openclaw-weixin', 'feishu', 'telegram', 'whatsapp', 'wecom']) {
     const t = setup();
     t.instance.snapshot(); // A background sample still says resources are fine.
     t.disk(91);
@@ -58,7 +59,7 @@ test('each channel admission refreshes cached resources without sharing another 
 });
 
 test('simple bilingual choices resume the original task across all five channels exactly once', async () => {
-  for (const channel of ['openclaw-weixin', 'wecom-openclaw-plugin', 'feishu', 'whatsapp', 'telegram']) {
+  for (const channel of ['openclaw-weixin', 'wecom', 'feishu', 'whatsapp', 'telegram']) {
     for (const action of ['继续执行', '了解风险，继续执行', 'Continue', 'Continue, accepting the risk']) {
       const t = setup(); t.disk(90); let calls = 0;
       const fields = { Provider: channel, AccountId: 'account-a', From: 'peer-a', MessageThreadId: 'thread-a' };
@@ -113,7 +114,7 @@ test('copying the full displayed bilingual option, including its explanation, is
 });
 
 test('resource-facing text includes current measurements and configured thresholds', async () => {
-  for (const provider of ['webchat', 'openclaw-weixin', 'wecom-openclaw-plugin', 'feishu', 'whatsapp', 'telegram']) {
+  for (const provider of ['webchat', 'openclaw-weixin', 'wecom', 'feishu', 'whatsapp', 'telegram']) {
     for (const task of ['分析任务', 'Analyze the report']) {
       const t = setup({ memoryWarningPercent: 76, memoryCriticalPercent: 86, minimumAvailableBytes: 320 * 1048576, diskWarningPercent: 87 }); t.memory(90); t.disk(91);
       const fields = { Provider: provider, AccountId: 'account', From: 'peer' };
@@ -126,7 +127,7 @@ test('resource-facing text includes current measurements and configured threshol
 });
 
 test('concise resource copy matches channels and Control UI and reflects remaining configured time', async () => {
-  const source = fs.readFileSync(new URL('./openclaw-runtime/resource-choice-ui.js', import.meta.url), 'utf8');
+  const source = fs.readFileSync(new URL('../a100-web/assets/a100-i18n.js', import.meta.url), 'utf8') + '\n' + fs.readFileSync(new URL('./openclaw-runtime/resource-choice-ui.js', import.meta.url), 'utf8');
   for (const lang of ['zh', 'en']) for (const seconds of [600, 180]) {
     const t = setup({ choiceTimeoutSeconds: seconds }); t.disk(100); t.memory(90);
     let time = 0;
@@ -162,7 +163,7 @@ test('failed sampling never invents memory or disk values in a warning', async (
 });
 
 test('all channel choice states hide internal codes while native history retains web choice metadata', async () => {
-  for (const channel of ['openclaw-weixin', 'wecom-openclaw-plugin', 'feishu', 'whatsapp', 'telegram']) {
+  for (const channel of ['openclaw-weixin', 'wecom', 'feishu', 'whatsapp', 'telegram']) {
     for (const lang of ['en', 'zh']) {
       const t = setup(); t.disk(90);
       const input = body => ctx(body, { Provider: channel, AccountId: 'account', From: 'peer' });
@@ -541,7 +542,7 @@ test('a late channel send cannot write through an already closed native session 
 });
 
 test('all five external channels retain account, sender, thread and session routes', async () => {
-  for (const channel of ['openclaw-weixin', 'wecom-openclaw-plugin', 'feishu', 'whatsapp', 'telegram']) {
+  for (const channel of ['openclaw-weixin', 'wecom', 'feishu', 'whatsapp', 'telegram']) {
     const t = setup(); t.memory(78);
     const original = ctx('请查询资料', { Provider: channel, AccountId: 'account-a', From: 'peer-a', MessageThreadId: 'thread-a' });
     await t.instance.runReply({ ctx: original }, () => t.instance.monitorRun({}, () => t.poll()));
@@ -613,7 +614,7 @@ test('x86, missing or invalid policy, heartbeat, cron, subagent, and native comm
 });
 
 test('browser resource messages follow UI language without rewriting user messages or unrelated replies', () => {
-  const source = fs.readFileSync(new URL('./openclaw-runtime/resource-choice-ui.js', import.meta.url), 'utf8');
+  const source = fs.readFileSync(new URL('../a100-web/assets/a100-i18n.js', import.meta.url), 'utf8') + '\n' + fs.readFileSync(new URL('./openclaw-runtime/resource-choice-ui.js', import.meta.url), 'utf8');
   for (const lang of ['en', 'zh']) {
     const sandbox = { globalThis: null, location: { href: 'http://localhost/chat?lang=' + lang }, URL, atob, Uint8Array, TextDecoder,
       document: { readyState: 'loading', addEventListener() {}, querySelector: () => null } };
@@ -701,6 +702,7 @@ test('pinned native integration is idempotent, retains upgrade guards, and route
   const asset = fs.readdirSync(path.join(native, 'dist/control-ui/assets')).find(name => /^index-.*\.js$/.test(name));
   fs.copyFileSync(path.join(native, 'dist/control-ui/assets', asset), path.join(dist, 'control-ui/assets', asset));
   fs.copyFileSync(path.join(native, 'dist/control-ui/index.html'), path.join(dist, 'control-ui/index.html'));
+  copyLocales(path.join(pkg,'scripts'));
   for (const name of ['arm-resource-notices.cjs', 'resource-choice-ui.js']) fs.copyFileSync(path.join(root, 'scripts/openclaw-runtime', name), path.join(pkg, 'scripts', name));
   const runnerBefore = fs.readFileSync(path.join(dist, runnerName), 'utf8');
   execFileSync('bash', [path.join(root, 'scripts/patch-openclaw-arm-subagent-policy.sh'), pkg]);
@@ -736,7 +738,7 @@ test('pinned native integration is idempotent, retains upgrade guards, and route
   assert.match(once[2], /a100ResourceNotices\.trackProcess\(session\)/);
   assert.match(once[2], /a100ResourceNotices\.finishProcess\(session\)/);
   assert.match(once[2], /a100ResourceNotices\.finishProcess\(id\)/);
-  const formatter = fs.readFileSync(path.join(root, 'scripts/openclaw-runtime/resource-choice-ui.js'), 'utf8');
+  const formatter = fs.readFileSync(path.join(root, 'a100-web/assets/a100-i18n.js'), 'utf8') + '\n' + fs.readFileSync(path.join(root, 'scripts/openclaw-runtime/resource-choice-ui.js'), 'utf8');
   const control = once[4];
   const view = { location: { href: 'http://localhost/chat?lang=en', search: '?lang=en' }, URL, URLSearchParams, atob, Uint8Array, TextDecoder,
     document: { readyState: 'loading', addEventListener() {}, querySelector: () => null },

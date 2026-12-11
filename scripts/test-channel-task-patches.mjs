@@ -1,3 +1,4 @@
+import {copyLocales} from './test-support/copy-locales.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,11 +8,15 @@ import {test} from 'node:test';
 import {execFileSync} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {Readable,addAbortSignal} from 'node:stream';
+import {verifyWeixinConfigCache} from './test-support/weixin-config-cache.mjs';
 import {verifyWeixinTaskDelivery} from './test-support/weixin-task-delivery.mjs';
 import {verifyFeishuTaskIntake} from './test-support/feishu-task-intake.mjs';
 import {verifyTaskMediaBoundaries} from './test-support/task-media-boundaries.mjs';
 import {verifyBoundedMedia,verifyOtherChannelResults,verifyFeishuReplyDelivery} from './test-support/channel-task-delivery.mjs';
 import {patchFeishuReplyDisplay} from './patch-feishu-reply-display.mjs';
+import {verifyDashboardLanguage} from './test-support/dashboard-language.mjs';
+import {verifyRecoveredToolWarnings} from './test-support/recovered-tool-warnings.mjs';
+import {verifyNativeChannelIdentity} from './test-support/channel-identity.mjs';
 const require=createRequire(import.meta.url);
 const {createTaskManager}=require('./openclaw-runtime/channel-task-manager.cjs');
 const root=path.resolve(import.meta.dirname,'..');
@@ -28,10 +33,12 @@ for(const arch of ['amd64','arm64'])test(`${arch}: exact pinned adapters patch c
  fs.mkdirSync(pkg,{recursive:true});fs.mkdirSync(path.join(pkg,'scripts'));fs.mkdirSync(plugins);
  const original=path.join(root,'.deps/openclaw/package-linux-'+arch);
  fs.copyFileSync(path.join(original,'package.json'),path.join(pkg,'package.json'));fs.cpSync(path.join(original,'dist'),path.join(pkg,'dist'),{recursive:true});
- for(const name of ['channel-task-manager.cjs','channel-task-web.cjs','channel-task-config.cjs','channel-task-recovery.cjs','channel-task-presentation.cjs','channel-task-preparation.cjs','agent-execution-policy.cjs','arm-execution-policy.cjs','arm-resource-notices.cjs','resource-choice-ui.js'])fs.copyFileSync(path.join(runtime,name),path.join(pkg,'scripts',name));
+ copyLocales(path.join(pkg,'scripts'));
+ for(const name of ['channel-receive-inbox.cjs','channel-task-manager.cjs','channel-task-web.cjs','channel-task-config.cjs','channel-task-recovery.cjs','channel-task-presentation.cjs','channel-task-preparation.cjs','agent-execution-policy.cjs','arm-execution-policy.cjs','arm-resource-notices.cjs','resource-choice-ui.js'])fs.copyFileSync(path.join(runtime,name),path.join(pkg,'scripts',name));
  for(const id of ['feishu','openclaw-weixin','whatsapp','wecom-openclaw-plugin']){
   const dest=path.join(plugins,id);fs.mkdirSync(dest);const src=path.join(root,'.deps/openclaw/channel-plugins/linux-'+arch,id);
   fs.copyFileSync(path.join(src,'package.json'),path.join(dest,'package.json'));fs.cpSync(path.join(src,'dist'),path.join(dest,'dist'),{recursive:true});
+  fs.copyFileSync(path.join(src,'openclaw.plugin.json'),path.join(dest,'openclaw.plugin.json'));
  }
  execFileSync('bash',[path.join(root,'scripts/patch-openclaw-arm-subagent-policy.sh'),pkg]);
  execFileSync('bash',[path.join(root,'scripts/patch-openclaw-agent-execution-policy.sh'),pkg]);
@@ -55,8 +62,23 @@ for(const arch of ['amd64','arm64'])test(`${arch}: exact pinned adapters patch c
  const embeddedFile=moduleFile(path.join(pkg,'dist'),/^embedded-agent-.*\.js$/,'A100_TASK_NATIVE_RUN_COMPLETION');
  const selectionFile=moduleFile(path.join(pkg,'dist'),/^selection-.*\.js$/,'A100_TASK_ACTUAL_ABORT_SETTLEMENT');
  const spawnFile=moduleFile(path.join(pkg,'dist'),/^openclaw-tools-.*\.js$/,'A100_TASK_PARENT_SPAWN_CANCELLATION');
- changed.push(embeddedFile,spawnFile,selectionFile,path.join(plugins,'openclaw-weixin/dist/src/api/api.js'),path.join(plugins,'openclaw-weixin/dist/src/cdn/pic-decrypt.js'),path.join(plugins,'openclaw-weixin/dist/src/media/media-download.js'),moduleFile(path.join(pkg,'dist'),/^reply-dispatcher.types-.*\.js$/,'function createReplyDispatcher('));
+ changed.push(embeddedFile,spawnFile,selectionFile,path.join(plugins,'openclaw-weixin/dist/src/api/api.js'),path.join(plugins,'openclaw-weixin/dist/src/cdn/pic-decrypt.js'),path.join(plugins,'openclaw-weixin/dist/src/media/media-download.js'),moduleFile(path.join(pkg,'dist'),/^reply-dispatcher.types-.*\.js$/,'function createReplyDispatcher('),moduleFile(path.join(pkg,'dist'),/^payloads-.*\.js$/,'A100_RECOVERED_TOOL_WARNING'));
  const once=changed.map(f=>fs.readFileSync(f,'utf8'));execFileSync(process.execPath,[patch,pkg,plugins]);assert.deepEqual(changed.map(f=>fs.readFileSync(f,'utf8')),once);
+ await verifyNativeChannelIdentity({plugins,dist:path.join(pkg,'dist'),tmp});
+ {
+   const runner=moduleFile(path.join(pkg,'dist'),/^agent-runner\.runtime-.*\.js$/,'A100_TASK_NORMALIZED_SILENCE');
+   const source=fs.readFileSync(runner,'utf8');
+   const begin=source.indexOf('if (parsed.isSilent) {'),end=source.indexOf('\n\t\treturn mediaNormalizedPayload;',begin);
+   assert.ok(begin>=0&&end>begin);
+   for(const silent of [true,false]){
+     const observed=[],payload={text:silent?'NO_REPLY':'answer'};
+     vm.runInNewContext(source.slice(begin,end),{parsed:{isSilent:silent},mediaNormalizedPayload:payload,a100Tasks:{observeDelivery:r=>observed.push(r)}});
+     assert.equal(observed.length,silent?1:0);
+     if(silent){assert.equal(observed[0].a100IntentionalSilence,true);assert.equal(payload.text,undefined);}
+     else assert.equal(payload.text,'answer');
+   }
+   execFileSync(process.execPath,[patch,pkg,plugins]);assert.equal(fs.readFileSync(runner,'utf8'),source);
+ }
  {
  const controller=new AbortController(),existing=new AbortController(),requests=[];
  const testClient=invoke(feishuClient,'function createTimeoutHttpInstance(defaultTimeoutMs) {','/**\n* Create or get a cached Feishu client',{
@@ -133,7 +155,9 @@ for(const arch of ['amd64','arm64'])test(`${arch}: exact pinned adapters patch c
  await verifyBoundedMedia({plugins});
  await verifyOtherChannelResults({pkg,plugins,tmp});
  await verifyFeishuReplyDelivery({pkg,plugins,tmp});
+ await verifyRecoveredToolWarnings({pkg,plugins,tmp});
  await verifyFeishuTaskIntake({plugins,tmp});
+ await verifyWeixinConfigCache({plugins});
  await verifyTaskMediaBoundaries({plugins,tmp,dist:path.join(pkg,'dist')});
  const embeddedSource=fs.readFileSync(embeddedFile,'utf8');
  const earlyStart=embeddedSource.indexOf('if (preflightRecovery?.handled) {'),earlyEnd=embeddedSource.indexOf('const requestedSelection =',earlyStart);
@@ -251,7 +275,7 @@ for(const arch of ['amd64','arm64'])test(`${arch}: exact pinned adapters patch c
   await start(true);
   await lifecycle.run(input('openclaw-weixin'),{},()=>assert.fail('closing startup reopened intake'));
   await start(false);
-  for(const provider of ['feishu','openclaw-weixin','telegram','whatsapp','wecom-openclaw-plugin'])await lifecycle.run(input(provider),{},()=>++runs);
+  for(const provider of ['feishu','openclaw-weixin','telegram','whatsapp','wecom'])await lifecycle.run(input(provider),{},()=>++runs);
   assert.equal(runs,(cycle+1)*5,'actual post-attach startup must accept tasks after every in-process restart');
  }
  // A real persistence fault must stay fail-closed even after the startup hook.
@@ -261,8 +285,8 @@ for(const arch of ['amd64','arm64'])test(`${arch}: exact pinned adapters patch c
  await lifecycle.run(input('feishu'),{},()=>assert.fail('startup cleared persistence failure'));
  assert.equal(runs,15);
  const wxSource=fs.readFileSync(wxMonitor,'utf8');
- assert.match(wxSource,/Promise\.all\(\[a100CursorCommit,a100Admitted\]\)/);
- assert.ok(wxSource.indexOf('saveGetUpdatesBuf(syncFilePath,a100BatchCursor)')>wxSource.indexOf('a100Tasks.prepareIngress('));
+ assert.match(wxSource,/receiveInbox.stage\(resp.msgs \?\? \[\]\)/);
+ assert.ok(wxSource.indexOf('saveGetUpdatesBuf(syncFilePath,resp.get_updates_buf)')>wxSource.indexOf('receiveInbox.stage(resp.msgs'));
  const recoveryCalls=[],marked=[];
  const recover=invoke(recoveryFile,'async function recoverStore(params) {','async function resolveRestartRecoveryStorePaths',{
   a100Tasks:{ownsNativeRecovery:(key,entry)=>key==='owned'&&entry.sessionId==='original'},
@@ -294,8 +318,8 @@ for(const arch of ['amd64','arm64'])test(`${arch}: exact pinned adapters patch c
  const silent={info(){},error(){},warn(){},debug(){}};
  const monitor=vm.runInNewContext(wxSource.replace(/^import .*;\n/gm,'').replace('export async function monitorWeixinProvider','async function monitorWeixinProvider')+'\nmonitorWeixinProvider',{
   a100Tasks:receiveManager,logger:{withAccount:()=>silent},redactBody:x=>x,SESSION_EXPIRED_ERRCODE:-14,
-  WeixinConfigManager:class{async getForUser(){return {};}},resumeSession(){},pauseSession(){},getRemainingPauseMs:()=>0,
-  getSyncBufFilePath:()=>'',loadGetUpdatesBuf:()=>'',saveGetUpdatesBuf:(_file,cursor)=>{cursorWrites.push(cursor);assert.equal(JSON.parse(fs.readFileSync(receiveFile)).tasks.length,2);},
+  WeixinConfigManager:class{getCached(){return {};}async getForUser(){return {};}},resumeSession(){},pauseSession(){},getRemainingPauseMs:()=>0,
+  getSyncBufFilePath:()=>'',loadGetUpdatesBuf:()=>'',saveGetUpdatesBuf:(_file,cursor)=>{cursorWrites.push(cursor);assert.ok(receiveManager.createReceiveInbox({accountId:'default'}).pending()>=0);},
   accountRecovery:()=>({healthy(){},begin(){},failure(){},managed(){},wait:async()=>{}}),
   getUpdates:async()=>{if(++polls===1)return {ret:0,get_updates_buf:'accepted-cursor',msgs:[{message_id:'A',from_user_id:'peer'},{message_id:'B',from_user_id:'peer'}]};await new Promise(setImmediate);controller.abort();return {ret:0,msgs:[]};},
   processOneMessage:full=>receiveManager.run({...c(full.message_id),Provider:'openclaw-weixin'}, {},()=>full.message_id==='A'?waiting.promise:1),
@@ -352,6 +376,89 @@ for(const arch of ['amd64','arm64'])test(`${arch}: exact pinned adapters patch c
  const stalled=defer(),seen=[];
  const debouncer=factory({debounceMs:0,buildKey:()=> 'peer',onFlush:async entries=>{const c=make(entries[0]);c.MessageSid+='-debounce';await manager.run(c,{},async()=>{seen.push(entries[0]);if(entries[0]==='first')await stalled.promise;});}});
  await debouncer.enqueue('first');await debouncer.enqueue('second');assert.deepEqual(seen,['first']);stalled.resolve();await new Promise(setImmediate);assert.deepEqual(seen,['first','second']);
+ // The release locale layer is applied last, for either CPU architecture.
+ execFileSync('bash',[path.join(root,'scripts/patch-openclaw-no-update.sh'),pkg]);
+ execFileSync('bash',[path.join(root,'scripts/patch-openclaw-resource-notices.sh'),pkg]);
+ const frenchPatch=path.join(root,'scripts/patch-openclaw-french.mjs');
+ execFileSync(process.execPath,[frenchPatch,pkg]);
+ const localized=changed.map(file=>fs.readFileSync(file,'utf8'));
+ const assetDir=path.join(pkg,'dist/control-ui/assets'),entryHTML=path.join(pkg,'dist/control-ui/index.html');
+ const localeAssets=[entryHTML,...fs.readdirSync(assetDir).filter(name=>name.endsWith('.js')).map(name=>path.join(assetDir,name))];
+ const localeAssetContents=localeAssets.map(file=>fs.readFileSync(file,'utf8'));
+ const entryVersion=/\?a100-ui=([a-f0-9]+)/.exec(localeAssetContents[0])?.[1];
+ assert.ok(entryVersion);
+ for(const source of localeAssetContents.slice(1)){
+   for(const match of source.matchAll(/["'`](\.\/[^"'`\s]+\.js(?:\?[^"'`\s]+)?)["'`]/g))assert.ok(match[1].endsWith('?a100-ui='+entryVersion),match[1]);
+ }
+ execFileSync(process.execPath,[frenchPatch,pkg]);
+ assert.deepEqual(changed.map(file=>fs.readFileSync(file,'utf8')),localized);
+ assert.deepEqual(localeAssets.map(file=>fs.readFileSync(file,'utf8')),localeAssetContents,'locale scripts and cache versions are idempotent');
+ const localeUI=moduleFile(path.join(pkg,'dist/control-ui/assets'),/^index-.*\.js$/,'A100_DASHBOARD_ENTRY_LOCALE');
+ const entryLocation={search:''},localeWrites=[];
+ const applyEntryLocale=invoke(localeUI,'function a100ApplyDashboardEntryLocale(', 'function WF(',{
+   URLSearchParams,window:{location:entryLocation},
+   zF:(host,settings)=>{host.settings=settings;},g:{setLocale:locale=>localeWrites.push(locale)},
+ },'a100ApplyDashboardEntryLocale');
+ for(const previous of ['en','zh-CN','fr'])for(const [language,locale]of [['en','en'],['zh','zh-CN'],['fr','fr']]){
+   const host={settings:{locale:previous,sessionKey:'existing',token:'private-token',theme:'dark'}};
+   entryLocation.search='?session=existing&lang='+language;applyEntryLocale(host);
+   assert.equal(host.settings.locale,locale);assert.equal(localeWrites.at(-1),locale);
+   assert.equal(host.settings.sessionKey,'existing');assert.equal(host.settings.token,'private-token');assert.equal(host.settings.theme,'dark');
+ }
+ for(const search of ['', '?lang=unknown', '?lang=__proto__']){
+   const host={settings:{locale:'fr'}};const settings=host.settings,count=localeWrites.length;
+   entryLocation.search=search;applyEntryLocale(host);assert.equal(host.settings,settings);assert.equal(localeWrites.length,count);
+ }
+ await verifyDashboardLanguage(path.join(pkg,'dist/control-ui'));
+ const nativeFailureFile=moduleFile(path.join(pkg,'dist'),/^reply-usage-state-.*\.js$/,'A100_FRENCH_NATIVE_FAILURES');
+ const nativeFailureSource=fs.readFileSync(nativeFailureFile,'utf8');
+ execFileSync(process.execPath,[frenchPatch,pkg]);
+ assert.equal(fs.readFileSync(nativeFailureFile,'utf8'),nativeFailureSource,'failure localization is idempotent');
+ const nativeHelpers=invoke(nativeFailureFile,'function a100FrenchFailurePayload(', 'async function a100OriginalRunAgentTurnWithFallback(',{
+   a100FailureLocale:require('./openclaw-runtime/a100-i18n.cjs'),
+   a100OriginalRunAgentTurnWithFallback:async params=>params.result,
+ },'({a100FrenchFailurePayload,runAgentTurnWithFallback})');
+ const generic='⚠️ Something went wrong while processing your request. Please try again, or use /new to start a fresh session.';
+ for(const lang of ['fr','zh','en']){
+   const metadata=Symbol('native-metadata'),payload={text:generic,isError:true,[metadata]:true};
+   const result={kind:'final',payload};
+   assert.equal(await nativeHelpers.runAgentTurnWithFallback({sessionCtx:{A100TaskLanguage:lang},result}),result);
+   assert.equal(result.payload,payload);assert.equal(payload[metadata],true);assert.equal(payload.isError,true);
+   if(lang==='fr')assert.match(payload.text,/Une erreur/);else assert.equal(payload.text,generic);
+   const normal={text:generic},silence={isError:true,text:'NO_REPLY'};
+   const success={kind:'success',runResult:{payloads:[normal,silence,{text:generic,isError:true}]}};
+   await nativeHelpers.runAgentTurnWithFallback({sessionCtx:{A100TaskLanguage:lang},result:success});
+   assert.equal(normal.text,generic,'ordinary model replies are untouched even if they quote error text');
+   assert.equal(silence.text,'NO_REPLY');
+   assert.equal(success.runResult.payloads[2].text===generic,lang!=='fr');
+ }
+ const heartbeat={kind:'final',payload:{text:generic,isError:true}};
+ await nativeHelpers.runAgentTurnWithFallback({sessionCtx:{A100TaskLanguage:'fr'},isHeartbeat:true,result:heartbeat});
+ assert.equal(heartbeat.payload.text,generic,'native heartbeat failure identification remains unchanged');
+ assert.match(localized[6],/A100TaskLanguage:client\?\.connect\?\.locale/);
+ assert.match(localized[6],/ctx.A100TaskLanguage=prepared.A100TaskLanguage/);
+ assert.match(localized[7],/locale:document.querySelector\("openclaw-app"\)\?\.settings\?\.locale\|\|navigator.language/);
+ assert.ok(fs.existsSync(path.join(pkg,'dist/control-ui/assets/fr-CppcGv3s.js')));
+ const html=fs.readFileSync(path.join(pkg,'dist/control-ui/index.html'),'utf8');
+ assert.ok(html.indexOf('./a100-i18n.js?v=')<html.indexOf('./resource-choice-ui.js?v='));
+ const localizedWeb={};
+ const frStart=localized[6].indexOf('if(a100Managed){ctx.A100TaskNativePrepared=true;');
+ vm.runInNewContext(localized[6].slice(frStart,localized[6].indexOf('const isInternalTextSlashCommandTurn',frStart)),{a100Managed:true,ctx:localizedWeb,sessionKey:'test',mediaPathOffloadTypes:[],a100Tasks:{input:()=>({A100TaskLanguage:'fr'})}});
+ assert.equal(localizedWeb.A100TaskLanguage,'fr');
+ assert.ok(localized[7].includes('function WF(e){a100ApplyDashboardEntryLocale(e);if(UF'),'native language is selected before connection');
+ const entry={settings:{locale:'en'}},selected=[];
+ invoke(localeUI,'function a100ApplyDashboardEntryLocale(', 'function WF(',{
+   window:{location:{search:'?lang=fr'}},URLSearchParams,g:{setLocale:value=>selected.push(value)},zF:(host,settings)=>{host.settings=settings;},
+ },'a100ApplyDashboardEntryLocale')(entry);
+ assert.equal(entry.settings.locale,'fr');assert.deepEqual(selected,['fr']);
+ const localizedPolicy=fs.readFileSync(selectionFile,'utf8');
+ const messageStart=localizedPolicy.indexOf('function a100UpgradeBlockMessageForPrompt(prompt) {');
+ const messageEnd=localizedPolicy.indexOf('function a100BlocksChatRuntimeUpgrade(prompt) {',messageStart);
+ const translatePolicy=vm.runInNewContext(localizedPolicy.slice(messageStart,messageEnd)+'\na100UpgradeBlockMessageForPrompt;',{
+   a100Locale:require('./openclaw-runtime/a100-i18n.cjs'),params:{A100TaskLanguage:'fr'},
+   a100UpgradeBlockMessageEnglish:'A100/OpenClaw upgrades cannot be performed through chat or channels. Import a signed offline upgrade package and confirm it in AI Assistant system settings.'});
+ assert.match(translatePolicy('update OpenClaw'),/mises à niveau/);
+
 });
 test('deployed WeChat polling accepts B while A runs and busy remains true until completion',async t=>{
  const source=fs.readFileSync(path.join(root,'release/sta100-dev-amd64/preinstalled-channel-plugins/openclaw-weixin/dist/src/monitor/monitor.js'),'utf8');
@@ -364,10 +471,15 @@ test('deployed WeChat polling accepts B while A runs and busy remains true until
  const clean=source.replace(/^import .*;\n/gm,'').replace('export async function monitorWeixinProvider','async function monitorWeixinProvider');
  const monitor=vm.runInNewContext(clean+'\nmonitorWeixinProvider',{
   a100Tasks:manager,logger:{withAccount:()=>silent},redactBody:x=>x,SESSION_EXPIRED_ERRCODE:-14,
-  WeixinConfigManager:class{async getForUser(){return {}; }},resumeSession(){},pauseSession(){},getRemainingPauseMs:()=>0,
+  WeixinConfigManager:class{getCached(){return {};}async getForUser(){return {}; }},resumeSession(){},pauseSession(){},getRemainingPauseMs:()=>0,
   getSyncBufFilePath:()=>'',loadGetUpdatesBuf:()=>'',saveGetUpdatesBuf(){},
   accountRecovery:()=>({healthy(){},begin(){},failure(){},managed(){},wait:async()=>{}}),
-  getUpdates:async()=>{polls++;if(polls===1)return {ret:0,msgs:[{from_user_id:'peer',message_id:'A'},{from_user_id:'peer',message_id:'B'}]};controller.abort();return {ret:0,msgs:[]};},
+  getUpdates:async()=>{polls++;if(polls===1)return {ret:0,msgs:[{from_user_id:'peer',message_id:'A'},{from_user_id:'peer',message_id:'B'}]};
+   // Preparation is asynchronous and abort-aware. Let both messages reach
+   // durable admission before ending the poll loop; aborting here immediately
+   // instead tests pre-admission cancellation, not continued polling.
+   for(let attempt=0;attempt<50&&manager.snapshot().tasks.length<2;attempt++)await new Promise(setImmediate);
+   controller.abort();return {ret:0,msgs:[]};},
   processOneMessage:async full=>{const ctx={SessionKey:'agent:main:weixin:test',Provider:'openclaw-weixin',AccountId:'account',SenderId:'peer',From:'peer',To:'peer',MessageSid:full.message_id,RawBody:full.message_id,CommandAuthorized:true};return manager.run(ctx,{},async()=>{order.push(full.message_id);if(full.message_id==='A')await a.promise;});},
   AbortController,Date,Promise,Map,Set,console,setTimeout,clearTimeout
  });

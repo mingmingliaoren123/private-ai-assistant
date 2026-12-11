@@ -122,7 +122,7 @@ test('user abort closes the browser task without failure while genuine errors du
 });
 
 test('all five channels handle stop before ordinary queued work and preserve partial failure outcomes',async t=>{
- for(const Provider of ['feishu','openclaw-weixin','telegram','whatsapp','wecom-openclaw-plugin']){
+ for(const Provider of ['feishu','openclaw-weixin','telegram','whatsapp','wecom']){
    const {m}=setup(t),gate=deferred();
    const A=await submit(m,ctx('A',{Provider}),()=>gate.promise);
    const B=await submit(m,ctx('B',{Provider}),async()=>{

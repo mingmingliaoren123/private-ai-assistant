@@ -530,6 +530,8 @@ func dashboardEntryURL(baseURL string, langs ...string) string {
 		locale = "&lang=en"
 	} else if strings.EqualFold(strings.TrimSpace(lang), "zh") {
 		locale = "&lang=zh"
+	} else if strings.EqualFold(strings.TrimSpace(lang), "fr") {
+		locale = "&lang=fr"
 	}
 	// OpenClaw 2026.06.08 selects the active chat from the session query.
 	// Use the canonical main session so a previously opened Mail Agent session

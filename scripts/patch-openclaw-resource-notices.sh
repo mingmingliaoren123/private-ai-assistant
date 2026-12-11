@@ -5,7 +5,7 @@ node - "$ROOT" <<'NODE'
 const fs = require('node:fs'), path = require('node:path');
 const root = path.resolve(process.argv[2]), dist = path.join(root, 'dist');
 if (JSON.parse(fs.readFileSync(path.join(root, 'package.json'))).version !== '2026.6.8') throw Error('unsupported OpenClaw resource-notice version');
-for (const name of ['arm-resource-notices.cjs', 'resource-choice-ui.js']) if (!fs.existsSync(path.join(root, 'scripts', name))) throw Error('missing resource notice runtime: ' + name);
+for (const name of ['arm-resource-notices.cjs', 'resource-choice-ui.js', 'a100-i18n.js']) if (!fs.existsSync(path.join(root, 'scripts', name))) throw Error('missing resource notice runtime: ' + name);
 const names = fs.readdirSync(dist);
 function find(pattern, anchor) {
   const found = names.filter(name => pattern.test(name)).map(name => path.join(dist, name)).filter(file => fs.readFileSync(file, 'utf8').includes(anchor));
@@ -85,6 +85,11 @@ const hash = source => require('node:crypto').createHash('sha256').update(source
 html = html.replace(/<script src="\.\/resource-choice-ui\.js(?:\?[^"\s]*)?"(?: defer)?><\/script>/,
   `<script src="./resource-choice-ui.js?v=${hash(resourceUI)}"></script>`);
 edits.push([path.join(dist, 'control-ui/resource-choice-ui.js'), resourceUI]);
+const localeUI = fs.readFileSync(path.join(root, 'scripts/a100-i18n.js'), 'utf8');
+html = html.replace(/<script src="\.\/a100-i18n\.js(?:\?[^"\s]*)?"(?: defer)?><\/script>\s*/g, '');
+html = html.replace('<script src="./resource-choice-ui.js', `<script src="./a100-i18n.js?v=${hash(localeUI)}"></script>\n  <script src="./resource-choice-ui.js`);
+edits.push([path.join(dist, 'control-ui/a100-i18n.js'), localeUI]);
+
 const assets = path.join(dist, 'control-ui/assets');
 const uiFiles = fs.readdirSync(assets).filter(name => /^index-.*\.js$/.test(name)).map(name => path.join(assets, name)).filter(file => fs.readFileSync(file, 'utf8').includes('function a100LocalizeUpgradePolicyText(text)'));
 if (uiFiles.length !== 1) throw Error('missing pinned Control UI text renderer');

@@ -44,6 +44,28 @@ change(dispatch,'A100_CHANNEL_TASK_RESULT_KINDS',s=>{
 // Read the native private metadata rather than guessing from warning text.
 const payloadMetadata=unique(dist,/^reply-payload-.*\.js$/,'function isReplyPayloadNonTerminalToolErrorWarning(');
 change(dispatch,'A100_TASK_NONTERMINAL_WARNINGS',s=>s,`import {o as a100NonTerminalWarning} from "./${path.basename(payloadMetadata)}";\na100Tasks.configure({isNonTerminalWarning:a100NonTerminalWarning});\n`);
+// Mark only confirmed read-only tool summaries accompanying a normally
+// completed answer. Native mutation and recovery decisions stay unchanged.
+const toolPayloads=unique(dist,/^payloads-.*\.js$/,'function buildEmbeddedRunPayloads(params) {');
+change(toolPayloads,'A100_RECOVERED_TOOL_WARNING',s=>{
+ s=replace(s,'\t\t\ttext: cleanedText,\n\t\t\tmedia: mediaUrls,','\t\t\ttext: cleanedText,\n\t\t\ta100AssistantAnswer: true,\n\t\t\tmedia: mediaUrls,');
+ s=replace(s,'\tif (params.lastToolError) {',`\t// A100_RECOVERED_TOOL_WARNING
+\tconst a100RecoveredToolWarning = Boolean(a100Tasks.hasActiveTask() && params.lastToolError
+\t\t&& hasUserFacingAssistantReply && lastAssistantStopReason === "stop" && !runAborted && !lastAssistantNeedsErrorSurface
+\t\t&& (params.lastToolError.mutatingAction === false || params.lastToolError.a100ReadOnlyTool === true)
+\t\t&& !params.lastToolError.timedOut && !params.lastToolError.middlewareError);
+\tconst a100WarningTurn = a100RecoveredToolWarning ? {} : undefined;
+\tif (params.lastToolError) {`);
+ s=replace(s,'nonTerminalToolErrorWarning: hasUserFacingAssistantReply && shouldMarkNonTerminalToolErrorWarning(params.lastToolError)',
+  'nonTerminalToolErrorWarning: a100RecoveredToolWarning || hasUserFacingAssistantReply && shouldMarkNonTerminalToolErrorWarning(params.lastToolError),\n\t\t\t\ta100RecoveredToolWarning');
+ return replace(s,'\t\tif (item.nonTerminalToolErrorWarning) setReplyPayloadMetadata(payload, { nonTerminalToolErrorWarning: true });',
+  '\t\tif (item.nonTerminalToolErrorWarning) setReplyPayloadMetadata(payload, { nonTerminalToolErrorWarning: true });\n\t\tif (item.a100RecoveredToolWarning) setReplyPayloadMetadata(payload, { a100RecoveredToolWarning: a100WarningTurn });\n\t\tif (a100WarningTurn && item.a100AssistantAnswer) setReplyPayloadMetadata(payload, { a100RecoveredToolAnswer: a100WarningTurn });');
+},header);
+change(dispatch,'A100_RECOVERED_TOOL_WARNING_POLICY',s=>s,
+ `import {i as a100WarningMetadata} from "./${path.basename(payloadMetadata)}";\na100Tasks.configure({warningTurn:payload=>a100WarningMetadata(payload)?.a100RecoveredToolWarning,answerTurn:payload=>a100WarningMetadata(payload)?.a100RecoveredToolAnswer});\n`);
+change(dispatch,'A100_WARNING_DISPATCH_FAILURE',s=>replace(s,
+ '\t\treturn await params.run();\n\t} finally {\n\t\tawait settleReplyDispatcher(params);',
+ '\t\treturn await params.run();\n\t} catch (error) {\n\t\ta100Tasks.observeResult({isError:true});\n\t\tthrow error;\n\t} finally {\n\t\tawait settleReplyDispatcher(params);'));
 const replyDispatcher=unique(dist,/^reply-dispatcher.types-.*\.js$/,'function createReplyDispatcher(options) {');
 change(replyDispatcher,'A100_TASK_DISPATCHER_SETTLED_RESULTS',s=>{
  s=replace(s,'await options.deliver(deliverPayload, dispatchInfo);','await a100Tasks.delivery(()=>options.deliver(deliverPayload, dispatchInfo));');
@@ -56,11 +78,40 @@ change(replyDispatcher,'A100_TASK_REPLY_DELIVERY_RECEIPTS',s=>{
  s=replace(s,'cancelledCounts[kind] += 1;','cancelledCounts[kind] += 1;\n                    a100Tasks.observeReplyDelivery(normalized,kind,"failed");');
  return replace(s,'failedCounts[kind] += 1;','failedCounts[kind] += 1;\n            a100Tasks.observeReplyDelivery(normalized,kind,"failed");');
 });
+change(replyDispatcher,'A100_DEFERRED_TOOL_WARNINGS',s=>{
+ s=replace(s,'\tlet completeCalled = false;', '\tlet completeCalled = false;\n\tconst a100DeferredWarnings = [];');
+ s=replace(s,'\tconst enqueue = (kind, payload) => {',`\tconst enqueue = (kind, payload, a100FlushingWarning = false) => {
+\t\tif (!a100FlushingWarning && a100Tasks.deferToolWarning?.(payload)) {
+\t\t\tif (!completeCalled) { a100DeferredWarnings.push({kind,payload}); return true; }
+\t\t}`);
+ s=replace(s,'\t\t\tconst dispatchInfo = buildReplyDispatchRuntimeInfo(normalized, kind);',`\t\t\tif (a100FlushingWarning) {
+\t\t\t\ttry { await options.a100BeforeDeferredToolWarnings?.(); }
+\t\t\t\tcatch (error) { a100Tasks.observeResult({isError:true}); options.onError?.(error,buildReplyDispatchRuntimeInfo(normalized,kind)); }
+\t\t\t\tif (a100Tasks.suppressToolWarning(normalized)) return;
+\t\t\t}
+\t\t\tconst dispatchInfo = buildReplyDispatchRuntimeInfo(normalized, kind);`);
+ return replace(s,'\t\tcompleteCalled = true;',`\t\tcompleteCalled = true;
+\t\tfor (const {kind,payload} of a100DeferredWarnings.splice(0)) enqueue(kind,payload,true);`);
+});
+// Preserve exact native NO_REPLY semantics even when the enclosing dispatch
+// advertises its generic empty-reply fallback. Do not infer silence from text.
+change(replyDispatcher,'A100_TASK_INTENTIONAL_SILENCE',s=>replace(s,
+ '\t\tif (!normalized) {',
+ '\t\tif (!normalized) {\n            if(kind === "final" && originalWasExactSilent)a100Tasks.observeDelivery({a100IntentionalSilence:true});'));
+const agentRunner=unique(dist,/^agent-runner\.runtime-.*\.js$/,'async function buildReplyPayloads(params) {');
+change(agentRunner,'A100_TASK_NORMALIZED_SILENCE',s=>replace(s,
+ '\t\tif (parsed.isSilent) mediaNormalizedPayload.text = void 0;',
+ '\t\tif (parsed.isSilent) {\n            a100Tasks.observeDelivery({a100IntentionalSilence:true});\n            mediaNormalizedPayload.text = void 0;\n        }'),header);
 const commands=unique(dist,/^command-detection-.*\.js$/,'function isControlCommandMessage(');
 change(commands,'A100_CHANNEL_TASK_COMMAND_AUTH',s=>replace(s,'function isControlCommandMessage(text, cfg, options) {','function isControlCommandMessage(text, cfg, options) {\n\tif(a100Tasks.isInteraction(text))return true;'),header+configure);
 const debounce=unique(dist,/^inbound-debounce-.*\.js$/,'function createInboundDebouncer(params) {');
 change(debounce,'A100_CHANNEL_TASK_INGRESS',s=>replace(s,'\tconst runFlush = async (items) => {','\tconst runFlush = items => a100Tasks.ingress(()=>a100OriginalRunFlush(items),{reserved:true});\n\tconst a100OriginalRunFlush = async (items) => {'),header);
 const selection=unique(dist,/^selection-.*\.js$/,'async function runEmbeddedAttempt(params) {');
+const mutation=unique(dist,/^tool-mutation-.*\.js$/,'function isMutatingToolCall(');
+change(selection,'A100_READ_ONLY_WARNING_METADATA',s=>{
+ s=replace(s,'\t\tmutatingAction: mutation.mutatingAction,','\t\tmutatingAction: mutation.mutatingAction,\n\t\ta100ReadOnlyTool: a100Tasks.isReadOnlyToolCall(toolName,args,a100NativeMutation),');
+ return replace(s,'\t\t\tmutatingAction: callSummary?.mutatingAction,','\t\t\tmutatingAction: callSummary?.mutatingAction,\n\t\t\ta100ReadOnlyTool: callSummary?.a100ReadOnlyTool,');
+},`import {r as a100NativeMutation} from "./${path.basename(mutation)}";\n`);
 change(selection,'A100_CHANNEL_TASK_ATTEMPT',s=>replace(s,'async function runEmbeddedAttempt(params) {','async function runEmbeddedAttempt(params) {\n\treturn a100Tasks.attempt(params,next=>a100TaskOriginalAttempt(next));\n}\nasync function a100TaskOriginalAttempt(params) {'),header);
 // Keep native locks/fences and error handling. For managed attempts only, wait
 // for the real prompt/abort promises before acquiring cleanup locks or disposing
@@ -314,6 +365,15 @@ async function saveFeishuResponseMedia(params) {`);
   s=replace(s,'\t} catch (err) {\n\t\terror(`feishu[${account.accountId}]: failed to dispatch message: ${String(err)}`);','\t\t});\n\t} catch (err) {\n\t\terror(`feishu[${account.accountId}]: failed to dispatch message: ${String(err)}`);');
   return s;
  },ph);
+ // Feishu already sends its own empty-reply fallback. Keep that native notice
+ // and record it separately from an actual answer to prevent a second notice.
+ change(feishu,'A100_TASK_FEISHU_EMPTY_REPLY_NOTICE',s=>{
+   for(const reason of ['broadcast-dispatch-complete-no-visible-reply','dispatch-complete-no-visible-reply']){
+     s=replace(s,`await ensureNoVisibleReplyFallback("${reason}");`,
+       `if(await ensureNoVisibleReplyFallback("${reason}"))a100Tasks.observeDelivery({a100MissingReplyNoticeSent:true});`);
+   }
+   return s;
+ });
  change(feishu,'A100_TASK_FEISHU_AUDIO_PREPARATION',s=>{
   s=replace(s,'const audioTranscript = await resolveFeishuAudioPreflightTranscript({','const audioTranscript = isGroup ? await resolveFeishuAudioPreflightTranscript({');
   s=replace(s,'\t\t\tlog\n\t\t});\n\t\tconst preflightAudioIndex', '\t\t\tlog\n\t\t}) : void 0;\n\t\tconst preflightAudioIndex');
@@ -453,7 +513,7 @@ async function saveFeishuResponseMedia(params) {`);
   const anchor='\tconst processDurableInboundMessage = async (msg, upsertType, receiveOrder, stored) => {';
   s=replace(s,anchor,`\tconst processDurableInboundMessage = (msg,upsertType,receiveOrder,stored) =>
         a100Tasks.prepareIngress(JSON.stringify(["whatsapp",options.accountId,msg.key?.remoteJid]),()=>a100ProcessDurableInboundMessage(msg,upsertType,receiveOrder,stored),
-          {reserved:a100Tasks.isInteraction(extractText(msg.message??{}))});
+          {reserved:a100Tasks.isInteraction(extractText(msg.message??{})),media:!msg.message?.conversation && !msg.message?.extendedTextMessage});
     const a100ProcessDurableInboundMessage = async (msg, upsertType, receiveOrder, stored) => {`);
   s=replace(s,'\t\tconst dedupeKey = inbound.id ?', '\t\tawait a100Tasks.prepareAdmission({RawBody:enriched.body});\n\t\tconst dedupeKey = inbound.id ?');
   // Start all entries before awaiting their admission. A control in the same
@@ -485,6 +545,77 @@ async function saveFeishuResponseMedia(params) {`);
                 a100CursorCommit.catch(err=>errLog("WeChat cursor not committed: "+String(err)));`);
   return s;
  });
+ // A100 receive reliability: persist messages before advancing the platform
+ // cursor; failed admissions stay recoverable without replaying model work.
+ change(wxmon,'A100_TASK_WEIXIN_DURABLE_INBOX',s=>{
+  s=replace(s,'    const configManager = new WeixinConfigManager({ baseUrl, token }, log);',
+    '    const configManager = new WeixinConfigManager({ baseUrl, token }, log);\n    const receiveInbox=a100Tasks.createReceiveInbox({accountId,log:errLog,isCurrent:()=>a100CursorOwners.get(accountId)===a100CursorOwner});');
+  const start=s.indexOf('            const list = resp.msgs ?? [];');
+  const end=s.indexOf('\n        }\n        catch (err)',start);
+  if(start<0||end<0)throw Error('Missing WeChat receive cursor boundary');
+  let block=s.slice(start,end);
+  const processStart=block.indexOf('                a100Admissions.push('),processEnd=block.indexOf('\n            }\n            const a100Admitted',processStart);
+  if(processStart<0||processEnd<0)throw Error('Missing WeChat admission handler');
+  let dispatch=block.slice(processStart,processEnd).trim().replace('a100Admissions.push(', 'return ');
+  dispatch=dispatch.replace('signal:abortSignal}));','signal:abortSignal,media:!full.item_list?.every(item=>item.text_item)});');
+  dispatch=dispatch.replace('                const cachedConfig = await configManager.getForUser(fromUserId, full.context_token);',
+    '                const text=full.item_list?.find(item=>item.text_item)?.text_item?.text??"";\n                const cachedConfig = a100Tasks.isInteraction(text) ? configManager.getCached(fromUserId) : await configManager.getForUser(fromUserId, full.context_token);');
+  const replacement=`            receiveInbox.stage(resp.msgs ?? []);
+            // Durable inbox owns retry from here, including after a restart.
+            if (resp.get_updates_buf != null && resp.get_updates_buf !== "") {
+                if(a100CursorOwners.get(accountId)===a100CursorOwner)saveGetUpdatesBuf(syncFilePath,resp.get_updates_buf);
+                getUpdatesBuf=resp.get_updates_buf;
+            }
+            receiveInbox.drain(dispatchReceived);`;
+  s=s.slice(0,start)+replacement+s.slice(end);
+  const anchor='    try {\n    while (!abortSignal?.aborted) {';
+  s=replace(s,anchor,`    function dispatchReceived(full) {
+      const fromUserId=full.from_user_id??"";
+      aLog.info('inbound message: from='+fromUserId+' types='+(full.item_list?.map(i=>i.type).join(',')??'none'));
+      setStatus?.({accountId,lastInboundAt:Date.now()});
+      ${dispatch}
+    }
+    receiveInbox.drain(dispatchReceived);
+    try {
+    while (!abortSignal?.aborted) {
+        receiveInbox.drain(dispatchReceived);`);
+  return s.replace('    let a100CursorCommit=Promise.resolve();\n','');
+ });
+ const wxChannel=path.join(plugins,'openclaw-weixin/dist/src/channel.js');
+ change(wxChannel,'A100_TASK_WEIXIN_CONNECTION_EVIDENCE',s=>replace(s,
+  '                running: true,', '                running: true,\n                connected: false,'));
+ change(wecom,'A100_TASK_WECOM_TEXT_INTAKE',s=>{
+  s=replace(s,'signal:abortSignal});','signal:abortSignal,media:frame.body.msgtype!=="text"});');
+  return replace(s,'    return a100Tasks.run(ctxPayload,config,async()=>{','    a100Tasks.preparationAuthorized(ctxPayload,config);\n    return a100Tasks.run(ctxPayload,config,async()=>{');
+ });
+ change(whatsapp,'A100_TASK_WHATSAPP_PREPARATION_AUTH',s=>replace(s,
+  '\treturn a100Tasks.run(ctxPayload,params.cfg,async()=>{',
+  '\ta100Tasks.preparationAuthorized(ctxPayload,params.cfg);\n\treturn a100Tasks.run(ctxPayload,params.cfg,async()=>{'));
+ const wxConfig=path.join(plugins,'openclaw-weixin/dist/src/api/config-cache.js');
+ change(wxConfig,'A100_TASK_WEIXIN_OPTIONAL_CONFIG',s=>{
+  s=replace(s,'    cache = new Map();','    cache = new Map();\n    pending = new Map();');
+  s=replace(s,'    async getForUser(userId, contextToken) {',`    getCached(userId) { return this.cache.get(userId)?.config??{typingTicket:""}; }
+    async getForUser(userId, contextToken) {
+      const entry=this.cache.get(userId);
+      if(entry && Date.now()<entry.nextFetchAt)return entry.config;
+      let pending=this.pending.get(userId);
+      if(!pending){pending=this.fetchForUser(userId,contextToken);this.pending.set(userId,pending);pending.finally(()=>{if(this.pending.get(userId)===pending)this.pending.delete(userId);}).catch(()=>{});}
+      let timer;
+      try{return await Promise.race([pending,new Promise(resolve=>{timer=setTimeout(()=>resolve(this.getCached(userId)),250);})]);}
+      finally{clearTimeout(timer);}
+    }
+    async fetchForUser(userId, contextToken) {`);
+  return replace(s,'                    contextToken,','                    contextToken,\n                    timeoutMs:2000,');
+ });
+ change(weixin,'A100_TASK_WEIXIN_PREPARATION_FAILURE',s=>replace(s,
+  '    return a100Tasks.run(finalized,deps.config,async()=>{',
+  '    a100Tasks.preparationAuthorized(finalized,deps.config,true);\n    return a100Tasks.run(finalized,deps.config,async()=>{'));
+ change(feishu,'A100_TASK_FEISHU_TEXT_INTAKE',s=>{
+  s=replace(s,'await a100Tasks.prepareIngress(sequentialKey,task,{reserved:', 'await a100Tasks.prepareIngress(sequentialKey,task,{media:event.message.message_type!=="text",reserved:');
+  return replace(s,'\t\treturn await a100Tasks.run(a100TaskContext,effectiveCfg,async()=>{',
+    '\t\ta100Tasks.preparationAuthorized(a100TaskContext,effectiveCfg,true);\n\t\treturn await a100Tasks.run(a100TaskContext,effectiveCfg,async()=>{');
+ });
+
 }
 patchWebTasks({dist,unique,change,replace,header});
 for(const[file,source]of edits){if(file.endsWith('.js')){const temp=file+'.a100-task-check.mjs';try{fs.writeFileSync(temp,source);execFileSync(process.execPath,['--check',temp]);}finally{fs.rmSync(temp,{force:true});}}}

@@ -65,7 +65,7 @@ test('long text and audio queue immediately behind A, retaining original inputs 
  hold.resolve();await A.done;await B.done;await C.done;assert.deepEqual(order,['A','B','C']);
 });
 test('five channels and web keep media inputs and native parsed browser attachments',async t=>{
- for(const Provider of ['feishu','telegram','whatsapp','openclaw-weixin','wecom-openclaw-plugin','webchat']){
+ for(const Provider of ['feishu','telegram','whatsapp','openclaw-weixin','wecom','webchat']){
   const s=setup(t),text='请按完整要求分析附件内容，不得遗漏细节。'.repeat(5);
   const c=ctx(text,{Provider,MediaUrl:'https://invalid/file',MediaType:'application/pdf',...(Provider==='webchat'?{A100WebTask:true,A100WebAgent:'main',A100TaskNotify:async()=>{},A100TaskAttachments:[{mimeType:'application/pdf',content:'dummy-base64',fileName:'报告.pdf'}]}:{})});
   const before=JSON.stringify(c.A100TaskAttachments);

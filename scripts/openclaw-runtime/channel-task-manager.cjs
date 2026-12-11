@@ -1,4 +1,5 @@
 'use strict';
+const i18n=require('./a100-i18n.cjs');
 // The ledger is separate from session transcripts. It never stores cfg or credentials.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -7,10 +8,33 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const recovery = require('./channel-task-recovery.cjs');
 const {taskTitle,duration,createTaskPresentation} = require('./channel-task-presentation.cjs');
 const preparation = require('./channel-task-preparation.cjs');
-const CHANNELS = new Set(['feishu', 'telegram', 'whatsapp', 'openclaw-weixin', 'wecom-openclaw-plugin']);
+const {createReceiveInbox}=require('./channel-receive-inbox.cjs');
+// Use channel IDs emitted by inbound contexts, not extension package IDs.
+const CHANNELS = new Set(['feishu', 'telegram', 'whatsapp', 'openclaw-weixin', 'wecom']);
 const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
+// Presentation only. Never change native mutation/retry/approval decisions.
+// Recognize simple read pipelines the native conservative classifier rejects.
+function isReadOnlyToolCall(name,args,nativeMutation) {
+  if (typeof nativeMutation !== 'function') return false;
+  if (nativeMutation(name,args) === false) return true;
+  if (!['exec','bash'].includes(name)) return false;
+  const command=args?.command??args?.cmd;
+  if(typeof command!=='string'||/[;&<>\n\r`\\]/.test(command)||command.includes('$('))return false;
+  const parts=[];let quote='',part='';
+  for(const char of command){
+    if(char===quote)quote='';
+    else if(!quote&&(char==='"'||char==="'"))quote=char;
+    else if(!quote&&char==='|'){if(!part.trim())return false;parts.push(part.trim());part='';continue;}
+    part+=char;
+  }
+  if(quote||!part.trim())return false;
+  parts.push(part.trim());
+  return parts.length>1&&parts.every(value=>
+    nativeMutation(name,{command:value})===false || /^uniq(?:\s+(?:-[cdu]+|--count|--repeated|--unique))*$/.test(value));
+}
 const textOf = ctx => String(ctx?.A100TaskText ?? ctx?.A100ResourceReplyText ?? ctx?.BodyForCommands ?? ctx?.CommandBody ?? ctx?.RawBody ?? ctx?.Body ?? '').trim();
-const isInteraction = text => Boolean(parseCommand(text)) || /^(?:继续执行|继续|先清理|重新检测|continue|continue execution|clean up first|recheck|A100_RESOURCE [a-f0-9]{32} (?:CONTINUE|DEFER|RECHECK))$/i.test(String(text??'').trim());
+const isNativeControl = text => /^(?:\/(?:help|commands|status|whoami|id|context|tools|usage|approvals|models|stop|abort|new|reset)|\/approve\s+\S+\s+(?:allow-once|allow-always|deny)|\/(?:think|thinking)\s+(?:off|minimal|low|medium|high|xhigh|max|default)|\/(?:verbose|reasoning|elevated|activation|send)\s+\S+|\/model(?:\s+[^\s]+)?|\/subagents(?:\s+(?:list|help))?)$/i.test(String(text??'').trim());
+const isInteraction = text => isNativeControl(text) || Boolean(parseCommand(text)) || Boolean(i18n.resourceAction(text)) || /^(?:继续执行|继续|先清理|重新检测|continue|continue execution|clean up first|recheck|A100_RESOURCE [a-f0-9]{32} (?:CONTINUE|DEFER|RECHECK))$/i.test(String(text??'').trim());
 // Only classification for intake capacity; execution still requires native authorization.
 function isIntakeControl(value) {
   if(typeof value==='string')return isInteraction(value);
@@ -23,6 +47,7 @@ function isIntakeControl(value) {
 function parseCommand(text) {
   if (typeof text !== 'string' || text.length > 8192 || /[\r\n`]/.test(text)) return null;
   const value = text.trim();
+  const french=i18n.taskCommand(value);if(french)return french;
   const exact = { '查看任务': 'list', '任务列表': 'list', '/tasks': 'list', 'tasks': 'list', '查看历史任务': 'history', 'task history': 'history', '停止任务': 'stop', '停止当前任务': 'stop', '停下当前任务': 'stop', 'stop task': 'stop', 'stop current task': 'stop', '恢复所有待恢复任务': 'resumeAll', '恢复全部待恢复任务': 'resumeAll', 'resume all pending tasks': 'resumeAll' };
   if (Object.hasOwn(exact,value.toLowerCase())) return { action: exact[value.toLowerCase()] };
   const history = /^(?:查看历史任务\s*|task history\s+)(?:第\s*)?([1-9]\d{0,3})(?:\s*页)?$/i.exec(value);
@@ -44,6 +69,7 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
   log = message => console.warn('[A100 channel tasks] ' + message), setTimer = setInterval, clearTimer = clearInterval } = {}) {
   const context = new AsyncLocalStorage(), ingressContext = new AsyncLocalStorage();
   const prepareIngressPool=preparation.createPreparationPool({limit:2});
+  const prepareTextPool=preparation.createPreparationPool({limit:8});
   const runtime = new Map(), lanes = new Map(), childOwners = new Map();
   const announcing = new Set(),restoring=new Set(),recoveryInFlight=new Set(),bulkRestoring=new Set();
   let recoveryConfig;
@@ -52,8 +78,9 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
   const pendingAdmissions=new Map();
   const preparingIngress=new Map();
   let data, loadError, closing = false, storeFailed = false, timer, adapters = {}, ingressCount = 0, managementCount = 0, pollingChildren = false;
-  const zh = ctx => ctx?.A100TaskLanguage ? ctx.A100TaskLanguage === 'zh' : /[\u3400-\u9fff]/.test(textOf(ctx));
-  const say = (ctx, cn, en) => zh(ctx) ? cn : en;
+  const language = ctx => i18n.detect(textOf(ctx),ctx?.A100TaskLanguage);
+  const zh = ctx => language(ctx)==='zh';
+  const say = (ctx, cn, en) => zh(ctx) ? cn : i18n.translate(en,language(ctx));
   const digest = value => createHash('sha256').update(value).digest('hex');
   function identity(ctx) {
     const channel = ctx?.A100WebTask === true ? 'webchat' : ctx?.OriginatingChannel ?? ctx?.Provider ?? ctx?.Surface;
@@ -106,10 +133,10 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
   function hasRecoveryWork() {
     return recoveryConfig!==undefined && data?.tasks.some(t=>needsRecoveryNotice(t)&&!t.route?.A100WebTask&&t.route&&(t.recoveryNoticeAttempts??0)<3&&(!adapters.canNotify||adapters.canNotify(t.route,recoveryConfig)));
   }
-  function idleTimer() {if(!runtime.size&&!hasRecoveryWork()&&timer){clearTimer(timer);timer=undefined;}}
+  function idleTimer() {if(!runtime.size&&!hasRecoveryWork()&&![...lanes.values()].some(l=>l.reset)&&timer){clearTimer(timer);timer=undefined;}}
   function taskNote(task,item,terminal=false) {
     if(item?.ctx.A100WebTask && typeof item.ctx.A100TaskNotify==='function') {
-      void notify(item.ctx,item.cfg,terminal?'':status(task,zh(item.ctx)),{key:'state:'+task.number,terminal,number:task.number,remove:terminal});
+      void notify(item.ctx,item.cfg,terminal?'':status(task,language(item.ctx)),{key:'state:'+task.number,terminal,number:task.number,remove:terminal});
     }
   }
   function rejectTask(ctx,cfg,cn,en) { const message=say(ctx,cn,en);ctx.A100TaskRejected?.(message);admitted();return notify(ctx,cfg,message); }
@@ -133,7 +160,8 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
       return true;
     } catch { log('status delivery failed; task is not retried'); return false; }
   }
-  function admitted() { ingressContext.getStore()?.resolve(); }
+  function admitted() { const scope=ingressContext.getStore();if(scope?.admissionContext)scope.admissionContext.admitted=true;scope?.resolve(); }
+  function preparationAuthorized(ctx,cfg,allowed=ctx.CommandAuthorized===true){const state=ingressContext.getStore()?.admissionContext;if(state && allowed)state.authorized={ctx,cfg};}
   async function ingress(run, options = {}) {
     // Nested adapters share one admission slot and the same release gate.
     if (ingressContext.getStore()) return run();
@@ -144,7 +172,7 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
     const parent=ingressContext.getStore();
     let released=false;const releaseSlot=()=>{if(released)return;released=true;ingressCount--;if(reserved)managementCount--;};
     let resolve; const gate = new Promise(r => { resolve = r; });
-    const complete = ingressContext.run({ beforeAdmission:options.beforeAdmission, signal:options.signal, resolve:()=>{releaseSlot();resolve();parent?.resolve();} }, () => Promise.resolve().then(run));
+    const complete = ingressContext.run({ beforeAdmission:options.beforeAdmission, signal:options.signal, admissionContext:options.admissionContext, resolve:()=>{releaseSlot();resolve();parent?.resolve();} }, () => Promise.resolve().then(run));
     complete.finally(() => { releaseSlot();resolve(); }).catch(() => log('channel handler failed after admission'));
     // Keep the native handler alive for its own cleanup/dedupe, but release
     // only its sequencing gate once the task is durably admitted.
@@ -165,6 +193,7 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
     const prepared=new Promise(resolve=>{finishPreparation=resolve;});
     let expired=false,timer;
     let admission;
+    const admissionContext={};
     const beforeAdmission=ctx=>admission??=(async()=>{
       if(expired)throw Error('Channel message preparation expired before task admission');
       signal.throwIfAborted();
@@ -187,12 +216,12 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
       // its own gate, including when several messages share a debounce flush.
       const intake=()=>{
         if(expired)throw Error('Channel message preparation expired before starting');
-        return ingressContext.exit(()=>ingress(run,{...options,beforeAdmission,signal}));
+        return ingressContext.exit(()=>ingress(run,{...options,beforeAdmission,signal,admissionContext}));
       };
       // Bound media preparation on ARM; local controls use neither this pool
       // nor the ordinary message-order gate.
       const pending=options.reserved?intake():new Promise((resolve,reject)=>{
-        prepareIngressPool(async()=>{
+        (options.media === false ? prepareTextPool : prepareIngressPool)(async()=>{
           const work=intake();work.then(resolve,reject);
           // Release the download slot before waiting for an earlier message
           // to be admitted; other chats must not wait on this chat's order.
@@ -203,6 +232,13 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
         timer=setTimeout(()=>{expired=true;reject(Error('Channel message preparation timed out'));},options.timeoutMs??300000);
         timer.unref?.();
       })]);
+    } catch(err) {
+      if(!options.signal?.aborted && admissionContext?.authorized && !admissionContext.admitted){
+        const {ctx,cfg}=admissionContext.authorized;
+        if(await notify(ctx,cfg,say(ctx,'消息准备失败，任务尚未接收，请稍后重新发送。','Message preparation failed. The task was not accepted; send it again later.'),undefined,{strict:true}))err.a100AdmissionRejected=true;
+      }
+      log('channel preparation failed: '+i18n.redact(err?.message??err));
+      throw err;
     } finally {
       clearTimeout(timer);controller.abort();release();
       if(preparingIngress.get(key)===ordered)ordered.then(()=>{
@@ -288,6 +324,17 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
     if(task.stageStartedAt!=null)log(`task ${task.number} end=${state} stage=${task.stage} elapsedMs=${Math.max(0,now()-task.stageStartedAt)}`);
     task.state = state; task.endedAt = now(); delete task.resourceToken; delete task.resourceHardBlocked;
     const item = runtime.get(task.number);
+    if(item) {
+      task.replyOutcome={nativeFinished:item.nativeFinished===true,missingReply:task.reason==='missing-reply',
+        answerSent:item.replyDelivery?.answerSent===true,blockSent:item.replyDelivery?.blockSent===true,
+        observedDelivery:item.observedReplyDelivery===true,intentionalSilence:item.intentionalSilence===true,
+        finalCount:item.finalReplyCount??0};
+      log(`task ${task.number} outcome=${JSON.stringify({state,reason:task.reason??null,runIds:task.nativeRunIds??[],...task.replyOutcome})}`);
+      if(task.reason==='missing-reply'&&!item.missingReplyNotified){
+        item.missingReplyNotified=true;
+        void notify(item.ctx,item.cfg,missingReplyText(item.ctx),'missing-reply:'+task.number,{strict:true});
+      }
+    }
     delete task.request;delete task.saved;
     item?.resolveFinished?.(); item?.off?.(); runtime.delete(task.number);
     for (const [key, owner] of childOwners) if (owner === task.number) childOwners.delete(key);
@@ -311,7 +358,7 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
   }
   const presentation=createTaskPresentation({now,tasks:()=>data?.tasks??[],laneFor,executionMs,stageName});
   const status=(task,language)=>presentation.status(task,language);
-  const title=(task,ctx)=>taskTitle(task,zh(ctx));
+  const title=(task,ctx)=>taskTitle(task,language(ctx));
   const taskTag=(task,suffix='state',extra={})=>({key:suffix+':'+task.number,number:task.number,...extra});
   function selectedCommand(command,ctx,id) {
     if(!command.number)return command;
@@ -325,7 +372,7 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
     task.stage=stage;task.stageStartedAt=now();
     log(`task ${task.number} stage=${stage}${previous?' previous='+previous+' elapsedMs='+elapsed:''}`);
   }
-  function stageName(task,language) { return task.state==='stopping'?(language?'等待停止完成':'waiting for stop'):task.state==='background'?(language?'后台子任务':'background subtasks'):task.stage==='preparing'?(language?'准备执行':'preparing'):task.stage==='cleanup'?(language?'结束处理中':'finishing'):task.stage==='delivery'?(language?'回复发送中':'sending reply'):task.stage==='tool'?(language?'工具执行中':'tool execution'):(language?'模型处理中':'model processing'); }
+  function stageName(task,locale) { const language=locale===true||locale==='zh';const value=task.state==='stopping'?(language?'等待停止完成':'waiting for stop'):task.state==='background'?(language?'后台子任务':'background subtasks'):task.stage==='preparing'?(language?'准备执行':'preparing'):task.stage==='cleanup'?(language?'结束处理中':'finishing'):task.stage==='delivery'?(language?'回复发送中':'sending reply'):task.stage==='tool'?(language?'工具执行中':'tool execution'):(language?'模型处理中':'model processing');return i18n.translate(value,typeof locale==='boolean'?(locale?'zh':'en'):locale); }
   function finishWork(task,item,state) {
     if(TERMINAL.has(task.state))return;
     state=resultState(task,item,state);
@@ -352,7 +399,7 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
       if (task.state === 'waiting_resource') { item.resolve(result); return; }
       const stopped=task.state==='stopping';
       finishWork(task,item,stopped?'cancelled':item.failed?'failed':'completed');
-      if(stopped&&!item.children.size)void notify(item.ctx,item.cfg,say(item.ctx,`已停止：${title(task,item.ctx)} · ${duration(executionMs(task),true,'run')}。已完成的操作不会回滚。`,`Stopped: ${title(task,item.ctx)} · ${duration(executionMs(task),false,'run')}. Completed actions were not rolled back.`));
+      if(stopped&&!item.children.size)void notify(item.ctx,item.cfg,say(item.ctx,`已停止：${title(task,item.ctx)} · ${duration(executionMs(task),true,'run')}。已完成的操作不会回滚。`,`Stopped: ${title(task,item.ctx)} · ${duration(executionMs(task),language(item.ctx),'run')}. Completed actions were not rolled back.`));
       item.resolve(result);
     } catch (err) {
       // Cancel not-yet-started children as well; never release a running child
@@ -362,8 +409,8 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
       if(!stopped)task.failureCode=err.a100TaskReason?'precondition':'execution';
       finishWork(task,item,stopped?'cancelled':err.a100TaskReason?'interrupted':'failed');
       void notify(item.ctx, item.cfg, stopped
-        ? say(item.ctx,`已停止：${title(task,item.ctx)} · ${duration(executionMs(task),true,'run')}。已完成的操作不会回滚。`,`Stopped: ${title(task,item.ctx)} · ${duration(executionMs(task),false,'run')}. Completed actions were not rolled back.`)
-        : say(item.ctx, `${title(task,item.ctx)}：未完成 · ${duration(executionMs(task),true,'run')}。${err.a100TaskReason??'请核对结果后再决定是否重新提交。'}`, `${title(task,item.ctx)}: not completed · ${duration(executionMs(task),false,'run')}. ${err.a100TaskReasonEn??'Check results before resubmitting.'}`));
+        ? say(item.ctx,`已停止：${title(task,item.ctx)} · ${duration(executionMs(task),true,'run')}。已完成的操作不会回滚。`,`Stopped: ${title(task,item.ctx)} · ${duration(executionMs(task),language(item.ctx),'run')}. Completed actions were not rolled back.`)
+        : say(item.ctx, `${title(task,item.ctx)}：未完成 · ${duration(executionMs(task),true,'run')}。${err.a100TaskReason??'请核对结果后再决定是否重新提交。'}`, `${title(task,item.ctx)}: not completed · ${duration(executionMs(task),language(item.ctx),'run')}. ${i18n.translate(err.a100TaskReasonEn??'Check results before resubmitting.',language(item.ctx))}`));
       if(stopped)item.resolve({cancelled:true});else item.reject(err);
     } finally {
       // A same-process Gateway restart must not overlap work that has not drained.
@@ -379,6 +426,12 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
   }
   function recordOutcome(task,item,result) {
     if(result?.kind==='failed-retryable'||result?.error)item.failed=true;
+    if(result?.a100MissingReplyNoticeSent===true)item.missingReplyNotified=true;
+    if(result?.a100IntentionalSilence===true)item.intentionalSilence=true;
+    if(result?.observedReplyDelivery===true)item.observedReplyDelivery=true;
+    if(result?.sendPolicyDenied===true||result?.sourceReplyDeliveryMode==='message_tool_only'||result?.beforeAgentRunBlocked===true)item.replyExempt=true;
+    if(result?.noVisibleReplyFallbackEligible===true)item.missingReplyEligible=true;
+    if(Number.isSafeInteger(result?.counts?.final)&&result.counts.final>0)item.finalReplyCount=Math.max(item.finalReplyCount??0,result.counts.final);
     const counts=result?.failedCounts;
     if((counts?.tool??0)>0||(counts?.block??0)>0)task.deliveryWarning=true;
     if((counts?.final??0)>0){
@@ -399,7 +452,18 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
     else if(receipt?.answerFailed)item.deliveryFailed=true;
     if(receipt?.answerFailed||receipt?.noticeFailed)task.deliveryWarning=true;
     if(item.deliveryFailed){task.deliveryFailed=true;task.reason='delivery-failed';task.failureCode='delivery';return 'failed';}
+    // Only native evidence of a missing reply can fail an otherwise successful
+    // run. Zero counters alone include legitimate silent/control turns.
+    // Registered children may still produce the answer; decide after they end.
+    const hasDeliveredAnswer=receipt?.answerSent||receipt?.blockSent||!receipt&&(item.finalReplyCount??0)>0;
+    if(!item.children.size&&item.missingReplyEligible&&!item.intentionalSilence&&!item.replyExempt&&!item.observedReplyDelivery&&!hasDeliveredAnswer){
+      task.reason='missing-reply';task.failureCode='missing_reply';return 'failed';
+    }
     return state;
+  }
+  function missingReplyText(ctx) {
+    return say(ctx,'本次任务已结束，但未生成有效回复，无法确认任务完成。请核对已执行的操作后再决定是否重试。',
+      'This run ended without a usable reply, so task completion could not be confirmed. Review any actions already performed before deciding whether to retry.');
   }
   function releaseDetached(task,item) {
     if(item.detached && item.mainSettled && !item.children.size && runtime.get(task.number)===item){
@@ -418,10 +482,14 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
     if (!task || !item || !item.ready) return;
     lane.queue.shift(); lane.current = number; task.state = 'running'; task.startedAt = now(); item.nextNoticeAt = task.startedAt + firstProgressMs; setStage(task,'preparing');
     try { persist(); } catch (err) { completeTask(task,'interrupted');item.resolve({cancelled:true});return; }
-    if (item.wasQueued) void notify(item.ctx, item.cfg, say(item.ctx, `开始执行：${title(task,item.ctx)} · ${duration(now()-task.createdAt,true,'wait')}。`, `Starting: ${title(task,item.ctx)} · ${duration(now()-task.createdAt,false,'wait')}.`), taskTag(task));
+    if (item.wasQueued) void notify(item.ctx, item.cfg, say(item.ctx, `开始执行：${title(task,item.ctx)} · ${duration(now()-task.createdAt,true,'wait')}。`, `Starting: ${title(task,item.ctx)} · ${duration(now()-task.createdAt,language(item.ctx),'wait')}.`), taskTag(task));
     void execute(task, item);
   }
   function tick() {
+    for(const lane of lanes.values())if(lane.reset && now()>=lane.reset.nextNoticeAt){
+      lane.reset.nextNoticeAt=now()+progressMs;
+      void notify(lane.reset.ctx,lane.reset.cfg,resetText(lane.reset,lane.reset.ctx));
+    }
     if(!closing&&hasRecoveryWork())void announceRecovery(recoveryConfig);
     if(!pollingChildren && adapters.childStatus && childOwners.size){pollingChildren=true;void pollChildren().catch(()=>log('child status unavailable')).finally(()=>pollingChildren=false);}
     try { for (const [number, item] of runtime) {
@@ -433,11 +501,11 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
         const since=Math.min(...item.cleanupWaits.values());
         if(now()>=Math.max(since+30000,item.nextCleanupNoticeAt??0)){
           item.nextCleanupNoticeAt=now()+progressMs;
-          void notify(item.ctx,item.cfg,say(item.ctx,`${title(task,item.ctx)} · ${duration(executionMs(task),true,'run')}。仍在等待上一轮清理完成，同一会话的后续任务保持排队；可查看任务，其他会话不受影响。`,`${title(task,item.ctx)} · ${duration(executionMs(task),false,'run')}. Still waiting for the previous run to finish cleanup. Later tasks in this conversation remain queued; task status and other conversations remain available.`),taskTag(task));
+          void notify(item.ctx,item.cfg,say(item.ctx,`${title(task,item.ctx)} · ${duration(executionMs(task),true,'run')}。仍在等待上一轮清理完成，同一会话的后续任务保持排队；可查看任务，其他会话不受影响。`,`${title(task,item.ctx)} · ${duration(executionMs(task),language(item.ctx),'run')}. Still waiting for the previous run to finish cleanup. Later tasks in this conversation remain queued; task status and other conversations remain available.`),taskTag(task));
         }
       } else if (['running','stopping','background'].includes(task.state) && now() >= item.nextNoticeAt) {
         item.nextNoticeAt = now() + progressMs;
-        void notify(item.ctx,item.cfg,say(item.ctx,`${title(task,item.ctx)} · ${duration(executionMs(task),true,'run')} · ${stageName(task,true)}。`,`${title(task,item.ctx)} · ${duration(executionMs(task),false,'run')} · ${stageName(task,false)}.`),{key:'state:'+number,number});
+        void notify(item.ctx,item.cfg,say(item.ctx,`${title(task,item.ctx)} · ${duration(executionMs(task),true,'run')} · ${stageName(task,true)}。`,`${title(task,item.ctx)} · ${duration(executionMs(task),language(item.ctx),'run')} · ${stageName(task,language(item.ctx))}.`),{key:'state:'+number,number});
       }
     } } catch {safePersist();log('task timer failed; new work remains blocked');}
   }
@@ -452,9 +520,10 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
     try {
       if(item.controller.signal.aborted||closing||runtime.get(task.number)!==item||task.state!=='queued')return;
       if(item.wasQueued){
+        const blocker=queueBlocker(task,item.ctx);
         const lane=laneFor(task.lane),current=data.tasks.find(t=>t.number===lane.current);
         const finishing=current?.state==='stopping'||runtime.get(lane.current)?.cleanupWaits?.size;
-        await notify(item.ctx,item.cfg,say(item.ctx,`已排队：${title(task,item.ctx)}\n排在第${lane.queue.indexOf(task.number)+1}位 · ${duration(now()-task.createdAt,true,'wait')}\n${finishing?'上一任务仍在结束处理中，完成后再执行。\n':''}回复“查看任务”可查看或调整顺序。`,`Queued: ${title(task,item.ctx)}\nPosition ${lane.queue.indexOf(task.number)+1} · ${duration(now()-task.createdAt,false,'wait')}\n${finishing?'The previous task is finishing cleanup; this task will start afterward.\n':''}Reply “tasks” to view or change the order.`),taskTag(task));
+        await notify(item.ctx,item.cfg,(blocker?blocker+'\n':'')+say(item.ctx,`已排队：${title(task,item.ctx)}\n排在第${lane.queue.indexOf(task.number)+1}位 · ${duration(now()-task.createdAt,true,'wait')}\n${finishing?'上一任务仍在结束处理中，完成后再执行。\n':''}回复“查看任务”可查看或调整顺序。`,`Queued: ${title(task,item.ctx)}\nPosition ${lane.queue.indexOf(task.number)+1} · ${duration(now()-task.createdAt,language(item.ctx),'wait')}\n${finishing?i18n.translate('The previous task is finishing cleanup; this task will start afterward.\n',language(item.ctx)):''}Reply “tasks” to view or change the order.`),taskTag(task));
       }
       if(item.controller.signal.aborted||closing||runtime.get(task.number)!==item||task.state!=='queued')return;
       item.ready=true;pump(task.lane);
@@ -532,12 +601,28 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
       }
       // The summary reports durable admissions, not successful execution.
       const reasons={attachment:['附件失效','attachment unavailable'],missing:['原始内容缺失','original content unavailable'],configuration:['配置检查未通过','configuration check failed'],capacity:['队列已满','queue full'],busy:['正在恢复','already being restored'],changed:['任务状态已变化','task state changed'],expired:['恢复期限已过','recovery expired'],storage:['记录保存失败','record save failed'],unavailable:['服务暂不可用','service unavailable'],unauthorized:['没有操作权限','not authorized']};
-      const details=[...skipped].map(([reason,n])=>`${(reasons[reason]??reasons.changed)[zh(ctx)?0:1]} ${n}${zh(ctx)?'项':''}`).join(zh(ctx)?'，':', ');
+      const details=[...skipped].map(([reason,n])=>`${i18n.translate((reasons[reason]??reasons.changed)[zh(ctx)?0:1],language(ctx))} ${n}${zh(ctx)?'项':''}`).join(zh(ctx)?'，':', ');
       const failed=candidates.length-queued;
       return notify(ctx,cfg,say(ctx,
         `${queued?'已将 '+queued+' 项待恢复任务加入队列，按顺序执行。':'未恢复任何任务。'}${failed?'未恢复 '+failed+' 项：'+details+'。':''}回复“查看任务”查看。`,
-        `${queued?queued+' pending task(s) added to the queue in order.':'No tasks were resumed.'}${failed?' '+failed+' not resumed: '+details+'.':''} Reply “tasks” to check.`));
+        `${queued?i18n.format('{0} pending task(s) added to the queue in order.',[queued],language(ctx)):i18n.translate('No tasks were resumed.',language(ctx))}${failed?i18n.format(' {0} not resumed: {1}.',[failed,details],language(ctx)):''} Reply “tasks” to check.`));
     } finally {bulkRestoring.delete(id.owner);}
+  }
+  function resetText(reset,ctx) {
+    const elapsed=duration(now()-reset.at,language(ctx),'wait');
+    return say(ctx,
+      `正在创建新会话 · ${elapsed}。${reset.phase==='cleanup'?'等待上一任务结束处理，完成后会通知你。':'正在确认会话重置结果，完成后会通知你。'}`,
+      i18n.format(reset.phase==='cleanup'
+        ? 'Creating a new conversation · {0}. Waiting for the previous task to finish cleanup. You will be notified when ready.'
+        : 'Creating a new conversation · {0}. Confirming the reset result. You will be notified when ready.',[elapsed],language(ctx)));
+  }
+  function queueBlocker(id,ctx) {
+    const lane=lanes.get(id.lane);if(!lane)return '';
+    if(lane.reset)return resetText(lane.reset,ctx);
+    const current=data.tasks.find(t=>t.number===lane.current);
+    if(!current || current.owner===id.owner)return '';
+    // Other owners share execution, never their title, history or permissions.
+    return say(ctx,'同一会话的其他入口正在处理任务，结束后按顺序执行。','Another entry point is processing a task in this conversation. Queued tasks will run after it finishes.');
   }
   async function control(command, ctx, cfg, id) {
     if (ctx.CommandAuthorized !== true) return notify(ctx,cfg,say(ctx,'当前账号没有任务管理权限。','This account is not authorized to manage tasks.'));
@@ -548,7 +633,7 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
         ? data.tasks.find(t=>t.lane===id.lane&&['running','waiting_resource','stopping'].includes(t.state))??active.find(t=>t.state==='background')
         : active.find(t => ['running','waiting_resource'].includes(t.state))??active.find(t=>t.state==='stopping');
     if (command.action === 'list' || command.action === 'history') {
-      await presentation.show(id.owner,zh(ctx),command.action==='history',Math.max(1,command.page??1),message=>notify(ctx,cfg,message,undefined,{strict:true}));return;
+      await presentation.show(id.owner,language(ctx),command.action==='history',Math.max(1,command.page??1),message=>notify(ctx,cfg,[command.action==='list'?queueBlocker(id,ctx):'',message].filter(Boolean).join('\n\n'),undefined,{strict:true}));return;
     }
     if (!task) {
       if(command.action==='stop'&&typeof ctx.A100TaskStop==='function') {
@@ -571,7 +656,7 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
       return notify(ctx,cfg,help);
     }
     if(command.action==='stop'&&!canStop(task,ctx))return notify(ctx,cfg,say(ctx,'当前账号没有停止该任务的权限。','This account is not authorized to stop this task.'));
-    if(command.action==='detail')return notify(ctx,cfg,status(task,zh(ctx))+'\n'+(task.request??task.summary??'')+(task.requestOmitted?say(ctx,'\n长正文已清理，摘要保留。','\nLong request text was cleared; its summary remains.'):''));
+    if(command.action==='detail')return notify(ctx,cfg,status(task,language(ctx))+'\n'+(task.request??task.summary??'')+(task.requestOmitted?say(ctx,'\n长正文已清理，摘要保留。','\nLong request text was cleared; its summary remains.'):''));
     const item = runtime.get(task.number), lane = laneFor(task.lane);
     if (command.action === 'delete') {
       if (!TERMINAL.has(task.state)) return notify(ctx,cfg,say(ctx,'请先停止或取消任务，再删除记录。','Stop or cancel the task before deleting its record.'));
@@ -587,18 +672,10 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
       clearTaskResource(task,item); completeTask(task,'cancelled');
     } else if ((['running','stopping','background'].includes(task.state) && command.action === 'stop') || task.state === 'waiting_resource' && item?.resolving) {
       if(typeof ctx.A100TaskStop==='function')await ctx.A100TaskStop(task);else stopItem(task,item);
-      return notify(ctx,cfg,say(ctx,`正在停止：${title(task,ctx)} · ${duration(executionMs(task),true,'run')}。已发出的操作不会回滚，结束后再执行下一项。`,`Stopping: ${title(task,ctx)} · ${duration(executionMs(task),false,'run')}. Issued actions are not rolled back; the next task starts after it ends.`));
+      return notify(ctx,cfg,say(ctx,`正在停止：${title(task,ctx)} · ${duration(executionMs(task),true,'run')}。已发出的操作不会回滚，结束后再执行下一项。`,`Stopping: ${title(task,ctx)} · ${duration(executionMs(task),language(ctx),'run')}. Issued actions are not rolled back; the next task starts after it ends.`));
     } else return notify(ctx,cfg,say(ctx,'该任务当前不能执行此操作。','This action is not available for the task in its current state.'));
     const action=command.action==='priority'?say(ctx,'已调整为优先执行','Prioritized'):command.action==='delete'?say(ctx,'已删除记录','Record deleted'):say(ctx,'已取消','Cancelled');
     return notify(ctx,cfg,action+'：'+title(task,ctx)+(command.action==='priority'?say(ctx,'。当前任务结束后开始。','. It will start after the current task ends.'):'。'));
-  }
-  function isNativeControl(text) {
-    if (/^\/(?:help|commands|status|whoami|id|context|tools|usage|approvals|models|stop|abort|new|reset)$/i.test(text)) return true;
-    if (/^\/approve\s+\S+\s+(?:allow-once|allow-always|deny)$/i.test(text))return true;
-    return /^\/(?:think|thinking)\s+(?:off|minimal|low|medium|high|xhigh|max|default)$/i.test(text)
-      || /^\/(?:verbose|reasoning|elevated|activation|send)\s+\S+$/i.test(text)
-      || /^\/model(?:\s+[^\s]+)?$/i.test(text)
-      || /^\/subagents(?:\s+(?:list|help))?$/i.test(text);
   }
   function stopItem(task,item) {
     if(!item||task.state==='stopping')return;
@@ -614,11 +691,12 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
       acceptTask(ctx);
       return notify(ctx,cfg,say(ctx,'当前会话还有其他用户的任务，请等任务结束后再重置。','Other users have tasks in this conversation. Wait for them to finish before resetting it.'));
     }
-    const lane=laneFor(id.lane),previous=lane.resetPromise;
-    lane.frozen++;acceptTask(ctx);let removed=0;
-    let release;const gate=new Promise(r=>release=r);lane.resetPromise=gate;
+    const lane=laneFor(id.lane);
+    if(lane.reset){acceptTask(ctx);return notify(ctx,cfg,resetText(lane.reset,ctx));}
+    lane.reset={at:now(),ctx,cfg,phase:'cleanup',nextNoticeAt:now()+30000};
+    lane.frozen++;acceptTask(ctx);ensureTimer();let removed=0;
     try {
-      if(previous)await previous;
+      void notify(ctx,cfg,resetText(lane.reset,ctx));
       const waits=[];
       for(const task of data.tasks.filter(t=>t.owner===id.owner&&!TERMINAL.has(t.state))){
         const item=runtime.get(task.number);
@@ -626,11 +704,33 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
         else {clearTaskResource(task,item);removed++;task.reason='session-reset';completeTask(task,'interrupted');}
       }
       await Promise.all(waits);
-      const result=await work(cfg);if(removed)await notify(ctx,cfg,say(ctx,`已中断 ${removed} 项旧任务，请在新会话重新提交需要的任务。`,`${removed} queued task(s) interrupted. Resubmit needed tasks in the new session.`));return result;
-    } finally {release();lane.frozen--;pump(id.lane);}
+      if(closing)throw Error('Gateway is restarting; conversation reset was not applied');
+      lane.reset.phase='reset';
+      const before=adapters.capture?await adapters.capture(ctx,cfg):undefined;
+      const result=await context.run({resetSessionKey:ctx.SessionKey},()=>work(cfg));
+      if(adapters.capture){
+        const after=await adapters.capture(ctx,cfg);
+        if(!after?.sessionId || before?.sessionId===after.sessionId)throw Error('Session reset could not be confirmed');
+      }
+      if(removed)await notify(ctx,cfg,say(ctx,`已中断 ${removed} 项旧任务，请在新会话重新提交需要的任务。`,`${removed} queued task(s) interrupted. Resubmit needed tasks in the new session.`));
+      void notify(ctx,cfg,say(ctx,'新会话已创建，可以发送任务。','The new conversation is ready. You can send a task.'));
+      return result;
+    } catch(err) {
+      log('session reset failed: '+i18n.redact(err?.message??err));
+      return rejectTask(ctx,cfg,'未能确认新会话已创建，请查看任务状态后重试。','The new conversation could not be confirmed. Check task status before retrying.');
+    } finally {delete lane.reset;lane.frozen--;pump(id.lane);idleTimer();}
   }
   async function run(ctx,cfg,work) {
-    if (!identity(ctx) || context.getStore()?.task) return work();
+    if(!ctx.A100TaskLanguage){
+      const owner=identity(ctx)?.owner;
+      const previous=owner?data?.tasks?.filter(t=>t.owner===owner&&t.route?.A100TaskLanguage).at(-1)?.route.A100TaskLanguage:undefined;
+      const detected=i18n.detect(textOf(ctx),undefined,previous);
+      if(detected==='fr')ctx={...ctx,A100TaskLanguage:'fr'};
+    }
+    if (!identity(ctx)) return work();
+    const activeScope=context.getStore();
+    if(activeScope?.resetSessionKey===ctx.SessionKey && /^\/(?:new|reset)$/i.test(textOf(ctx)))return work(cfg);
+    if(activeScope?.task){const result=await work();recordOutcome(activeScope.task,activeScope.item,result);return result;}
     const beforeAdmission=ingressContext.getStore()?.beforeAdmission;
     if(beforeAdmission)await beforeAdmission(ctx);
     let id;
@@ -653,11 +753,17 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
         if(!safePersist()&&command.action!=='stop')return rejectTask(ctx,cfg,'任务操作无法保存，未执行。请检查磁盘和任务记录后重试。','The task action could not be saved and was not applied. Check disk space and task records before retrying.');
       }
       if(controlKey){handledControls.set(controlKey,now());if(handledControls.size>1000)handledControls.delete(handledControls.keys().next().value);}
+      if(laneFor(id.lane).reset && ['resume','resumeAll','supplement'].includes(selected.action))return rejectTask(ctx,cfg,
+        '会话正在重置，本条任务尚未接收。请收到完成提示后重新发送。',
+        'The conversation is resetting. This task was not accepted. Send it again after the completion notice.');
       if(selected.action==='resume')return resumeTask(selected,ctx,cfg,id,work);
       if(selected.action==='resumeAll')return resumeAll(ctx,cfg,id,work);
       acceptTask(ctx);return control({...selected,displayNumber:command.number},ctx,cfg,id);
     }
     if(ctx.CommandAuthorized===true && /^\/(?:new|reset)$/i.test(text)) return resetScope(ctx,cfg,id,work);
+    if(laneFor(id.lane).reset && !/^\/(?:help|commands|status|whoami|id|context|tools|usage|approvals|models|stop|abort)$/i.test(text))return rejectTask(ctx,cfg,
+      '会话正在重置，本条任务尚未接收。请收到完成提示后重新发送。',
+      'The conversation is resetting. This task was not accepted. Send it again after the completion notice.');
     const resourceChoice = adapters.isResourceChoice?.(ctx);
     if (resourceChoice) {
       if(closing)return rejectTask(ctx,cfg,'服务正在重启，资源选择未执行，请恢复后重新查看任务。','The service is restarting. The resource choice was not applied; check your tasks after recovery.');
@@ -738,7 +844,7 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
       ctx.A100TaskLanguage=recent?.route.A100TaskLanguage??'zh';saved.route.A100TaskLanguage=ctx.A100TaskLanguage;
     }
     const titleText=preparation.description(saved.content,request);
-    const task = { ...id,number:++data.sequence,messageId,request,saved,route:saved.route,summary:taskTitle({request,saved},zh(ctx)),titleFinal:true,...(!titleText?{titleKind:preparation.attachmentKind(saved.content)}:{}),createdAt:now(),state:'queued' };
+    const task = { ...id,number:++data.sequence,messageId,request,saved,route:saved.route,summary:taskTitle({request,saved},language(ctx)),titleFinal:true,...(!titleText?{titleKind:preparation.attachmentKind(saved.content)}:{}),createdAt:now(),state:'queued' };
     const item=makeItem(ctx,cfg,work,lane.current!==null||lane.queue.length>0||lane.frozen>0,attachmentBytes),done=item.done;
     let releaseAdmission;
     pendingAdmissions.set(task.number,new Promise(resolve=>{releaseAdmission=resolve;}));
@@ -766,7 +872,7 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
     }
     if(!childOwners.has(params.sessionKey))item.sessionId ??= params.sessionId; if(params.sessionId)item.sessions.add(params.sessionId);
     if(task.state==='stopping') item.controller.abort();
-    return {...params,abortSignal:params.abortSignal?AbortSignal.any([params.abortSignal,item.controller.signal]):item.controller.signal};
+    return {...params,...(item.ctx.A100TaskLanguage?{A100TaskLanguage:item.ctx.A100TaskLanguage}:{}),abortSignal:params.abortSignal?AbortSignal.any([params.abortSignal,item.controller.signal]):item.controller.signal};
   }
   function child(sessionKey) { const scope=context.getStore();if(scope){childOwners.set(sessionKey,scope.task.number);scope.item.children.add(sessionKey);} }
   async function spawnChild(work,params={}) {
@@ -890,6 +996,20 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
     finally { if(scope){scope.item.toolCount=Math.max(0,(scope.item.toolCount??1)-1);setStage(scope.task,scope.item.pendingDeliveries?'delivery':scope.item.toolCount?'tool':'model');} }
   }
   function nonTerminalWarning(result) {return adapters.isNonTerminalWarning?.(result)===true;}
+  // Only native structured metadata may identify a recoverable warning. Never
+  // infer success from warning text, answer length or a partial streamed reply.
+  function deferToolWarning(payload) {
+    return Boolean(context.getStore()?.task && adapters.warningTurn?.(payload));
+  }
+  function suppressToolWarning(payload) {
+    const scope=context.getStore();
+    if(!deferToolWarning(payload)||!scope)return false;
+    const {task,item}=scope,receipt=item.replyDelivery;
+    return task.state==='running' && !item.failed && !item.finalReplyFailed
+      && !item.controller.signal.aborted && !item.children.size
+      && receipt?.answerSent===true && receipt.answerFailed!==true
+      && item.warningAnswerTurns?.has(adapters.warningTurn(payload));
+  }
   function observeResult(result,kind='fatal') {
     const scope=context.getStore();if(!scope||result?.details?.a100ExecutionPolicy)return;
     if(result?.isError&&nonTerminalWarning(result)){scope.task.partialFailure=true;return;}
@@ -913,12 +1033,15 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
   }
   function observeReplyDelivery(payload,kind,outcome) {
     const scope=context.getStore();
-    if(!scope||TERMINAL.has(scope.task.state)||scope.task.state==='waiting_resource'||kind!=='final'||payload?.isReasoning||outcome==='skipped')return;
+    if(!scope||TERMINAL.has(scope.task.state)||scope.task.state==='waiting_resource'||!['final','block'].includes(kind)||payload?.isReasoning||outcome==='skipped')return;
     const hasContent=Boolean(payload?.text?.trim()||payload?.mediaUrl||payload?.mediaUrls?.length);
     if(!hasContent)return;
     const receipt=scope.item.replyDelivery??={};
+    if(kind==='block'){if(payload.isError!==true&&outcome==='sent')receipt.blockSent=true;return;}
     const category=payload.isError===true?'notice':'answer';
     receipt[category+(outcome==='sent'?'Sent':'Failed')]=true;
+    const answerTurn=adapters.answerTurn?.(payload);
+    if(category==='answer' && outcome==='sent' && answerTurn)(scope.item.warningAnswerTurns??=new WeakSet()).add(answerTurn);
   }
   async function deliverReply(payload,kind,work) {
     return delivery(async()=>{
@@ -938,7 +1061,11 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
     if(scope.item.controller.signal.aborted){if(token)adapters.clearResource?.(scope.item.ctx,token);throw Object.assign(Error('Task stopped'),{name:'AbortError'});}
     if(TERMINAL.has(scope.task.state))return;
     if(kind==='choice'||kind==='deferred') { if(scope.task.resourceWaitAt==null)scope.task.resourceWaitAt=now(); scope.task.state='waiting_resource'; scope.task.resourceHardBlocked=details.hardBlocked===true; if(scope.task.resourceToken!==token)scope.task.resourceExpiresAt=now()+ttl; scope.task.resourceToken=token; persist(); }
-    else if(kind==='resumed') { if(scope.task.resourceWaitAt!=null){const waited=now()-scope.task.resourceWaitAt;scope.task.pausedMs=(scope.task.pausedMs??0)+waited;scope.item.nextNoticeAt+=waited;delete scope.task.resourceWaitAt;} scope.task.state='running';delete scope.task.resourceToken;delete scope.task.resourceHardBlocked;persist(); }
+    else if(kind==='resumed') { if(scope.task.resourceWaitAt!=null){const waited=now()-scope.task.resourceWaitAt;scope.task.pausedMs=(scope.task.pausedMs??0)+waited;scope.item.nextNoticeAt+=waited;delete scope.task.resourceWaitAt;} scope.task.state='running';delete scope.task.resourceToken;delete scope.task.resourceHardBlocked;
+      // A decision prompt belongs to the previous paused turn, not the answer
+      // produced after resources recover.
+      for(const key of ['intentionalSilence','observedReplyDelivery','replyExempt','missingReplyEligible','finalReplyCount'])delete scope.item[key];
+      persist(); }
     else if(kind==='expired') scope.item.resourceExpired=true;
   }
   function options(options={}) { const scope=context.getStore();if(!scope)return options;return {...options,abortSignal:options.abortSignal?AbortSignal.any([options.abortSignal,scope.item.controller.signal]):scope.item.controller.signal}; }
@@ -974,8 +1101,8 @@ function createTaskManager({ file = process.env.A100_CHANNEL_TASKS_PATH || path.
     }
     trimHistory();try{persist();}catch{}
   }
-  return { configure:value=>{adapters={...adapters,...value};},run,ingress,prepareIngress,prepareAdmission,preparationSignal:()=>ingressContext.getStore()?.signal,parseCommand,identity,textOf,input,ownsNativeRecovery,announceRecovery,announceWebRecovery,beginShutdown,attempt,trackSettlement,settleAttempt,nativeRun,contextFailureText,tool,delivery,deliverReply,observeReplyDelivery,deliveryFailureText,child,spawnChild,childSpawned,childEnded,abortWeb,isUserStop,config:fallback=>context.getStore()?.item.cfg??fallback,options,observeResult,observeDelivery,observeDispatch,resourceEvent,startup,shutdown,tick,
-    snapshot:()=>{load();return structuredClone(data);},isIntakeControl,isTaskCommand:text=>Boolean(parseCommand(text)),isInteraction,isManaged:ctx=>Boolean(identity(ctx)) };
+  return { createReceiveInbox:opts=>createReceiveInbox({...opts,file:opts.file??path.join(path.dirname(file),'receive',digest(String(opts.accountId))+'.json')}), isReadOnlyToolCall, preparationAuthorized, deferToolWarning, suppressToolWarning, configure:value=>{adapters={...adapters,...value};},run,ingress,prepareIngress,prepareAdmission,preparationSignal:()=>ingressContext.getStore()?.signal,parseCommand,identity,textOf,input,ownsNativeRecovery,announceRecovery,announceWebRecovery,beginShutdown,attempt,trackSettlement,settleAttempt,nativeRun,contextFailureText,tool,delivery,deliverReply,deliveryFailureText,observeReplyDelivery,child,spawnChild,childSpawned,childEnded,abortWeb,isUserStop,config:fallback=>context.getStore()?.item.cfg??fallback,options,observeResult,observeDelivery,observeDispatch,resourceEvent,startup,shutdown,tick,
+    hasActiveTask:()=>Boolean(context.getStore()?.task),snapshot:()=>{load();return structuredClone(data);},isIntakeControl,isTaskCommand:text=>Boolean(parseCommand(text)),isInteraction,isManaged:ctx=>Boolean(identity(ctx)) };
 }
 module.exports=createTaskManager();
 module.exports.createTaskManager=createTaskManager;

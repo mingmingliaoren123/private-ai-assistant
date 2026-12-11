@@ -1,3 +1,4 @@
+import {copyLocales} from './test-support/copy-locales.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
@@ -42,7 +43,7 @@ test('finished runs release callbacks and config; same-run retries keep bounded 
   source = source.replace('return { configure, registerRun, bindChild, buildPromptLines, prepareParams, runTool, finishRun };',
     'return { configure, registerRun, bindChild, buildPromptLines, prepareParams, runTool, finishRun, inspect: () => ({runs, children, completed}) };');
   const module = { exports: {} };
-  vm.runInNewContext(source, { module, require: createRequire(import.meta.url), process, performance, __dirname: path.join(root, 'scripts/openclaw-runtime'), setTimeout, clearTimeout });
+  vm.runInNewContext(source, { module, require: createRequire(new URL('./openclaw-runtime/agent-execution-policy.cjs',import.meta.url)), process, performance, __dirname: path.join(root, 'scripts/openclaw-runtime'), setTimeout, clearTimeout });
   let clock = 0;
   const guard = module.exports.createAgentExecutionPolicy({ policyPath: f.p, now: () => clock });
   const scope = { ...f.ctx, config: { privateObject: true }, onBlockReply: reply => messages.push(reply.text) };
@@ -295,7 +296,7 @@ test('new installers retain allow-once approval, denial and unchanged execution 
 });
 
 test('all surfaces use one-time human approval before installation, in both languages', async t => {
-  for (const channel of ['webchat', 'openclaw-weixin', 'wecom-openclaw-plugin', 'feishu', 'whatsapp', 'telegram']) {
+  for (const channel of ['webchat', 'openclaw-weixin', 'wecom', 'feishu', 'whatsapp', 'telegram']) {
     for (const lang of ['zh', 'en']) {
       const f = fixture(t), messages = [];
       const scope = { ...f.ctx, messageChannel: channel, messageTo: 'peer', agentAccountId: 'account', messageThreadId: 'thread', onBlockReply: r => messages.push(r.text) };
@@ -380,11 +381,13 @@ test('native patch is idempotent, preserves upgrade gates, and executes after na
   fs.mkdirSync(path.join(pkg, 'dist'), { recursive: true }); fs.mkdirSync(path.join(pkg, 'scripts'));
   fs.mkdirSync(path.join(f.dir, 'runtime'));
   fs.copyFileSync(path.join(native, 'package.json'), path.join(pkg, 'package.json'));
+  copyLocales(path.join(pkg,'scripts'));
   fs.copyFileSync(path.join(root, 'scripts/openclaw-runtime/agent-execution-policy.cjs'), path.join(pkg, 'scripts/agent-execution-policy.cjs'));
   // Published runtimes already import independently installed diagnostics.
   fs.copyFileSync(path.join(root, 'scripts/openclaw-runtime/request-diagnostics.cjs'), path.join(pkg, 'scripts/request-diagnostics.cjs'));
   fs.copyFileSync(path.join(root, 'scripts/openclaw-runtime/stability-diagnostics.cjs'), path.join(pkg, 'scripts/stability-diagnostics.cjs'));
   fs.copyFileSync(path.join(root, 'scripts/openclaw-runtime/channel-task-manager.cjs'), path.join(pkg, 'scripts/channel-task-manager.cjs'));
+  fs.copyFileSync(path.join(root, 'scripts/openclaw-runtime/channel-receive-inbox.cjs'), path.join(pkg, 'scripts/channel-receive-inbox.cjs'));
   fs.copyFileSync(path.join(root, 'scripts/openclaw-runtime/channel-task-recovery.cjs'), path.join(pkg, 'scripts/channel-task-recovery.cjs'));
   fs.copyFileSync(path.join(root, 'scripts/openclaw-runtime/channel-task-presentation.cjs'), path.join(pkg, 'scripts/channel-task-presentation.cjs'));
   fs.copyFileSync(path.join(root, 'scripts/openclaw-runtime/channel-task-preparation.cjs'), path.join(pkg, 'scripts/channel-task-preparation.cjs'));
@@ -498,7 +501,7 @@ test('native approval handlers enforce allow-once, identity, deny and cancellati
 test('conditional and loop installers require approval; documented simulations and help do not', async t => {
  const f=fixture(t);
  const source=fs.readFileSync(path.join(root,'scripts/openclaw-runtime/agent-execution-policy.cjs'),'utf8').replace('return { configure, registerRun, bindChild, buildPromptLines, prepareParams, runTool, finishRun };','return { configure, registerRun, bindChild, buildPromptLines, prepareParams, runTool, finishRun, isPackageInstall };');
- const module={exports:{}};vm.runInNewContext(source,{module,require:createRequire(import.meta.url),process,performance,__dirname:path.join(root,'scripts/openclaw-runtime'),setTimeout,clearTimeout});
+ const module={exports:{}};vm.runInNewContext(source,{module,require:createRequire(new URL('./openclaw-runtime/agent-execution-policy.cjs',import.meta.url)),process,performance,__dirname:path.join(root,'scripts/openclaw-runtime'),setTimeout,clearTimeout});
  const guard=module.exports.createAgentExecutionPolicy({policyPath:f.p});guard.configure({analyzeCommand:command=>analyze({command}),splitArgs});
  for(const command of ['if true; then apt install firefox; fi','for p in firefox; do apt install "$p"; done','while true; do sudo apt install firefox; done','if test -f /tmp/pkg; then dpkg -i /tmp/pkg; fi','apt --download-only install firefox'])assert.equal(guard.isPackageInstall(command),true,command);
  for(const command of ['apt -s install firefox','apt-get install --simulate firefox','rpm --test -i test.rpm','pip install --help','pip install --dry-run requests','apt-cache search firefox','echo "then apt install firefox"'])assert.equal(guard.isPackageInstall(command),false,command);

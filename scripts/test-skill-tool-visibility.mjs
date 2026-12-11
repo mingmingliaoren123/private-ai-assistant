@@ -179,7 +179,9 @@ test('unsupported bundles and changed insertion points fail before modifying oth
   const changed = path.join(f.target, 'dist', f.modified[2]);
   const content = fs.readFileSync(changed, 'utf8');
   fs.unlinkSync(changed); // Break the fixture hard link before simulating upstream change.
-  fs.writeFileSync(changed, content.replace('skillsPrompt: params.skillsSnapshot?.prompt\n', 'skillsPrompt: upstreamChanged\n'));
+  const anchor=content.includes('A100_SKILL_TOOL_VISIBILITY_CODEX')?'skillsPrompt: visibleSkillsPrompt\n':'skillsPrompt: params.skillsSnapshot?.prompt\n';
+  assert.ok(content.includes(anchor),'the fixture must actually change an active insertion point');
+  fs.writeFileSync(changed, content.replace(anchor, 'skillsPrompt: upstreamChanged\n'));
   const before = f.modified.map(name => fs.readFileSync(path.join(f.target, 'dist', name), 'utf8'));
   assert.throws(f.apply);
   assert.deepEqual(f.modified.map(name => fs.readFileSync(path.join(f.target, 'dist', name), 'utf8')), before);

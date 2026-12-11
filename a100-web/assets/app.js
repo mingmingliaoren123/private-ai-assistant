@@ -3,12 +3,13 @@
 const supportedLanguages = Object.freeze({
   en: { name: 'English', htmlLang: 'en' },
   zh: { name: '中文', htmlLang: 'zh-CN' },
+  fr: { name: 'Français', htmlLang: 'fr' },
 });
 
 const state = {
   page: 'model',
   branding: { profile: 'anfu', logoAsset: 'assets/anfu-icon.png', supportEmail: 'support@avwainfo.com', supportWebsite: 'https://www.avwainfo.com' },
-  lang: localStorage.getItem('a100-lang') || 'en',
+  lang: Object.hasOwn(supportedLanguages, localStorage.getItem('a100-lang')) ? localStorage.getItem('a100-lang') : 'en',
   theme: localStorage.getItem('a100-theme') || 'light',
   refreshActions: new Set(),
   telegramPairingRefreshError: '',
@@ -152,6 +153,9 @@ const pageMeta = {
 };
 
 const translations = {
+  fr: {
+    productSubtitle: 'Assistant IA', navSettings: 'Paramètres', serverOnline: 'Service en ligne', serverRegion: 'Nœud européen', localAccount: 'Compte local',
+  },
   zh: {
     productSubtitle: 'AI Assistant', navSettings: '设置', serverOnline: '服务在线', serverRegion: '欧洲节点', localAccount: '本机账户',
   },
@@ -217,7 +221,7 @@ function refreshActionError(action) {
 function localizeRefreshError(error) {
   const message = String(error || '').trim();
   if (!message) return text('未能获取最新信息。', 'Could not retrieve the latest information.');
-  return state.lang === 'en' ? localizeEnglishValue(message) : message;
+  return state.lang !== 'zh' ? localizeEnglishValue(message) : message;
 }
 function escapeAttr(value) { return String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
 function escapeHTML(value) { return String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
@@ -359,7 +363,7 @@ function badge(status) {
     '等待首次运行': ['amber', '等待首次运行', 'Waiting'], '未同步': ['red', '未同步', 'Unsynced'],
   };
   const [cls, zh, en] = map[status] || ['neutral', status, status];
-  const label = state.lang === 'en' ? en : zh;
+  const label = text(zh,en);
   return `<span class="badge ${cls}">${label}</span>`;
 }
 
@@ -451,6 +455,7 @@ function toggleTheme() {
 }
 
 function text(zh, en) {
+  if (state.lang === 'fr') return A100I18n.translate(en || zh, 'fr');
   const shortZh = { '模型设置': '模型', '通道绑定': '通道', '应用管理': '应用', '系统信息': '系统' };
   const shortEn = { 'LLM Settings': 'LLM', 'Channel Binding': 'Channel', 'Application Management': 'Application', 'System Info': 'System' };
   if (state.lang === 'en') return shortEn[en] || en || shortZh[zh] || zh;
@@ -550,7 +555,8 @@ const englishUITranslations = [
 ];
 
 function localizeEnglishValue(value) {
-  if (state.lang !== 'en' || !value) return value;
+  if (state.lang === 'fr') return A100I18n.message(value, 'fr');
+  if (state.lang === 'zh' || !value) return value;
   let output = String(value);
   for (const [zh, en] of englishUITranslations) {
     // Short labels are translated only when the whole node is the label. This
@@ -566,15 +572,16 @@ function localizeEnglishValue(value) {
 }
 
 function applyEnglishUI(root) {
-  if (state.lang !== 'en' || !root) return;
+  if (state.lang === 'zh' || !root) return;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const nodes = [];
   while (walker.nextNode()) nodes.push(walker.currentNode);
   for (const node of nodes) {
     const parent = node.parentElement;
     if (!parent || ['SCRIPT', 'STYLE', 'TEXTAREA'].includes(parent.tagName)) continue;
+    if (state.lang === 'fr' && parent.closest('code,pre,.chat-messages,.memory-file-path,[data-user-content],[data-lang-select],option[data-user-value]')) continue;
     const semantic = parent.closest('label,button,th,h1,h2,h3,h4,h5,p,small,.badge,.setting-copy,.page-intro,.panel-head,.section-head');
-    node.nodeValue = semantic ? localizeEnglishValue(node.nodeValue).replace(/共\s*(\d+)\s*条/g, 'Total $1') : localizeEnglishValue(node.nodeValue);
+    node.nodeValue = semantic ? localizeEnglishValue(node.nodeValue).replace(/共\s*(\d+)\s*条/g, state.lang==='fr'?'Total : $1':'Total $1') : localizeEnglishValue(node.nodeValue);
   }
   root.querySelectorAll?.('[placeholder], [title], [aria-label], [alt]').forEach(element => {
     for (const attribute of ['placeholder', 'title', 'aria-label', 'alt']) {
@@ -583,14 +590,16 @@ function applyEnglishUI(root) {
   });
 }
 
+function displayLocale() { return state.lang === 'fr' ? 'fr-FR' : state.lang === 'zh' ? 'zh-CN' : 'en-US'; }
+
 function pageLabel(page) {
   const meta = pageMeta[page] || pageMeta.model;
-  return meta[state.lang] || meta.zh || page;
+  return state.lang === 'fr' ? A100I18n.translate(meta.en || page, 'fr') : meta[state.lang] || meta.zh || page;
 }
 
 function pageEyebrow(page) {
   const meta = pageMeta[page] || pageMeta.model;
-  return meta.eyebrow?.[state.lang] || meta.eyebrow?.zh || '';
+  return state.lang === 'fr' ? A100I18n.translate(meta.eyebrow?.en || '', 'fr') : meta.eyebrow?.[state.lang] || meta.eyebrow?.zh || '';
 }
 
 function pageEmoji(page) {
@@ -654,17 +663,26 @@ function currentOpenClawDashboardURL() {
   return `${location.protocol || 'http:'}//${host}:${Number.isFinite(port) && port > 0 ? port : 18789}/`;
 }
 
+function openClawDashboardLanguageURL(value, language) {
+  const safeURL = safeExternalURL(value);
+  if (!safeURL) return '';
+  const url = new URL(safeURL);
+  if (Object.hasOwn(supportedLanguages, language)) url.searchParams.set('lang', language);
+  return url.href;
+}
+
 async function openOpenClawDashboard() {
   // Open a user-initiated blank tab first, then navigate it to the canonical
   // dashboard returned by the backend. This avoids popup blocking while making
   // every entry point use exactly the same URL/token source.
+  const language = state.lang;
   const popup = window.open('about:blank', '_blank');
   if (popup) {
     try { popup.opener = null; } catch { /* best effort */ }
   }
   let url = '';
   try {
-    const dashboard = await apiFetch(`/api/v1/openclaw/dashboard?lang=${encodeURIComponent(state.lang==='en'?'en':'zh')}`);
+    const dashboard = await apiFetch(`/api/v1/openclaw/dashboard?lang=${encodeURIComponent(language)}`);
     if (dashboard?.modelConfigurationRequired) {
 	  if (popup) popup.close();
 	  setPage('model');
@@ -694,6 +712,7 @@ async function openOpenClawDashboard() {
     await loadOpenClawStatus(true).catch(() => null);
     url = safeExternalURL(currentOpenClawDashboardURL());
   }
+  url = openClawDashboardLanguageURL(url, language);
   if (popup && url) {
     try { popup.location.replace(url); } catch { popup.location.href = url; }
   } else if (url) {
@@ -705,7 +724,7 @@ async function openOpenClawDashboard() {
 }
 
 async function apiFetch(path, options = {}) {
-  const headers = { Accept: 'application/json', ...(options.headers || {}) };
+  const headers = { Accept: 'application/json', 'Accept-Language': state.lang, ...(options.headers || {}) };
   if (options.body && !(options.body instanceof FormData)) headers['Content-Type'] = 'application/json';
   if (options.method && options.method !== 'GET') headers['X-STA100-Request'] = '1';
   const response = await fetch(path, { ...options, headers });
@@ -713,7 +732,7 @@ async function apiFetch(path, options = {}) {
   try { data = await response.json(); } catch { data = null; }
   if (!response.ok) {
     let message = data?.error?.message || `请求失败 (${response.status})`;
-    if (state.lang === 'en') {
+    if (state.lang !== 'zh') {
       const translations = {
         '管理员授权已取消；升级未开始，可以重新确认安装': 'Administrator authorization was cancelled. The upgrade did not start; you can confirm again.',
         '升级授权工具不可用；请检查完整 Deb 安装和 sudo 配置': 'The upgrade authorization tool is unavailable. Check the full Deb installation and sudo configuration.',
@@ -750,6 +769,7 @@ async function apiFetch(path, options = {}) {
         'OpenClaw 操作超时': 'The OpenClaw operation timed out.',
         '未找到 OpenClaw CLI': 'The OpenClaw CLI was not found.',
         'OpenClaw 返回了无法解析的信息': 'OpenClaw returned an unreadable response.',
+        '本次来源或联网白名单格式无效': 'The allowed sources or domain allowlist are invalid.',
         '模型配置删除失败': 'Model configuration deletion failed.',
       };
       const upgradeMessagesByCode = {
@@ -798,6 +818,7 @@ async function apiFetch(path, options = {}) {
         MODEL_UNAVAILABLE: 'The selected model is not in the OpenClaw model catalog.',
         INVALID_PROVIDER: 'Invalid model provider ID format.',
         INVALID_API_KEY: 'Invalid API key format.',
+        INVALID_SOURCE_POLICY: 'The allowed sources or domain allowlist are invalid.',
         MODEL_PROVIDER_MISMATCH: 'The selected model and provider do not match.',
         OPENCLAW_RESTART_UNCONFIRMED: 'The Gateway restart could not be confirmed. Check service permissions and Gateway logs.',
         OPENCLAW_FULL_RESTART_DENIED: 'Could not fully restart the OpenClaw service. Check service restart permissions and Gateway logs.',
@@ -806,8 +827,9 @@ async function apiFetch(path, options = {}) {
         OPENCLAW_INVALID_RESPONSE: 'OpenClaw returned an unreadable response.',
         OPENCLAW_COMMAND_FAILED: 'OpenClaw request failed. Check the Gateway, model configuration, or account quota.',
       };
-      message = translations[message] || upgradeMessagesByCode[data?.error?.code] || (path === '/api/v1/settings/model' || path === '/api/v1/settings/model/test' ? localizedModelTestMessage(localizedOpenAIBackendError(message)) : localizedOpenAIBackendError(message)) || localizeEnglishValue(message);
+      message = translations[message] || upgradeMessagesByCode[data?.error?.code] || (path === '/api/v1/settings/model' || path === '/api/v1/settings/model/test' ? localizedModelTestMessage(localizedOpenAIBackendErrorBase(message)) : localizedOpenAIBackendErrorBase(message)) || localizeEnglishValue(message);
     }
+    if (state.lang === 'fr') message = A100I18n.error(data?.error?.code, message, 'fr');
 	const error = new Error(message);
 	error.code = data?.error?.code || '';
 	error.status = response.status;
@@ -1421,7 +1443,7 @@ function verifyUpgradePackage(file) {
   const footer = document.getElementById('modalFooter');
   const valid = file.name.toLowerCase().endsWith('.zip');
   state.selectedUpgradeFile=valid?file:null;
-  body.innerHTML = `<div class="upgrade-file"><span class="upload-icon">${icon(valid ? 'file-check-2' : 'file-warning')}</span><div><strong>${escapeHTML(file.name)}</strong><small>${formatBytes(file.size)} · ${text('本机文件', 'Local file')}</small></div></div><div class="upgrade-checks"><div>${icon(valid?'check-circle-2':'circle-x')}<span>${text('文件扩展名', 'File extension')}</span><strong>${valid?text('通过本地检查','Local check passed'):text('失败','Failed')}</strong></div><div>${icon('cpu')}<span>${text('目标架构', 'Target architecture')}</span><strong>${text('等待后端解析','Waiting for backend')}</strong></div><div>${icon('shield-check')}<span>${text('签名与完整性', 'Signature and integrity')}</span><strong>${text('等待后端校验','Waiting for backend')}</strong></div><div>${icon('hard-drive')}<span>${text('磁盘空间', 'Disk space')}</span><strong>${text('安装前校验','Checked before install')}</strong></div></div>`;
+  body.innerHTML = `<div class="upgrade-file"><span class="upload-icon">${icon(valid ? 'file-check-2' : 'file-warning')}</span><div><strong data-user-content>${escapeHTML(file.name)}</strong><small>${formatBytes(file.size)} · ${text('本机文件', 'Local file')}</small></div></div><div class="upgrade-checks"><div>${icon(valid?'check-circle-2':'circle-x')}<span>${text('文件扩展名', 'File extension')}</span><strong>${valid?text('通过本地检查','Local check passed'):text('失败','Failed')}</strong></div><div>${icon('cpu')}<span>${text('目标架构', 'Target architecture')}</span><strong>${text('等待后端解析','Waiting for backend')}</strong></div><div>${icon('shield-check')}<span>${text('签名与完整性', 'Signature and integrity')}</span><strong>${text('等待后端校验','Waiting for backend')}</strong></div><div>${icon('hard-drive')}<span>${text('磁盘空间', 'Disk space')}</span><strong>${text('安装前校验','Checked before install')}</strong></div></div>`;
   footer.innerHTML = `<button class="button" data-action="close-modal">${text('取消', 'Cancel')}</button>${valid ? `<button id="importUpgradePackageButton" class="button primary" data-action="import-upgrade-package">${icon('shield-check')}${text('提交后端校验', 'Submit for backend validation')}</button>` : ''}`;
   applyIcons();
 }
@@ -1622,9 +1644,13 @@ async function confirmOfflineUpgrade() {
   }
 }
 
-function offlineUpgradeStatusText(value, errorCode='') {
+function offlineUpgradeStatusText(...args) {
+  const value=offlineUpgradeStatusTextBase(...args);
+  return state.lang==='fr'?A100I18n.message(value,'fr'):value;
+}
+function offlineUpgradeStatusTextBase(value, errorCode='') {
   const message=String(value||'');
-  if(state.lang!=='en')return message;
+  if(state.lang === 'zh')return message;
   // Failure codes are the stable contract between the root-owned Helper and
   // the browser. Prefer them to the Chinese diagnostic message so wording
   // changes in the Helper cannot leak Chinese into the English interface.
@@ -1885,11 +1911,16 @@ function openMailAgent() { if(!state.modelConfigured){const hint=document.getEle
 function renderMailAccountRows() {
   if (!state.mailAccounts.length) return `<div class="empty-state compact-empty"><p>${text('尚未配置邮箱账号。可在邮箱智能体聊天中用自然语言开始配置。','No mail account configured. Start setup in the Email Agent chat.')}</p></div>`;
   const statusLabel=value=>({ready:text('可用','Ready'),secret_required:text('需要安全凭据','Secure credential required'),disabled:text('已停用','Disabled')}[value]||value);
-  return state.mailAccounts.map(account => {const testing=state.mailAccountTestingID===account.id;return `<div class="setting-row mailbox-account-row"><span class="setting-icon">${icon(account.hasSecret ? 'mail-check' : 'mail-warning')}</span><div class="setting-copy"><strong>${escapeHTML(account.label || account.address)}</strong><span>${escapeHTML(account.address)} · ${escapeHTML(account.provider || 'generic')} · ${escapeHTML(account.imapHost)}:${account.imapPort}</span><span>${escapeHTML(statusLabel(account.status || (account.hasSecret ? 'ready' : 'secret_required')))}</span></div><div class="inline-actions"><button class="button small" data-action="edit-mail-account" data-id="${escapeAttr(account.id)}" ${testing?'disabled':''}>${icon('pencil')}${text('编辑','Edit')}</button><button class="button small" data-action="test-mail-account" data-id="${escapeAttr(account.id)}" ${account.hasSecret&&!testing?'':'disabled'}>${icon(testing?'loader-circle':'plug-zap')}${testing?text('测试中','Testing'):text('测试','Test')}</button><button class="icon-button" title="${text('删除账号','Delete account')}" aria-label="${text('删除账号','Delete account')}" data-action="delete-mail-account" data-id="${escapeAttr(account.id)}" ${testing?'disabled':''}>${icon('trash-2')}</button></div></div>`}).join('');
+  return state.mailAccounts.map(account => {const testing=state.mailAccountTestingID===account.id;return `<div class="setting-row mailbox-account-row"><span class="setting-icon">${icon(account.hasSecret ? 'mail-check' : 'mail-warning')}</span><div class="setting-copy"><strong data-user-content>${escapeHTML(account.label || account.address)}</strong><span>${escapeHTML(account.address)} · ${escapeHTML(account.provider || 'generic')} · ${escapeHTML(account.imapHost)}:${account.imapPort}</span><span>${escapeHTML(statusLabel(account.status || (account.hasSecret ? 'ready' : 'secret_required')))}</span></div><div class="inline-actions"><button class="button small" data-action="edit-mail-account" data-id="${escapeAttr(account.id)}" ${testing?'disabled':''}>${icon('pencil')}${text('编辑','Edit')}</button><button class="button small" data-action="test-mail-account" data-id="${escapeAttr(account.id)}" ${account.hasSecret&&!testing?'':'disabled'}>${icon(testing?'loader-circle':'plug-zap')}${testing?text('测试中','Testing'):text('测试','Test')}</button><button class="icon-button" title="${text('删除账号','Delete account')}" aria-label="${text('删除账号','Delete account')}" data-action="delete-mail-account" data-id="${escapeAttr(account.id)}" ${testing?'disabled':''}>${icon('trash-2')}</button></div></div>`}).join('');
+}
+
+function mailProviderLabel(provider) {
+  const label=state.lang==='zh'?(provider.name||provider.nameEn):(provider.nameEn||provider.name);
+  return state.lang==='fr'?A100I18n.translate(label,'fr'):label;
 }
 
 function openMailAccountsModal() {
-  openModal({title:text('邮箱智能体账号','Email Agent accounts'),eyebrow:'EMAIL AGENT / ACCOUNTS',wide:true,dismissOnBackdrop:false,body:`<div class="mailbox-security-note">${icon('shield-check')}<div><strong>${text('凭据独立保护','Credentials are isolated')}</strong><p>${text('密码和授权码只进入独立安全存储，不会写入聊天记录、模型上下文或日志。','Passwords and authorization codes use isolated secure storage and never enter chat history, model context, or logs.')}</p></div></div><div class="section-head"><h3>${text('邮箱账号','Mail accounts')}</h3><button class="button primary small" data-action="new-mail-account">${icon('plus')} ${text('新增账号','New account')}</button></div><div class="mail-account-list">${renderMailAccountRows()}</div>`,footer:`<button class="button" data-action="close-modal">${text('关闭','Close')}</button>`});
+  openModal({title:text('邮箱智能体账号','Email Agent accounts'),eyebrow:text('邮箱智能体 / 账号','EMAIL AGENT / ACCOUNTS'),wide:true,dismissOnBackdrop:false,body:`<div class="mailbox-security-note">${icon('shield-check')}<div><strong>${text('凭据独立保护','Credentials are isolated')}</strong><p>${text('密码和授权码只进入独立安全存储，不会写入聊天记录、模型上下文或日志。','Passwords and authorization codes use isolated secure storage and never enter chat history, model context, or logs.')}</p></div></div><div class="section-head"><h3>${text('邮箱账号','Mail accounts')}</h3><button class="button primary small" data-action="new-mail-account">${icon('plus')} ${text('新增账号','New account')}</button></div><div class="mail-account-list">${renderMailAccountRows()}</div>`,footer:`<button class="button" data-action="close-modal">${text('关闭','Close')}</button>`});
 }
 
 function mailAuthUsesAuthorizationCode(method) {
@@ -1936,7 +1967,7 @@ function openMailAccountForm(account = {}, options = {}) {
     account = state.mailAccountDraft || account;
   }
   const providers=state.mailProviders.length?state.mailProviders:[{id:'custom',name:text('自定义邮箱','Custom mail')}];
-  const editing=Boolean(account.id), providerLabel=v=>state.lang==='en'?(v.nameEn||v.name):(v.name||v.nameEn);
+  const editing=Boolean(account.id), providerLabel=mailProviderLabel;
   const draftCredentialReady = Boolean(state.mailCredentialDraft.password || state.mailCredentialDraft.authorizationCode);
   const existingCredential = Boolean(account.hasSecret);
   const draft=state.mailCredentialDraft||{};
@@ -1945,7 +1976,7 @@ function openMailAccountForm(account = {}, options = {}) {
     : text('请填写所选认证方式对应的凭据；凭据不会写入聊天记录、模型上下文或日志。','Enter the credential for the selected authentication method. It never enters chat history, model context, or logs.');
   const authMethod=account.authMethod==='authorization-code'||account.authMethod==='app-password'?'authorization-code':'password';
   const body=`<div class="mail-account-form"><div id="mailAccountTestError" class="mail-account-test-error" role="status" hidden></div><input id="mailAccountId" value="${escapeAttr(account.id || '')}" hidden><section class="mail-account-section"><h3>${text('基础信息','Basic information')}</h3><div class="mail-account-grid mail-account-basic-grid">${inputField(text('账号名称','Account label'),account.label||'',true,false,'text','mailLabel')}${emailInputField(text('邮箱地址','Email address'),account.address||'',true,'mailAddress')}${inputField(text('用户名','Username'),account.username||account.address||'',true,false,'text','mailUsername')}${selectField(text('服务商','Provider'),providers.map(v=>({value:v.id,label:providerLabel(v)})),false,'mailProvider',account.provider||'custom')}</div></section><section class="mail-account-section"><h3>${text('接收邮件（IMAP）','Incoming mail (IMAP)')}</h3><div class="mail-account-grid mail-account-endpoint-grid">${inputField(text('IMAP 主机','IMAP host'),account.imapHost||'',true,false,'text','mailIMAPHost')}${portInputField(text('端口','Port'),String(account.imapPort||993),true,'mailIMAPPort')}${selectField(text('安全方式','Security'),[{value:'tls',label:'TLS'},{value:'starttls',label:'STARTTLS'},{value:'none',label:text('无加密','None')}],false,'mailIMAPSecurity',account.imapSecurity||'tls')}</div></section><section class="mail-account-section"><h3>${text('发送邮件（SMTP）','Outgoing mail (SMTP)')}</h3><div class="mail-account-grid mail-account-endpoint-grid">${inputField(text('SMTP 主机','SMTP host'),account.smtpHost||'',true,false,'text','mailSMTPHost')}${portInputField(text('端口','Port'),String(account.smtpPort||465),true,'mailSMTPPort')}${selectField(text('安全方式','Security'),[{value:'tls',label:'TLS'},{value:'starttls',label:'STARTTLS'},{value:'none',label:text('无加密','None')}],false,'mailSMTPSecurity',account.smtpSecurity||'tls')}</div></section><section class="mail-account-section"><div class="mail-account-section-head"><h3>${text('认证','Authentication')}</h3><p class="mail-account-credential-note">${icon('info')}<span>${credentialNote}</span></p></div><div class="mail-account-grid mail-account-auth-grid">${selectField(text('认证方式','Authentication method'),[{value:'password',label:text('密码','Password')},{value:'authorization-code',label:text('授权码','Authorization code')}],false,'mailAuthMethod',authMethod)}${renderMailCredentialField(authMethod,draft)}</div></section></div>`;
-  openModal({title:editing?text('编辑邮箱账号','Edit mail account'):text('新增邮箱账号','New mail account'),eyebrow:'MAIL AGENT / ACCOUNT',wide:true,dismissOnBackdrop:false,body,footer:`<button class="button" data-action="close-modal">${text('取消','Cancel')}</button><button class="button" data-action="save-mail-account-anyway">${icon('save')} ${text('保存账号','Save account')}</button><button class="button primary" data-action="test-save-mail-account">${icon('plug-zap')} ${text('测试并保存','Test and save')}</button>`});
+  openModal({title:editing?text('编辑邮箱账号','Edit mail account'):text('新增邮箱账号','New mail account'),eyebrow:text('邮箱智能体 / 账号','MAIL AGENT / ACCOUNT'),wide:true,dismissOnBackdrop:false,body,footer:`<button class="button" data-action="close-modal">${text('取消','Cancel')}</button><button class="button" data-action="save-mail-account-anyway">${icon('save')} ${text('保存账号','Save account')}</button><button class="button primary" data-action="test-save-mail-account">${icon('plug-zap')} ${text('测试并保存','Test and save')}</button>`});
   for (const [id, limit] of Object.entries({mailLabel:99,mailAddress:254,mailUsername:254,mailIMAPHost:253,mailSMTPHost:253})) document.getElementById(id)?.setAttribute('maxlength',String(limit));
   bindPortInput('mailIMAPPort');
   bindPortInput('mailSMTPPort');
@@ -1983,9 +2014,13 @@ function showMailAccountFormError(message, field='') {
 // Form errors can be generated after the modal has opened, so they bypass
 // applyEnglishUI. Keep the final display boundary language-safe even when a
 // new backend diagnostic has not yet been added to the compatibility catalog.
-function localizedMailAccountFormMessage(message) {
+function localizedMailAccountFormMessage(...args) {
+  const value=localizedMailAccountFormMessageBase(...args);
+  return state.lang==='fr'?A100I18n.message(value,'fr'):value;
+}
+function localizedMailAccountFormMessageBase(message) {
   const raw=String(message || '').trim();
-  if (state.lang !== 'en' || !raw) return raw;
+  if (state.lang === 'zh' || !raw) return raw;
   const translated=localizeEnglishValue(raw);
   return /[\u3400-\u9fff]/.test(translated)
     ? 'The mail account operation failed. Check the entered details and try again.'
@@ -2293,7 +2328,7 @@ function compareChannelDisplayOrder(left, right) {
   const rightID = String(right?.id || '').toLowerCase();
   const leftOrder = order.has(leftID) ? order.get(leftID) : Number.MAX_SAFE_INTEGER;
   const rightOrder = order.has(rightID) ? order.get(rightID) : Number.MAX_SAFE_INTEGER;
-  return leftOrder - rightOrder || localizedChannelName(left).localeCompare(localizedChannelName(right), state.lang === 'en' ? 'en' : 'zh-CN');
+  return leftOrder - rightOrder || localizedChannelName(left).localeCompare(localizedChannelName(right), displayLocale());
 }
 
 function channelOperationBlockReason(channel, options = {}) {
@@ -2380,12 +2415,12 @@ function renderChannelSettingRow(channel) {
     : '';
   const busyAction = installing ? 'install' : uninstalling ? 'uninstall' : binding ? 'bind' : toggling ? 'toggle' : '';
   const accountNames = Array.isArray(channel.accounts) && channel.accounts.length
-    ? ` · ${text('账户','Accounts')}: ${channel.accounts.map(account => `<span class="channel-account-chip">${escapeHTML(account)}</span>`).join(' ')}`
+    ? ` · ${text('账户','Accounts')}: ${channel.accounts.map(account => `<span class="channel-account-chip" data-user-content>${escapeHTML(account)}</span>`).join(' ')}`
     : '';
   const weComConflict = channel.id === 'wecom' && channel.lastError && !isChannelNoiseError(channel.lastError)
     ? `<div class="channel-inline-status error">${icon('triangle-alert')}<span>${escapeHTML(channelLocalizedMessage(channel.lastError))}</span></div>`
     : '';
-  return `<div class="setting-row channel-setting-row ${busy ? 'is-loading' : ''}"><span class="setting-icon">${icon('message-circle')}</span><div class="setting-copy"><strong>${escapeHTML(localizedChannelName(channel))} <small class="secondary-text">${escapeHTML(channel.id)}</small></strong><span>${escapeHTML(channel.description||text('OpenClaw 聊天通道','OpenClaw chat channel'))} · ${escapeHTML(installState)} · ${text('已绑定账号','Bound accounts')} ${accountCount}${accountNames}</span>${weComConflict}${busy?`<div class="channel-install-progress"><div class="progress"><span></span></div><small>${escapeHTML(channelActionLoadingDetail(channel.id, busyAction) || text('正在处理，请稍候。','Processing, please wait.'))}</small></div>`:''}</div><div class="inline-actions compact-actions">${lifecycleButton}${bindingButton}</div></div>`;
+  return `<div class="setting-row channel-setting-row ${busy ? 'is-loading' : ''}"><span class="setting-icon">${icon('message-circle')}</span><div class="setting-copy"><strong>${escapeHTML(localizedChannelName(channel))} <small class="secondary-text">${escapeHTML(channel.id)}</small></strong><span>${escapeHTML(state.lang==='fr'?A100I18n.translate(channel.description||text('OpenClaw 聊天通道','OpenClaw chat channel'),'fr'):(channel.description||text('OpenClaw 聊天通道','OpenClaw chat channel')))} · ${escapeHTML(installState)} · ${text('已绑定账号','Bound accounts')} ${accountCount}${accountNames}</span>${weComConflict}${busy?`<div class="channel-install-progress"><div class="progress"><span></span></div><small>${escapeHTML(channelActionLoadingDetail(channel.id, busyAction) || text('正在处理，请稍候。','Processing, please wait.'))}</small></div>`:''}</div><div class="inline-actions compact-actions">${lifecycleButton}${bindingButton}</div></div>`;
 }
 
 function renderModelSettings() {
@@ -2621,7 +2656,7 @@ function renderConfiguredModelRow(model,current) {
   const operationBusy = Boolean(state.openClawOperationState?.operation) || ['starting', 'restarting', 'failed'].includes(String(state.openClawOperationState?.gateway?.state || '').toLowerCase());
   const defaultDisabled = model.key===current || state.modelTestLoading || operationBusy || !passed;
   const defaultTitle = passed ? text('设为 OpenClaw 默认模型', 'Set as OpenClaw default model') : text('必须先测试通过才能设为默认', 'Must pass a real test before becoming default');
-  return `<div class="setting-row configured-model-row ${active?'is-editing':''} ${testing?'is-testing':''}"><span class="setting-icon">${icon(testing?'loader-circle':passed?'badge-check':'bot')}</span><div class="setting-copy"><strong>${escapeHTML(model.name)} <small class="secondary-text">${escapeHTML(model.key)}</small></strong><span>${statusLine}</span></div>${defaultBadge}${healthBadge}<div class="inline-actions compact-actions"><button class="button small" data-action="test-configured-model" data-model="${escapeAttr(model.key)}" title="${text('使用已保存 OpenClaw 配置测试', 'Test with saved OpenClaw credentials')}" ${state.modelTestLoading||operationBusy?'disabled':''}>${icon(testing?'loader-circle':'play')}${testing?text('测试中','Testing'):text('测试','Test')}</button><button class="button small" title="${escapeAttr(defaultTitle)}" data-action="select-default-model" data-model="${escapeAttr(model.key)}" ${defaultDisabled?'disabled':''}>${text('设为默认','Set default')}</button><button class="button danger small" data-action="delete-model-config" data-model="${escapeAttr(model.key)}" ${state.modelTestLoading||operationBusy?'disabled':''}>${icon('trash-2')}${text('删除','Delete')}</button></div></div>`;
+  return `<div class="setting-row configured-model-row ${active?'is-editing':''} ${testing?'is-testing':''}"><span class="setting-icon">${icon(testing?'loader-circle':passed?'badge-check':'bot')}</span><div class="setting-copy"><strong data-user-content>${escapeHTML(model.name)} <small class="secondary-text">${escapeHTML(model.key)}</small></strong><span>${statusLine}</span></div>${defaultBadge}${healthBadge}<div class="inline-actions compact-actions"><button class="button small" data-action="test-configured-model" data-model="${escapeAttr(model.key)}" title="${text('使用已保存 OpenClaw 配置测试', 'Test with saved OpenClaw credentials')}" ${state.modelTestLoading||operationBusy?'disabled':''}>${icon(testing?'loader-circle':'play')}${testing?text('测试中','Testing'):text('测试','Test')}</button><button class="button small" title="${escapeAttr(defaultTitle)}" data-action="select-default-model" data-model="${escapeAttr(model.key)}" ${defaultDisabled?'disabled':''}>${text('设为默认','Set default')}</button><button class="button danger small" data-action="delete-model-config" data-model="${escapeAttr(model.key)}" ${state.modelTestLoading||operationBusy?'disabled':''}>${icon('trash-2')}${text('删除','Delete')}</button></div></div>`;
 }
 
 function modelStatusText(status) {
@@ -2630,10 +2665,14 @@ function modelStatusText(status) {
   return text('未测试', 'Untested');
 }
 
-function shortModelTestMessage(message) {
+function shortModelTestMessage(...args) {
+  const value=shortModelTestMessageBase(...args);
+  return state.lang==='fr'?A100I18n.message(value,'fr'):value;
+}
+function shortModelTestMessageBase(message) {
   const value = String(message || '').trim();
   if (!value) return '';
-  if (state.lang === 'en') {
+  if (state.lang !== 'zh') {
     const map = [
       ["当前网络出口地区不支持 Google Gemini API，请检查网络出口是否位于受支持地区", "Google Gemini API is not available from the current network region. Check that the network exits in a supported region."],
       ["Google Gemini API Key 无效，请检查并更新 Key", "The Google Gemini API key is invalid. Check and update the key."],
@@ -2700,13 +2739,17 @@ function shortModelTestMessage(message) {
 function localizedModelTestMessage(message) {
   const value = String(message || '').trim();
   if (!value) return '';
-  if (state.lang === 'en') return shortModelTestMessage(value);
+  if (state.lang !== 'zh') return shortModelTestMessage(value);
   return value;
 }
 
-function localizedOpenAIOAuthMessage(message) {
+function localizedOpenAIOAuthMessage(...args) {
+  const value=localizedOpenAIOAuthMessageBase(...args);
+  return state.lang==='fr'?A100I18n.message(value,'fr'):value;
+}
+function localizedOpenAIOAuthMessageBase(message) {
   const value = String(message || '').trim();
-  if (!value || state.lang !== 'en') return value;
+  if (!value || state.lang === 'zh') return value;
   const exact = {
     '正在创建 ChatGPT/Codex 设备码登录': 'Starting ChatGPT/Codex device-code sign-in',
     '请在浏览器中打开链接并输入设备码完成登录': 'Open the link in a browser and enter the device code to finish signing in.',
@@ -2720,9 +2763,13 @@ function localizedOpenAIOAuthMessage(message) {
   return exact[value] || value;
 }
 
-function localizedOpenAIBackendError(message) {
+function localizedOpenAIBackendError(...args) {
+  const value=localizedOpenAIBackendErrorBase(...args);
+  return state.lang==='fr'&&value?A100I18n.error('',value,'fr'):value;
+}
+function localizedOpenAIBackendErrorBase(message) {
   const value = String(message || '').trim();
-  if (state.lang !== 'en') return value;
+  if (state.lang === 'zh') return value;
   if (value === '当前系统缺少设备码登录所需的 script 工具') return 'This system is missing the script utility required for device-code sign-in.';
   if (value === '创建 OpenAI 登录会话失败') return 'Could not create the OpenAI sign-in session.';
   if (value.startsWith('启动 ChatGPT/Codex 设备码登录失败')) return 'Could not start ChatGPT/Codex device-code sign-in.';
@@ -2735,10 +2782,18 @@ function localizedOpenAIBackendError(message) {
   return value;
 }
 
-function channelLocalizedMessage(message, fallbackZh = '', fallbackEn = '') {
+function channelLocalizedMessage(...args) {
+  if(state.lang==='fr'&&typeof args[0]==='string'){
+    const translated=A100I18n.channelMessage(args[0].trim(),'fr');
+    if(translated!==args[0].trim())return translated;
+  }
+  const value=channelLocalizedMessageBase(...args);
+  return state.lang==='fr'?A100I18n.channelMessage(value,'fr'):value;
+}
+function channelLocalizedMessageBase(message, fallbackZh = '', fallbackEn = '') {
   const value = String(message || '').trim();
   if (!value) return text(fallbackZh, fallbackEn);
-  if (state.lang !== 'en') {
+  if (state.lang === 'zh') {
     const chineseMappings = [
       ['Auth failure attempts exhausted (5 attempts). Please check botId/secret configuration.', '企业微信认证失败：Bot ID 或 Secret 无效，请从企业微信管理后台重新复制后重试。'],
       ['invalid bot_id or secret', '企业微信认证失败：Bot ID 或 Secret 无效，请从企业微信管理后台重新复制后重试。'],
@@ -2943,7 +2998,7 @@ function formatLocalizedDateTime(value) {
   let date = new Date(value);
   if (Number.isNaN(date.getTime())) date = new Date(String(value).replace(' ', 'T'));
   if (Number.isNaN(date.getTime())) return String(value);
-  const locale = state.lang === 'en' ? 'en-US' : 'zh-CN';
+  const locale = displayLocale();
   return date.toLocaleString(locale, {
     year: 'numeric',
     month: '2-digit',
@@ -2957,7 +3012,7 @@ function formatLocalizedTime(value) {
   if (!value) return '';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
-  const locale = state.lang === 'en' ? 'en-US' : 'zh-CN';
+  const locale = displayLocale();
   return date.toLocaleTimeString(locale, {
     hour: '2-digit',
     minute: '2-digit',
@@ -3110,7 +3165,7 @@ function renderOpenAIOAuthPanel(selectedProvider) {
   const session = state.openAIOAuth || {};
   const phase = String(session.state || 'idle').toLowerCase();
   if (phase === 'waiting') {
-    const expires = session.expiresAt ? new Date(session.expiresAt).toLocaleTimeString(state.lang === 'en' ? 'en-US' : 'zh-CN') : '';
+    const expires = session.expiresAt ? new Date(session.expiresAt).toLocaleTimeString(displayLocale()) : '';
     const instruction = text('OpenAI 登录页面已自动打开。请按页面提示登录，并输入下方设备码；跳转至“选择账号”属于正常流程。授权完成后，本页面会自动确认，无需手动返回或刷新。', 'The OpenAI sign-in page opened automatically. Follow the page to sign in and enter the device code below; redirecting to account selection is expected. This page confirms completion automatically; no manual return or refresh is needed.');
     return `<div class="model-auth-hint full model-oauth-panel"><span>${icon('loader-circle')}</span><div><strong>${text('正在等待 ChatGPT/Codex 授权', 'Waiting for ChatGPT/Codex authorization')}</strong><p>${instruction}</p><code>${escapeHTML(session.userCode || '')}</code><small>${expires ? text(`设备码将于 ${expires} 过期。`, `The device code expires at ${expires}.`) : ''}</small><div class="model-oauth-actions"><a class="button small" href="${escapeAttr(session.verificationUrl || 'https://auth.openai.com/codex/device')}" target="_blank" rel="noopener noreferrer">${icon('external-link')}${text('未自动打开？打开登录页面','Did not open? Open sign-in page')}</a><button class="button small" data-action="copy-openai-oauth" data-value="${escapeAttr(session.userCode || '')}" data-label="${escapeAttr(text('设备码','Device code'))}">${icon('copy')}${text('复制设备码','Copy code')}</button><button class="button small" data-action="cancel-openai-oauth">${text('取消登录','Cancel sign-in')}</button></div></div></div>`;
   }
@@ -3142,7 +3197,7 @@ function renderModelConfigurationForm() {
     ? text('正在验证并保存模型配置。', 'Validating and saving model configuration.')
     : operation === 'testing'
     ? text('正在发起真实模型测试。', 'Running a real model test.')
-    : test ? `${test.ok?text('正常','OK'):text('异常','Failed')}：${escapeHTML(localizedModelTestMessage(test.message)||text('验证完成','Validation complete'))} · ${Number(test.durationMs||0).toLocaleString()} ms`
+    : test ? `${test.ok?text('正常','OK'):text('异常','Failed')}：${escapeHTML(localizedModelTestMessage(test.message)||text('验证完成','Validation complete'))} · ${Number(test.durationMs||0).toLocaleString(displayLocale())} ms`
     : text('测试会发起真实调用；仅测试通过的模型可设为默认。', 'Test makes a real call; only a passing model can be set as default.');
   const providerOptions = providers.map(provider => {
     const status = providerStatusesByKey().get(provider) || {};
@@ -3151,7 +3206,7 @@ function renderModelConfigurationForm() {
     const suffix = status.configured && providerHasConfiguredModel(provider) ? text(' · 已有凭据', ' · credential saved') : '';
     return `<option value="${escapeAttr(provider)}" ${provider===selectedProvider?'selected':''}>${escapeHTML(providerDisplayName(provider))}${suffix}</option>`;
   }).join('');
-  const modelOptions = providerModels.map(model => `<option value="${escapeAttr(model.key)}" ${model.key===modelValue?'selected':''}>${escapeHTML(model.name || model.key)} · ${escapeHTML(model.key)}</option>`).join('');
+  const modelOptions = providerModels.map(model => `<option data-user-value value="${escapeAttr(model.key)}" ${model.key===modelValue?'selected':''}>${escapeHTML(model.name || model.key)} · ${escapeHTML(model.key)}</option>`).join('');
   const credentialHint = modelValue === 'openai/gpt-6.1-terra'
     ? text('建议先使用 OpenAI API Key 测试。ChatGPT/Codex OAuth 是否可用取决于当前账号的模型权限，请测试通过后再设为默认。', 'Test with an OpenAI API key first. ChatGPT/Codex OAuth availability depends on your account’s model access. Test successfully before setting this model as default.')
     : externalAuth
@@ -3174,7 +3229,7 @@ function renderModelConfigurationForm() {
     <div class="form-field"><label for="modelProviderSelect">${text('提供商', 'Provider')} <span class="required">*</span></label><select class="select" id="modelProviderSelect" ${selectedProvider==='google' && operation?'disabled':''}>${providerOptions || `<option value="">${text('暂无提供商', 'No provider')}</option>`}</select><small>${text('OpenClaw 原生提供商。', 'Native OpenClaw provider.')}</small></div>
     <div class="form-field"><label for="modelVersionSelect">${text('模型', 'Model')} <span class="required">*</span></label><select class="select" id="modelVersionSelect" ${selectedProvider && !(selectedProvider==='google' && operation)?'':'disabled'}><option value="">${text('请选择模型', 'Select a model')}</option>${modelOptions}</select><small>${text('模型 ID 会同步到 OpenClaw 模型列表和可用模型白名单。', 'The model ID is synchronized with the OpenClaw model catalog and allowlist.')}</small></div>
     <div class="form-field full"><label${selectedProvider==='minimax'?' for="modelEndpointMode"':''}>${text('API 服务入口', 'API endpoint')}</label>${selectedProvider==='minimax'?`<select class="select" id="modelEndpointMode" ${operation?'disabled':''}><option value="auto" ${endpointMode==='auto'?'selected':''}>${text('自动检测（推荐）', 'Auto-detect (recommended)')}</option><option value="domestic" ${endpointMode==='domestic'?'selected':''}>${text('中国站', 'China site')}</option><option value="international" ${endpointMode==='international'?'selected':''}>${text('国际站', 'International site')}</option></select><small>${text('按 Key 所属平台选择，与设备所在地无关。', 'Choose by the platform that issued the key, not the device location.')}${test?.ok&&['domestic','international'].includes(test.endpointMode)?` ${text('已验证：','Verified: ')}${test.endpointMode==='domestic'?text('中国站','China site'):text('国际站','International site')}`:''}</small>`:`<span>${text('官方 API 入口', 'Official API endpoint')}</span>`}</div>
-    <div class="form-field full"><label for="modelAPIKey">API Key / Token</label><div class="credential-field"><input class="input" id="modelAPIKey" type="password" autocomplete="new-password" ${externalAuth || (selectedProvider==='google' && operation)?'disabled':''} placeholder="${editing?text('留空则使用已保存 Token', 'Leave blank to reuse the saved token'):text('请输入 API Key 或 Token', 'Enter API key or token')}"><button class="icon-button" type="button" data-action="toggle-api-key-input" title="${text('当前已隐藏，点击显示原文', 'Hidden. Show plaintext')}" aria-label="${text('当前已隐藏，点击显示原文', 'Hidden. Show plaintext')}">${icon('eye-off')}</button></div><small>${credentialHint}</small></div>
+    <div class="form-field full"><label for="modelAPIKey">${text('API 密钥 / 令牌', 'API Key / Token')}</label><div class="credential-field"><input class="input" id="modelAPIKey" type="password" autocomplete="new-password" ${externalAuth || (selectedProvider==='google' && operation)?'disabled':''} placeholder="${editing?text('留空则使用已保存 Token', 'Leave blank to reuse the saved token'):text('请输入 API Key 或 Token', 'Enter API key or token')}"><button class="icon-button" type="button" data-action="toggle-api-key-input" title="${text('当前已隐藏，点击显示原文', 'Hidden. Show plaintext')}" aria-label="${text('当前已隐藏，点击显示原文', 'Hidden. Show plaintext')}">${icon('eye-off')}</button></div><small>${credentialHint}</small></div>
     ${openAIAuthHint}
     <div class="model-test-summary full ${test?.ok?'success':test?'warning':''}">${icon(operation?'loader-circle':test?.ok?'badge-check':test?'triangle-alert':'info')}<span>${testText}</span><small class="model-modal-hint">${selectedProvider==='minimax'&&endpointMode==='auto'?text('保存时先检测入口；验证并保存会在成功后关闭。','Save detects the endpoint first; Validate & Save closes after success.'):text('测试：真实调用，不保存。保存：仅保存。验证并保存：测试通过后保存并关闭。', 'Test: real call, no save. Save: save only. Validate & Save: save and close after a passing test.')}</small></div>
   </div>`;
@@ -3196,7 +3251,7 @@ function openModelConfigurationForm(mode='create', model='') {
   const title = state.modelDraftMode === 'edit' ? text('编辑 OpenClaw 模型', 'Edit LLM Model') : text('添加 OpenClaw 模型', 'Add LLM Model');
   openModal({
     title,
-    eyebrow:'OPENCLAW 6.8 / MODELS',
+    eyebrow:text('OPENCLAW 6.8 / 模型','OPENCLAW 6.8 / MODELS'),
     wide:true,
     dismissOnBackdrop:false,
     body:renderModelConfigurationForm(),
@@ -3311,12 +3366,12 @@ function openChannelBinding(channel, options = {}) {
   const account = isTelegram && configuredAccounts.length ? configuredAccounts[0] : suggestedAccount;
   const structured = channel === 'a2a' || channel === 'reef';
   const credentialFields = channel === 'a2a'
-    ? `<div class="form-field full"><label for="channelAdvertisedUrl">Advertised URL</label><input class="input" id="channelAdvertisedUrl" type="url" placeholder="https://your-gateway.example/a2a"><small>${text('公开在 A2A agent card 中的网关地址','Public gateway URL included in the A2A agent card')}</small></div><div class="form-field"><label for="channelPeer">Peer ID</label><input class="input" id="channelPeer" placeholder="partner-agent"></div><div class="form-field"><label for="channelPeerToken">Inbound Bearer Token</label><input class="input" id="channelPeerToken" type="password" autocomplete="off"></div><div class="form-field"><label for="channelPeerUrl">Peer URL</label><input class="input" id="channelPeerUrl" type="url" placeholder="https://peer.example/a2a"></div><div class="form-field"><label for="channelPeerOutboundToken">Outbound Bearer Token</label><input class="input" id="channelPeerOutboundToken" type="password" autocomplete="off"><small>${text('可选；用于调用该 peer','Optional; used for outbound peer calls')}</small></div>`
+    ? `<div class="form-field full"><label for="channelAdvertisedUrl">${text('公开地址', 'Advertised URL')}</label><input class="input" id="channelAdvertisedUrl" type="url" placeholder="https://your-gateway.example/a2a"><small>${text('公开在 A2A agent card 中的网关地址','Public gateway URL included in the A2A agent card')}</small></div><div class="form-field"><label for="channelPeer">${text('对端标识', 'Peer ID')}</label><input class="input" id="channelPeer" placeholder="partner-agent"></div><div class="form-field"><label for="channelPeerToken">${text('入站 Bearer 令牌', 'Inbound Bearer Token')}</label><input class="input" id="channelPeerToken" type="password" autocomplete="off"></div><div class="form-field"><label for="channelPeerUrl">${text('对端地址', 'Peer URL')}</label><input class="input" id="channelPeerUrl" type="url" placeholder="https://peer.example/a2a"></div><div class="form-field"><label for="channelPeerOutboundToken">${text('出站 Bearer 令牌', 'Outbound Bearer Token')}</label><input class="input" id="channelPeerOutboundToken" type="password" autocomplete="off"><small>${text('可选；用于调用该 peer','Optional; used for outbound peer calls')}</small></div>`
     : channel === 'reef'
-      ? `<div class="form-field"><label for="channelRelayUrl">Relay URL</label><input class="input" id="channelRelayUrl" value="https://reefwire.ai" type="url"></div><div class="form-field"><label for="channelHandle">Handle</label><input class="input" id="channelHandle" placeholder="myclaw"></div><div class="form-field"><label for="channelEmail">Email</label><input class="input" id="channelEmail" type="email"></div><div class="form-field"><label for="channelRequestPolicy">Friend request policy</label><select class="select" id="channelRequestPolicy"><option value="code-only">code-only</option><option value="friends-of-friends">friends-of-friends</option><option value="open">open</option></select></div><div class="form-field"><label for="channelGuardProvider">Guard provider</label><select class="select" id="channelGuardProvider"><option value="openai">openai</option><option value="anthropic">anthropic</option></select></div><div class="form-field"><label for="channelGuardModel">Guard model</label><input class="input" id="channelGuardModel" value="gpt-5.6-terra"></div><div class="form-field"><label for="channelGuardEnv">Guard API key env</label><input class="input" id="channelGuardEnv" value="REEF_GUARD_OPENAI_KEY" placeholder="REEF_GUARD_OPENAI_KEY"></div><div class="form-field"><label for="channelGuardPolicy">Policy version</label><input class="input" id="channelGuardPolicy" value="reef-v1"></div><div class="form-field"><label for="channelGuardTimeout">Guard timeout (ms)</label><input class="input" id="channelGuardTimeout" type="number" value="30000" min="100" max="120000"></div>`
+      ? `<div class="form-field"><label for="channelRelayUrl">${text('中继地址', 'Relay URL')}</label><input class="input" id="channelRelayUrl" value="https://reefwire.ai" type="url"></div><div class="form-field"><label for="channelHandle">${text('用户标识', 'Handle')}</label><input class="input" id="channelHandle" placeholder="myclaw"></div><div class="form-field"><label for="channelEmail">${text('邮箱', 'Email')}</label><input class="input" id="channelEmail" type="email"></div><div class="form-field"><label for="channelRequestPolicy">${text('好友申请策略', 'Friend request policy')}</label><select class="select" id="channelRequestPolicy"><option value="code-only">${text('仅凭邀请码','code-only')}</option><option value="friends-of-friends">${text('好友的好友','friends-of-friends')}</option><option value="open">${text('开放','open')}</option></select></div><div class="form-field"><label for="channelGuardProvider">${text('审核提供商', 'Guard provider')}</label><select class="select" id="channelGuardProvider"><option value="openai">openai</option><option value="anthropic">anthropic</option></select></div><div class="form-field"><label for="channelGuardModel">${text('审核模型', 'Guard model')}</label><input class="input" id="channelGuardModel" value="gpt-5.6-terra"></div><div class="form-field"><label for="channelGuardEnv">${text('审核 API 密钥环境变量', 'Guard API key env')}</label><input class="input" id="channelGuardEnv" value="REEF_GUARD_OPENAI_KEY" placeholder="REEF_GUARD_OPENAI_KEY"></div><div class="form-field"><label for="channelGuardPolicy">${text('策略版本', 'Policy version')}</label><input class="input" id="channelGuardPolicy" value="reef-v1"></div><div class="form-field"><label for="channelGuardTimeout">${text('审核超时（毫秒）', 'Guard timeout (ms)')}</label><input class="input" id="channelGuardTimeout" type="number" value="30000" min="100" max="120000"></div>`
       : channel === 'telegram'
-        ? `<div class="form-field full"><label for="channelToken">Telegram Bot Token</label><div class="mailbox-password-input"><input class="input" id="channelToken" type="password" autocomplete="off" placeholder="${configuredAccounts.length?text('更新 Token 时填写','Enter only to update the token'):'123456:ABC...'}"><button type="button" class="mailbox-password-toggle" data-action="toggle-channel-secret" data-target="channelToken" title="${text('当前已隐藏，点击显示原文','Hidden. Show plaintext')}" aria-label="${text('当前已隐藏，点击显示原文','Hidden. Show plaintext')}">${icon('eye-off')}</button></div><small id="telegramTokenHint">${configuredAccounts.length?text('当前账号已保存。只有更换 Bot Token 时才需要重新填写；私聊配对不需要重复输入 Token。','This account is already saved. Enter a Bot Token only when replacing it; direct-message pairing does not require the token again.'):text('从 BotFather 获取。保存后系统会连接 Bot，并继续等待首次私聊配对。','Get this from BotFather. After saving, the app connects the bot and continues waiting for the first direct-message pairing.')}</small></div>`
-        : `<div class="form-field${channel==='wecom'?' full':''}"><label for="channelToken">${channel==='wecom'?'Bot ID':'Token'}</label><div class="mailbox-password-input"><input class="input" id="channelToken" type="password" autocomplete="off"><button type="button" class="mailbox-password-toggle" data-action="toggle-channel-secret" data-target="channelToken" title="${text('当前已隐藏，点击显示原文','Hidden. Show plaintext')}" aria-label="${text('当前已隐藏，点击显示原文','Hidden. Show plaintext')}">${icon('eye-off')}</button></div></div><div class="form-field${channel==='wecom'?' full':''}"><label for="channelSecret">Secret</label><div class="mailbox-password-input"><input class="input" id="channelSecret" type="password" autocomplete="off"><button type="button" class="mailbox-password-toggle" data-action="toggle-channel-secret" data-target="channelSecret" title="${text('当前已隐藏，点击显示原文','Hidden. Show plaintext')}" aria-label="${text('当前已隐藏，点击显示原文','Hidden. Show plaintext')}">${icon('eye-off')}</button></div></div>`;
+        ? `<div class="form-field full"><label for="channelToken">${text('Telegram 机器人令牌', 'Telegram Bot Token')}</label><div class="mailbox-password-input"><input class="input" id="channelToken" type="password" autocomplete="off" placeholder="${configuredAccounts.length?text('更新 Token 时填写','Enter only to update the token'):'123456:ABC...'}"><button type="button" class="mailbox-password-toggle" data-action="toggle-channel-secret" data-target="channelToken" title="${text('当前已隐藏，点击显示原文','Hidden. Show plaintext')}" aria-label="${text('当前已隐藏，点击显示原文','Hidden. Show plaintext')}">${icon('eye-off')}</button></div><small id="telegramTokenHint">${configuredAccounts.length?text('当前账号已保存。只有更换 Bot Token 时才需要重新填写；私聊配对不需要重复输入 Token。','This account is already saved. Enter a Bot Token only when replacing it; direct-message pairing does not require the token again.'):text('从 BotFather 获取。保存后系统会连接 Bot，并继续等待首次私聊配对。','Get this from BotFather. After saving, the app connects the bot and continues waiting for the first direct-message pairing.')}</small></div>`
+        : `<div class="form-field${channel==='wecom'?' full':''}"><label for="channelToken">${channel==='wecom'?text('机器人 ID','Bot ID'):text('令牌','Token')}</label><div class="mailbox-password-input"><input class="input" id="channelToken" type="password" autocomplete="off"><button type="button" class="mailbox-password-toggle" data-action="toggle-channel-secret" data-target="channelToken" title="${text('当前已隐藏，点击显示原文','Hidden. Show plaintext')}" aria-label="${text('当前已隐藏，点击显示原文','Hidden. Show plaintext')}">${icon('eye-off')}</button></div></div><div class="form-field${channel==='wecom'?' full':''}"><label for="channelSecret">${text('密钥', 'Secret')}</label><div class="mailbox-password-input"><input class="input" id="channelSecret" type="password" autocomplete="off"><button type="button" class="mailbox-password-toggle" data-action="toggle-channel-secret" data-target="channelSecret" title="${text('当前已隐藏，点击显示原文','Hidden. Show plaintext')}" aria-label="${text('当前已隐藏，点击显示原文','Hidden. Show plaintext')}">${icon('eye-off')}</button></div></div>`;
   stopChannelQRPoll();
   state.channelQR = null;
   state.channelQRStartedAt = 0;
@@ -4044,9 +4099,17 @@ function renderChannelLoginResult(data={}) {
   return `<div class="channel-qr-content"><div class="channel-qr-meta"><strong>${text('OpenClaw 登录提示', 'OpenClaw login prompt')}</strong><span>${text('账号', 'Account')}: ${escapeHTML(data.account||'default')}</span>${url?`<a class="button small" href="${escapeAttr(url)}" target="_blank" rel="noopener">${icon('external-link')}${text('打开授权地址', 'Open authorization URL')}</a>`:''}</div><pre class="channel-login-output">${escapeHTML(output)}</pre></div>`;
 }
 
-function localizedChannelOutput(value, channel = '') {
+function localizedChannelOutput(...args) {
+  if(state.lang==='fr'&&typeof args[0]==='string'){
+    const translated=A100I18n.channelMessage(args[0].trim(),'fr');
+    if(translated!==args[0].trim())return translated;
+  }
+  const value=localizedChannelOutputBase(...args);
+  return state.lang==='fr'?value.split(/(\n+)/).map(line=>A100I18n.channelMessage(line,'fr')).join(''):value;
+}
+function localizedChannelOutputBase(value, channel = '') {
   const raw = String(value || '').trim();
-  if (state.lang !== 'en' || !raw) return raw;
+  if (state.lang === 'zh' || !raw) return raw;
   // Keep URLs, QR blocks and diagnostics intact while translating the
   // human-facing lines emitted by OpenClaw's WeChat/Feishu login flows.
   const mappings = [
@@ -4418,13 +4481,14 @@ function isImageAttachment(attachment={}) {
 function renderMessageAttachments(message={}) {
   const attachments = Array.isArray(message.attachments) ? message.attachments : [];
   if (!attachments.length) return '';
-  const status = message.attachmentStatus || '已随消息提交';
+  const rawStatus = message.attachmentStatus || '已随消息提交';
+  const status = state.lang==='fr'?A100I18n.translate(rawStatus,'fr'):rawStatus;
   return `<div class="message-attachments">${attachments.map(attachment=>{
     const meta = [attachment.mime, formatAttachmentSize(attachment.size)].filter(Boolean).join(' · ');
     if (isImageAttachment(attachment) && attachment.previewUrl) {
-      return `<figure class="message-attachment image-attachment"><img src="${escapeAttr(attachment.previewUrl)}" alt="${escapeAttr(attachment.name || '图片附件')}"><figcaption><strong>${escapeHTML(attachment.name || '图片附件')}</strong>${meta?`<small>${escapeHTML(meta)}</small>`:''}</figcaption></figure>`;
+      return `<figure class="message-attachment image-attachment"><img src="${escapeAttr(attachment.previewUrl)}" alt="${escapeAttr(attachment.name || text('图片附件','Image attachment'))}"><figcaption><strong data-user-content>${escapeHTML(attachment.name || text('图片附件','Image attachment'))}</strong>${meta?`<small>${escapeHTML(meta)}</small>`:''}</figcaption></figure>`;
     }
-    return `<div class="message-attachment file-attachment">${icon('paperclip')}<span><strong>${escapeHTML(attachment.name || '附件')}</strong>${meta?`<small>${escapeHTML(meta)}</small>`:''}</span></div>`;
+    return `<div class="message-attachment file-attachment">${icon('paperclip')}<span><strong data-user-content>${escapeHTML(attachment.name || text('附件','Attachment'))}</strong>${meta?`<small>${escapeHTML(meta)}</small>`:''}</span></div>`;
   }).join('')}<div class="attachment-status">${icon(message.attachmentStatus==='发送失败'?'triangle-alert':'check-circle-2')}${escapeHTML(status)}</div></div>`;
 }
 
@@ -4433,7 +4497,7 @@ function renderMailDrafts() {
     const busy = draft.sending || state.mailDraftActions.has(draft.id);
     const expired = Date.parse(draft.expiresAt) <= Date.now();
     const field = (label, value) => `<div><strong>${label}</strong><span>${escapeHTML(value || text('无','None'))}</span></div>`;
-    return `<section class="mail-draft-card" data-mail-draft="${escapeAttr(draft.id)}"><h3>${text('邮件草稿 · 尚未发送','Email draft · Not sent')}</h3><div class="mail-draft-fields">${field(text('发件人','From'),draft.from)}${field(text('收件人','To'),(draft.to||[]).join(', '))}${field(text('抄送','Cc'),(draft.cc||[]).join(', '))}${field(text('主题','Subject'),draft.subject)}</div><div class="mail-draft-body">${escapeHTML(draft.body||'')}</div><div class="mail-draft-fields">${field(text('附件','Attachments'),(draft.attachments||[]).map(a=>a.name).join(', '))}</div><p>${expired?text('草稿已过期，请重新起草。','This draft has expired. Create a new draft.'):text('请核对草稿。只有点击“确认发送”后才会发送；如需修改，请在聊天中说明并重新起草。','Review the draft. It will be sent only after you click Confirm send. To change it, describe your changes in chat and create a new draft.')}</p><div class="inline-actions"><button class="button primary" data-action="confirm-mail-draft" data-id="${escapeAttr(draft.id)}"${busy||expired||state.agentChatPending.mail_reader?' disabled':''}>${busy?text('处理中…','Processing…'):text('确认发送','Confirm send')}</button><button class="button" data-action="cancel-mail-draft" data-id="${escapeAttr(draft.id)}"${busy?' disabled':''}>${text('暂不发送','Do not send')}</button></div></section>`;
+    return `<section class="mail-draft-card" data-mail-draft="${escapeAttr(draft.id)}"><h3>${text('邮件草稿 · 尚未发送','Email draft · Not sent')}</h3><div class="mail-draft-fields">${field(text('发件人','From'),draft.from)}${field(text('收件人','To'),(draft.to||[]).join(', '))}${field(text('抄送','Cc'),(draft.cc||[]).join(', '))}${field(text('主题','Subject'),draft.subject)}</div><div class="mail-draft-body" data-user-content>${escapeHTML(draft.body||'')}</div><div class="mail-draft-fields">${field(text('附件','Attachments'),(draft.attachments||[]).map(a=>a.name).join(', '))}</div><p>${expired?text('草稿已过期，请重新起草。','This draft has expired. Create a new draft.'):text('请核对草稿。只有点击“确认发送”后才会发送；如需修改，请在聊天中说明并重新起草。','Review the draft. It will be sent only after you click Confirm send. To change it, describe your changes in chat and create a new draft.')}</p><div class="inline-actions"><button class="button primary" data-action="confirm-mail-draft" data-id="${escapeAttr(draft.id)}"${busy||expired||state.agentChatPending.mail_reader?' disabled':''}>${busy?text('处理中…','Processing…'):text('确认发送','Confirm send')}</button><button class="button" data-action="cancel-mail-draft" data-id="${escapeAttr(draft.id)}"${busy?' disabled':''}>${text('暂不发送','Do not send')}</button></div></section>`;
   }).join('');
 }
 async function loadMailDrafts() {
@@ -4485,7 +4549,7 @@ function renderMailMessage(message) { const user=message.role==='user'; return `
 function renderMailAgentChatBody() {
   const id='mail_reader', messages=state.agentChats[id]||[], busy=Boolean(state.agentChatPending[id]), historyLoading=Boolean(state.agentChatHistoryLoading[id]), selected=agentSelectedModel(id), defaultModel=currentDefaultModelKey();
   const interactionsDisabled=historyLoading ? ' disabled' : '';
-  const attachments=(state.chatAttachmentsByAgent?.[id]||[]).map((attachment,index)=>`<span class="composer-attachment-item">${isImageAttachment(attachment)&&attachment.previewUrl?`<img src="${escapeAttr(attachment.previewUrl)}" alt="${escapeAttr(attachment.name||'image')}">`:icon('paperclip')}<strong>${escapeHTML(attachment.name||'attachment')}</strong><small>${escapeHTML(attachment.status||text('待发送','Ready to send'))}</small><button class="table-icon" data-action="remove-mail-chat-attachment" data-index="${index}" title="${text('移除附件','Remove attachment')}">${icon('x')}</button></span>`).join('');
+  const attachments=(state.chatAttachmentsByAgent?.[id]||[]).map((attachment,index)=>`<span class="composer-attachment-item">${isImageAttachment(attachment)&&attachment.previewUrl?`<img src="${escapeAttr(attachment.previewUrl)}" alt="${escapeAttr(attachment.name||text('图片附件','Image attachment'))}">`:icon('paperclip')}<strong data-user-content>${escapeHTML(attachment.name||text('附件','Attachment'))}</strong><small>${escapeHTML(state.lang==='fr'?A100I18n.translate(attachment.status||text('待发送','Ready to send'),'fr'):(attachment.status||text('待发送','Ready to send')))}</small><button class="table-icon" data-action="remove-mail-chat-attachment" data-index="${index}" title="${text('移除附件','Remove attachment')}">${icon('x')}</button></span>`).join('');
   const options=chatModelOptions(defaultModel).map(m=>`<option value="${escapeAttr(m.key)}" ${selected===m.key?'selected':''}>${escapeHTML(m.name)} · ${escapeHTML(m.key)}</option>`).join('');
   const hint=state.openClawModelsLoading?`<div class="chat-model-loading"><span class="secondary-text">${text('正在读取 OpenClaw 已配置模型...','Loading configured OpenClaw models...')}</span></div>`:(!isCurrentDefaultModelUsable()&&!options?`<div class="chat-model-loading"><span class="secondary-text">${text('暂无可用模型，请先到模型设置配置并测试。','No model is available. Configure and test one in Model settings first.')}</span></div>`:'');
   const quick=[text('查看未读邮件','View unread mail'),text('搜索并总结邮件','Search and summarize mail'),text('起草邮件','Draft an email')].map(v=>`<button ${(busy||historyLoading)?'disabled':''} data-action="mail-chat-quick" data-prompt="${escapeAttr(v)}">${escapeHTML(v)}</button>`).join('');
@@ -4522,7 +4586,7 @@ async function loadMailAgentHistory(){
 // Keep the current non-secret account draft attached to follow-up setup
 // messages. The backend merges it with newly recognized fields and returns
 // the updated draft for the same account.
-function redactMailAgentCredentialMessage(value){return String(value||'').replace(/((?:密码|授权码|password|passcode|authorization\s+code)\s*(?:是|为|[:：=])\s*)[^\s,，。；;]+/gi,'$1[已隐藏]')}
+function redactMailAgentCredentialMessage(value){return String(value||'').replace(/((?:密码|授权码|password|passcode|authorization\s+code|mot\s+de\s+passe|code\s+d[’']autorisation)\s*(?:是|为|[:：=])\s*)[^\s,，。；;]+/gi,(_,prefix)=>prefix+(state.lang==='fr'?text('[已隐藏]','[Hidden]'):'[已隐藏]'))}
 async function sendMailAgentMessage(provided=''){
   const input=document.getElementById('mailChatInput'),id='mail_reader';
   if(state.agentChatPending[id])return;
@@ -4692,7 +4756,7 @@ async function saveModelConfiguration(button, options = {}) {
         ? text('模型已保存，OpenClaw 同步未完成', 'Model saved; OpenClaw synchronization is incomplete')
         : options.validationOnly ? text('OpenClaw 模型配置验证已保存', 'OpenClaw model configuration validated') : text('OpenClaw 模型配置已保存', 'OpenClaw model configuration saved'),
       activationWarning
-        ? (state.lang === 'en' ? shortModelTestMessage(activationWarning) : activationWarning)
+        ? (state.lang !== 'zh' ? shortModelTestMessage(activationWarning) : activationWarning)
         : options.validationOnly
           ? text('模型已通过真实调用测试并保存。', 'The model passed a real-call test and was saved.')
           : text('配置已保存。连通性和模型权限请点击“测试”单独验证。', 'Configuration saved. Click “Test” to verify connectivity and model permissions.'),
@@ -4821,10 +4885,10 @@ async function testModelConnection(configuration={}, triggerButton=null) {
         ? text('模型测试通过并已设为默认', 'Model test passed and is now the default')
         : result.ok ? text('模型真实调用通过', 'Real model call passed') : text('模型真实调用未通过', 'Real model call failed');
     const message = result.defaultModelError
-      ? (state.lang === 'en' ? `Test passed, but the default model was not changed: ${localizedModelTestMessage(result.defaultModelError)}` : `测试已通过，但默认模型未能更新：${result.defaultModelError}`)
+      ? (state.lang !== 'zh' ? text(`测试已通过，但默认模型未能更新：${localizedModelTestMessage(result.defaultModelError)}`, `Test passed, but the default model was not changed: ${localizedModelTestMessage(result.defaultModelError)}`) : `测试已通过，但默认模型未能更新：${result.defaultModelError}`)
       : result.defaultModelSet
         ? text('这是首个已保存且测试通过的模型，已自动设为默认模型。', 'This is the first saved model to pass testing, so it was set as the default.')
-        : state.lang === 'en' ? shortModelTestMessage(resultMessage) : resultMessage;
+        : state.lang !== 'zh' ? shortModelTestMessage(resultMessage) : resultMessage;
     toast(title, message, result.defaultModelError ? 'warning' : result.ok ? 'success' : 'warning');
     return result;
   } catch(error) {
@@ -4858,13 +4922,13 @@ function toast(title, message, type='success') {
   // translate legacy literal messages after they are inserted. Route both
   // title and message through the same compatibility dictionary used by the
   // rest of the interface.
-  if (state.lang === 'en') {
+  if (state.lang !== 'zh') {
     title = localizeEnglishValue(title);
     message = localizeEnglishValue(message);
   }
   const node=document.createElement('div');
   node.className=`toast ${type}`;
-  node.innerHTML=`${icon(type==='warning'?'triangle-alert':'circle-check')}<div><strong>${title}</strong><span>${message}</span></div>`;
+  node.innerHTML=`${icon(type==='warning'?'triangle-alert':'circle-check')}<div><strong>${escapeHTML(title)}</strong><span>${escapeHTML(message)}</span></div>`;
   document.getElementById('toastRegion').appendChild(node);
   applyIcons();
   setTimeout(()=>node.remove(),7000);
@@ -5008,7 +5072,7 @@ function switchLanguage(language) {
   if (state.modalContext?.kind === 'long-memory') renderLongMemoryModal();
   if (state.modalContext?.kind === 'memory-editor') renderMemoryEditor();
   if (state.modalContext?.kind === 'memory-files') renderMemoryFiles();
-  toast(text('语言已切换', 'Language switched'), text('当前界面为中文。', 'Interface is now English.'));
+  toast(text('语言已切换', 'Language switched'), state.lang==='fr'?'L’interface est maintenant en français.':text('当前界面为中文。', 'Interface is now English.'));
 }
 
 document.addEventListener('change', e => {

@@ -9,8 +9,8 @@ const require = createRequire(import.meta.url);
 const {createResourceNotices} = require('./openclaw-runtime/arm-resource-notices.cjs');
 const {createTaskManager} = require('./openclaw-runtime/channel-task-manager.cjs');
 const policy = JSON.parse(fs.readFileSync(new URL('../config/arm-resource-notices.json', import.meta.url)));
-const uiSource = fs.readFileSync(new URL('./openclaw-runtime/resource-choice-ui.js', import.meta.url), 'utf8');
-const channels = ['webchat', 'openclaw-weixin', 'feishu', 'telegram', 'whatsapp', 'wecom-openclaw-plugin'];
+const uiSource = fs.readFileSync(new URL('../a100-web/assets/a100-i18n.js', import.meta.url), 'utf8') + '\n' + fs.readFileSync(new URL('./openclaw-runtime/resource-choice-ui.js', import.meta.url), 'utf8');
+const channels = ['webchat', 'openclaw-weixin', 'feishu', 'telegram', 'whatsapp', 'wecom'];
 const metadata = reply => JSON.parse(Buffer.from(/\[A100_RESOURCE:([^\]]+)\]/.exec(reply.text)[1], 'base64url'));
 const turn = () => new Promise(setImmediate);
 function setup({channel = 'webchat', lang = 'zh', taskManager, arch = 'arm64'} = {}) {

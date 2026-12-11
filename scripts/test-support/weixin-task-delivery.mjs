@@ -17,7 +17,7 @@ export async function verifyWeixinTaskDelivery({pkg,plugins,tmp}) {
  const dispatcherSource=fs.readFileSync(path.join(dist,dispatcherFile),'utf8').replace(/^import .*;\n/gm,'').replace(/^export \{.*\};?$/gm,'');
  let currentManager;
  const makeDispatcher=vm.runInNewContext(dispatcherSource+'\ncreateReplyDispatcherWithTyping',{
-   a100Tasks:{delivery:work=>currentManager.delivery(work),deliverReply:(...args)=>currentManager.deliverReply(...args),observeReplyDelivery:(...args)=>currentManager.observeReplyDelivery(...args),observeDispatch:dispatcher=>currentManager.observeDispatch(dispatcher)},
+   a100Tasks:{delivery:work=>currentManager.delivery(work),deliverReply:(...args)=>currentManager.deliverReply(...args),observeReplyDelivery:(...args)=>currentManager.observeReplyDelivery(...args),observeDelivery:result=>currentManager.observeDelivery(result),observeDispatch:dispatcher=>currentManager.observeDispatch(dispatcher)},
    sleep:async()=>{},createSubsystemLogger:()=>quiet,getReplyPayloadMetadata:()=>null,copyReplyPayloadMetadata:(_,v)=>v,
    SILENT_REPLY_TOKEN:'NO_REPLY',isSilentReplyText:text=>text==='NO_REPLY',generateSecureInt:()=>0,
    normalizeReplyPayload:p=>p.text==='NO_REPLY'?null:p,registerDispatcher:()=>({unregister(){}})
@@ -39,7 +39,7 @@ export async function verifyWeixinTaskDelivery({pkg,plugins,tmp}) {
  const processSource=fs.readFileSync(path.join(plugins,'openclaw-weixin/dist/src/messaging/process-message.js'),'utf8')
    .replace(/^import .*;\n/gm,'').replace('export async function processOneMessage','async function processOneMessage');
  let sequence=0;
- for(const mode of ['success','voice','partial-success','attachment','business-rejection','network-error','slow-send','hook-cancel','native-cancel','silent','stop']){
+ for(const mode of ['success','voice','partial-success','attachment','business-rejection','network-error','slow-send','hook-cancel','native-cancel','silent','empty','stop']){
    const ledger=path.join(tmp,'weixin-delivery-'+mode+'.json'),m=createTaskManager({file:ledger,setTimer:()=>({}),clearTimer:()=>{},log:()=>{}});
    currentManager=m;
    const notes=[],generated=[],notices=[],sendCalls=[],mediaCalls=[],errors=[],sendGate=defer(),modelGate=defer();
@@ -83,10 +83,11 @@ export async function verifyWeixinTaskDelivery({pkg,plugins,tmp}) {
          // Simulate existing execution-time audio handling, not title preparation.
          if(mode==='voice'&&p.ctx.MediaType==='audio/wav'){assert.equal(p.ctx.Body,'');p={...p,ctx:{...p.ctx,Body:'B'}};}
          generated.push(p.ctx.Body);
+         if(mode==='empty'&&p.ctx.Body==='B')return {queuedFinal:false,counts:p.dispatcher.getQueuedCounts(),noVisibleReplyFallbackEligible:true};
          p.dispatcher.sendFinalReply({text:mode==='silent'&&p.ctx.Body==='B'?'NO_REPLY':p.ctx.Body+' answer',
            ...mode==='attachment'&&p.ctx.Body==='B'?{mediaUrl:'/tmp/task.pdf'}:{}});
          if(mode==='partial-success'&&p.ctx.Body==='B')p.dispatcher.sendFinalReply({text:'B followup'});
-         return {queuedFinal:true,counts:p.dispatcher.getQueuedCounts()};
+         return {queuedFinal:true,counts:p.dispatcher.getQueuedCounts(),...(mode==='silent'&&p.ctx.Body==='B'?{noVisibleReplyFallbackEligible:true}:{})};
        }
      }
    }};
@@ -116,7 +117,12 @@ export async function verifyWeixinTaskDelivery({pkg,plugins,tmp}) {
      const rows=m.snapshot().tasks;
      assert.equal(rows[0].state,'failed');assert.equal(rows[2].state,'completed');
      const failed=['business-rejection','network-error','slow-send','hook-cancel','native-cancel'].includes(mode);
-     assert.equal(rows[1].state,mode==='stop'?'cancelled':failed?'failed':'completed',mode);
+     assert.equal(rows[1].state,mode==='stop'?'cancelled':failed||mode==='empty'?'failed':'completed',mode);
+     if(mode==='empty'){
+       assert.equal(rows[1].failureCode,'missing_reply');assert.equal(rows[1].reason,'missing-reply');
+       assert.equal(notes.filter(x=>x.includes('without a usable reply')).length,1);
+       await command('查看历史任务');assert.match(notes.at(-1),/未生成有效回复/);
+     }
      if(failed){assert.equal(rows[1].deliveryFailed,true);await command('查看历史任务');assert.match(notes.at(-1),/B · 结果未成功送达/);}
      if(mode==='partial-success')assert.equal(rows[1].deliveryWarning,true);
      if(mode==='attachment'){
@@ -127,7 +133,7 @@ export async function verifyWeixinTaskDelivery({pkg,plugins,tmp}) {
        assert.equal(notices.length,1,'one bounded error notice, not a retry of the answer');
        assert.match(notices[0],/reply could not be delivered/);assert.equal(errors.length,1);
      }
-     assert.equal(sendCalls.filter(x=>x==='B answer').length,['native-cancel','hook-cancel','silent','attachment'].includes(mode)?0:1);
+     assert.equal(sendCalls.filter(x=>x==='B answer').length,['native-cancel','hook-cancel','silent','empty','attachment'].includes(mode)?0:1);
      assert.equal(rows[2].deliveryFailed,undefined,'delivery failure must not leak to the next task');
      assert.equal(JSON.parse(fs.readFileSync(ledger)).tasks[1].state,rows[1].state);
    } finally {m.shutdown();}

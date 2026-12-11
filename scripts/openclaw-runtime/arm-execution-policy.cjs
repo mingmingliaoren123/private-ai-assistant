@@ -65,17 +65,12 @@ function createArmExecutionPolicy({
     return ['## ARM execution efficiency', ...instructions.map(line => '- ' + line.trim()), ''];
   }
 
-  // Seed only the missing context cap. Thinking and heartbeat remain owned by
-  // native OpenClaw/user settings; even old policy files must not seed them.
-  // Explicit operator values survive every restart.
-  function applyAgentDefaults(config) {
-    const value = readPolicy()?.agentDefaults;
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
-    config.agents ??= {};
-    config.agents.defaults ??= {};
-    const target = config.agents.defaults;
-    if (target.contextTokens == null && Number.isSafeInteger(value.contextTokens) && value.contextTokens >= 16384) {
-      target.contextTokens = value.contextTokens;
+  // Called once by bootstrap when retiring the previous appliance default.
+  // Old policy files must never re-seed a cap. Other values and per-agent
+  // overrides remain operator-owned, including on non-ARM installations.
+  function removeLegacyContextCap(config) {
+    if (arch === 'arm64' && config.agents?.defaults?.contextTokens === 131072) {
+      delete config.agents.defaults.contextTokens;
     }
   }
 
@@ -110,7 +105,7 @@ function createArmExecutionPolicy({
       && result?.isError !== true && result?.details?.status === 'running';
   }
 
-  return { buildPromptLines, applyLoopDetection, applyAgentDefaults, isActiveProcessWait };
+  return { buildPromptLines, applyLoopDetection, removeLegacyContextCap, isActiveProcessWait };
 }
 
 module.exports = { ...createArmExecutionPolicy(), createArmExecutionPolicy, normalizeSubagentPolicy, subagentDefaults };

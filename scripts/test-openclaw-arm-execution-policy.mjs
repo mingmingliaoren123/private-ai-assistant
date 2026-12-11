@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import policyRuntime from './openclaw-runtime/arm-execution-policy.cjs';
+import { copyLocales } from './test-support/copy-locales.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const policyPath = path.join(root, 'config/arm-execution-policy.json');
@@ -39,44 +40,43 @@ test('ARM seeds native defaults without changing permissions, task timeouts or r
   assert.ok(lines.length < 750, 'ARM model guidance should remain compact');
 });
 
-test('ARM initialization seeds only approved defaults and preserves explicit settings', () => {
+test('ARM retires only the previous global cap and preserves per-agent settings', () => {
   const runtime = createPolicy();
   const config = { agents: { defaults: { maxConcurrent: 4, timeoutSeconds: 600, compaction: { mode: 'safeguard' }, subagents: { runTimeoutSeconds: 1200 } }, list: [
     { id: 'main', thinkingDefault: 'high', heartbeat: { every: '30m' }, contextTokens: 131072 },
     { id: 'mail_reader', tools: { alsoAllow: ['a100_mail'] } }
   ] }, cron: { enabled: true, maxConcurrentRuns: 8 } };
   const expected = structuredClone(config);
-  Object.assign(expected.agents.defaults, { contextTokens: 131072 });
-  runtime.applyAgentDefaults(config);
+  runtime.removeLegacyContextCap(config);
   assert.deepEqual(config, expected);
-  runtime.applyAgentDefaults(config);
+  runtime.removeLegacyContextCap(config);
   assert.deepEqual(config, expected);
   config.agents.defaults.thinkingDefault = 'high';
   config.agents.defaults.contextTokens = 65536;
   config.agents.defaults.heartbeat = { every: '1h', target: 'last' };
   const explicit = structuredClone(config);
-  runtime.applyAgentDefaults(config);
+  runtime.removeLegacyContextCap(config);
   assert.deepEqual(config, explicit);
   const partial = { agents: { defaults: { heartbeat: { target: 'none', lightContext: true } } } };
-  runtime.applyAgentDefaults(partial);
+  runtime.removeLegacyContextCap(partial);
   assert.deepEqual(partial.agents.defaults.heartbeat, { target: 'none', lightContext: true });
 });
 
-test('ARM policy never seeds thinking or heartbeat and never overwrites user values', t => {
+test('old ARM policy files never seed context, thinking or heartbeat defaults', t => {
   const file = path.join(fixture(t), 'thinking-heartbeat.json');
   fs.writeFileSync(file, JSON.stringify({ ...policy, agentDefaults: {
     thinkingDefault: 'low', heartbeat: { every: '0m' }, contextTokens: 131072,
   } }));
   const runtime = createPolicy({ policyPath: file });
   const fresh = {};
-  runtime.applyAgentDefaults(fresh);
-  assert.deepEqual(fresh, { agents: { defaults: { contextTokens: 131072 } } });
+  runtime.removeLegacyContextCap(fresh);
+  assert.deepEqual(fresh, {});
   for (const defaults of [
     { thinkingDefault: 'low', heartbeat: { every: '0m' }, contextTokens: 65536 },
     { thinkingDefault: 'adaptive', heartbeat: { every: '30m', target: 'last' }, contextTokens: 262144 },
   ]) {
     const config = { agents: { defaults: structuredClone(defaults) } };
-    runtime.applyAgentDefaults(config);
+    runtime.removeLegacyContextCap(config);
     assert.deepEqual(config.agents.defaults, defaults);
   }
 });
@@ -86,7 +86,7 @@ test('invalid ARM initialization values do not enter OpenClaw configuration', t 
   for (const agentDefaults of [null, [], { thinkingDefault: 'wrong', contextTokens: 100, heartbeat: { every: 'invalid' } }, { contextTokens: 65536.5 }]) {
     fs.writeFileSync(file, JSON.stringify({ ...policy, agentDefaults }));
     const config = {};
-    createPolicy({ policyPath: file }).applyAgentDefaults(config);
+    createPolicy({ policyPath: file }).removeLegacyContextCap(config);
     assert.equal(config.agents?.defaults?.thinkingDefault, undefined);
     assert.equal(config.agents?.defaults?.contextTokens, undefined);
     assert.equal(config.agents?.defaults?.heartbeat, undefined);
@@ -94,11 +94,11 @@ test('invalid ARM initialization values do not enter OpenClaw configuration', t 
 });
 
 test('X86 has no new guidance or loop defaults', () => {
-  const config = { tools: { profile: 'coding' } };
+  const config = { tools: { profile: 'coding' }, agents: { defaults: { contextTokens: 131072 } } };
   const runtime = createPolicy({ arch: 'x64' });
   runtime.applyLoopDetection(config);
-  runtime.applyAgentDefaults(config);
-  assert.deepEqual(config, { tools: { profile: 'coding' } });
+  runtime.removeLegacyContextCap(config);
+  assert.deepEqual(config, { tools: { profile: 'coding' }, agents: { defaults: { contextTokens: 131072 } } });
   assert.deepEqual(runtime.buildPromptLines(), []);
 });
 
@@ -123,7 +123,7 @@ test('disabled, missing or malformed policy does not prevent existing tasks', t 
     const runtime = createPolicy({ policyPath: file });
     const config = {};
     runtime.applyLoopDetection(config);
-    runtime.applyAgentDefaults(config);
+    runtime.removeLegacyContextCap(config);
     assert.deepEqual(config, {});
     assert.deepEqual(runtime.buildPromptLines(), []);
   }
@@ -194,7 +194,7 @@ test('full bootstrap seeds ARM settings idempotently and preserves explicit sett
   assert.deepEqual(config.tools.loopDetection, policy.loopDetection);
   assert.equal(config.tools.profile, 'coding');
   assert.equal(config.agents.defaults.thinkingDefault, undefined);
-  assert.equal(config.agents.defaults.contextTokens, 131072);
+  assert.equal(config.agents.defaults.contextTokens, undefined);
   assert.equal(config.agents.defaults.timeoutSeconds, 7200);
   assert.equal(config.tools.web.fetch.timeoutSeconds, 60);
   assert.equal(config.agents.defaults.heartbeat, undefined);
@@ -225,21 +225,43 @@ test('full bootstrap seeds ARM settings idempotently and preserves explicit sett
   fs.writeFileSync(subagentPolicyPath, JSON.stringify({ enabled: false, runTimeoutSeconds: 600 }));
   run();
   assert.deepEqual(JSON.parse(fs.readFileSync(configPath, 'utf8')).agents.defaults.subagents, preserved.agents.defaults.subagents);
+  // Upgrading an old ARM installation removes only the retired global value.
+  const marker = path.join(state, '.a100-model-context-defaults-v1');
+  fs.rmSync(marker);
+  const legacy = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  legacy.agents.defaults.contextTokens = 131072;
+  legacy.agents.list.find(a => a.id === 'main').contextTokens = 65536;
+  legacy.models = { providers: { minimax: { models: [{id:'MiniMax-M4',contextWindow:1000000,maxTokens:131072}] } } };
+  fs.writeFileSync(configPath, JSON.stringify(legacy));
+  run();
+  const upgraded = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  assert.equal(upgraded.agents.defaults.contextTokens, undefined);
+  assert.equal(upgraded.agents.list.find(a => a.id === 'main').contextTokens, 65536);
+  assert.deepEqual(upgraded.models, legacy.models);
+  assert.deepEqual(upgraded.agents.defaults.compaction, legacy.agents.defaults.compaction);
+  assert.equal(fs.readFileSync(marker, 'utf8'), '1\n');
+  run();
+  assert.deepEqual(JSON.parse(fs.readFileSync(configPath, 'utf8')), upgraded);
+  // An operator can still deliberately choose 131072 after migration.
+  upgraded.agents.defaults.contextTokens = 131072;
+  fs.writeFileSync(configPath, JSON.stringify(upgraded));
+  run();
+  assert.equal(JSON.parse(fs.readFileSync(configPath, 'utf8')).agents.defaults.contextTokens, 131072);
 });
 
 const nativeRoot = process.env.A100_TEST_OPENCLAW_ROOT;
-test('native context guard respects ARM cap and smaller model windows', { skip: !nativeRoot }, async () => {
+test('native context guard follows each model and respects explicit user caps', { skip: !nativeRoot }, async () => {
   const name = fs.readdirSync(path.join(nativeRoot, 'dist')).find(name => /^context-window-guard-.*\.js$/.test(name)
     && fs.readFileSync(path.join(nativeRoot, 'dist', name), 'utf8').includes('function resolveContextWindowInfo(params)'));
   const { s: resolve, r: evaluate } = await import(pathToFileURL(path.join(nativeRoot, 'dist', name)));
   const config = {};
-  createPolicy().applyAgentDefaults(config);
-  for (const [window, expected] of [[65536, 65536], [200000, 131072], [1000000, 131072]]) {
+  createPolicy().removeLegacyContextCap(config);
+  for (const [window, expected] of [[65536, 65536], [131072,131072], [200000, 200000], [1000000, 1000000], [1048576,1048576]]) {
     const info = resolve({ cfg: config, provider: 'test', modelId: 'test', modelContextWindow: window });
     assert.equal(info.tokens, expected);
     assert.equal(evaluate({ info }).shouldBlock, false);
   }
-  config.agents.defaults.contextTokens = 65536;
+  config.agents = { defaults: { contextTokens: 65536 } };
   assert.equal(resolve({ cfg: config, provider: 'test', modelId: 'test', modelContextWindow: 200000 }).tokens, 65536);
 });
 
@@ -248,6 +270,7 @@ test('native prompt patch is repeatable and includes ARM guidance in full and su
   const packageRoot = path.join(dir, 'openclaw');
   fs.mkdirSync(path.join(packageRoot, 'dist'), { recursive: true });
   fs.mkdirSync(path.join(packageRoot, 'scripts'));
+  copyLocales(path.join(packageRoot, 'scripts'));
   fs.copyFileSync(path.join(nativeRoot, 'package.json'), path.join(packageRoot, 'package.json'));
   fs.copyFileSync(path.join(root, 'scripts/openclaw-runtime/arm-execution-policy.cjs'), path.join(packageRoot, 'scripts/arm-execution-policy.cjs'));
   // A published runtime can already import other independent A100 helpers.

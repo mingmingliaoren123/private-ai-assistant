@@ -3,6 +3,13 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
+function addDeferredWarningSettlement(source) {
+  if (source.includes('// A100_FEISHU_WARNING_SETTLEMENT')) return source;
+  const anchor = '\tconst { dispatcher, replyOptions, markDispatchIdle } = core.channel.reply.createReplyDispatcherWithTyping({';
+  if (source.split(anchor).length !== 2) throw new Error('Unexpected Feishu warning settlement boundary');
+  return source.replace(anchor, anchor + '\n\t\t// A100_FEISHU_WARNING_SETTLEMENT\n\t\ta100BeforeDeferredToolWarnings: () => queueIdleSideEffects(),');
+}
+
 // Only change presentation of error replies in the pinned Feishu dispatcher.
 // Keep native chunking, deduplication, media, threading and error handling.
 export function patchFeishuReplyDisplay(root) {
@@ -17,7 +24,15 @@ export function patchFeishuReplyDisplay(root) {
   const source = fs.readFileSync(file, 'utf8');
   const marker = '// A100_FEISHU_SEPARATE_ERROR_REPLY_V1';
   const settledMarker = '// A100_FEISHU_SETTLED_REPLY_V2';
-  if (source.includes(settledMarker)) return file;
+  if (source.includes(settledMarker)) {
+    const updated = addDeferredWarningSettlement(source);
+    if (updated !== source) {
+      const temporary = file + '.a100-reply-tmp.mjs';
+      try { fs.writeFileSync(temporary, updated); execFileSync(process.execPath, ['--check', temporary]); fs.renameSync(temporary, file); }
+      finally { fs.rmSync(temporary, { force: true }); }
+    }
+    return file;
+  }
   const start = source.indexOf('function createFeishuReplyDispatcher(params) {');
   const end = source.indexOf('\n//#endregion', start);
   if (end < 0) throw new Error('Missing Feishu reply dispatcher boundary');
@@ -96,7 +111,7 @@ export function patchFeishuReplyDisplay(root) {
 \t};
 \treturn {
 \t\tdispatcher,`);
-  let updated = source.slice(0, start) + body + source.slice(end);
+  let updated = addDeferredWarningSettlement(source.slice(0, start) + body + source.slice(end));
   const closeAnchor = '\t\tconst finalState = this.state;';
   if (updated.split(closeAnchor).length !== 2) throw new Error('Unexpected Feishu stream close boundary');
   updated = updated.replace(closeAnchor, '\t\tthis.a100FinalTextDelivered = Boolean(text.trim()) && this.state.sentText === text;\n' + closeAnchor);

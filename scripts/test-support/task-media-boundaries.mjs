@@ -10,7 +10,7 @@ const quiet={log(){},info(){},debug(){},warn(){},error(){}};
 const extract=(s,start,end)=>{const a=s.indexOf(start),b=s.indexOf(end,a+start.length);assert.ok(a>=0&&b>a,start);return s.slice(a,b);};
 const evaluate=(source,expr,deps={})=>vm.runInNewContext(source+'\n'+expr,{Promise,Map,Set,Error,AbortController,AbortSignal,setTimeout,clearTimeout,...deps});
 let seq=0;
-const ctx=(text,provider='wecom-openclaw-plugin',extra={})=>({Provider:provider,SessionKey:'agent:main:'+provider,AccountId:'a',SenderId:'peer',From:'peer',To:'peer',RawBody:text,CommandAuthorized:true,MessageSid:String(++seq),...extra});
+const ctx=(text,provider='wecom',extra={})=>({Provider:provider,SessionKey:'agent:main:'+provider,AccountId:'a',SenderId:'peer',From:'peer',To:'peer',RawBody:text,CommandAuthorized:true,MessageSid:String(++seq),...extra});
 export async function verifyTaskMediaBoundaries({plugins,tmp,dist}) {
  const managers=[];
  const make=name=>{const m=createTaskManager({file:path.join(tmp,'media-'+name+'.json'),setTimer:()=>({}),clearTimer:()=>{},log(){}});m.configure({notify:async()=>true});managers.push(m);return m;};
@@ -53,7 +53,7 @@ export async function verifyTaskMediaBoundaries({plugins,tmp,dist}) {
   const m=make('wecom-send-'+mode),sent=[];let uploads=0;
   const code=extract(wecom,'async function sendMediaBatch(ctx, mediaUrls) {','async function prepareWeComMessage(params) {');
   const route=evaluate(code,'routeAndDispatchMessage',{
-   a100Tasks:m,CHANNEL_ID:'wecom-openclaw-plugin',StreamExpiredError:class extends Error{},
+   a100Tasks:m,CHANNEL_ID:'wecom',StreamExpiredError:class extends Error{},
    getExtendedMediaLocalRoots:async()=>[],uploadAndSendMedia:async()=>({ok:mode==='partial'&&++uploads===1}),buildMediaErrorSummary:()=> '文件发送失败 / File delivery failed',
    processTemplateCardsIfNeeded:async()=>null,sendWeComReply:async p=>sent.push(p.text),maskTemplateCardBlocks:x=>x,
    getWeComRuntime:()=>({channel:{session:{recordInboundSession:async()=>{}},reply:{dispatchReplyWithBufferedBlockDispatcher:async({dispatcherOptions:d})=>{
@@ -136,14 +136,14 @@ export async function verifyTaskMediaBoundaries({plugins,tmp,dist}) {
   const source=fs.readFileSync(path.join(plugins,'openclaw-weixin/dist/src/monitor/monitor.js'),'utf8').replace(/^import .*;\n/gm,'').replace('export async function monitorWeixinProvider','async function monitorWeixinProvider');
   const monitor=evaluate(source,'monitorWeixinProvider',{
    a100Tasks:m,logger:{withAccount:()=>quiet},redactBody:x=>x,SESSION_EXPIRED_ERRCODE:-14,
-   WeixinConfigManager:class{async getForUser(){return {}; }},resumeSession(){},pauseSession(){},getRemainingPauseMs:()=>0,
+   WeixinConfigManager:class{getCached(){return {};}async getForUser(){return {}; }},resumeSession(){},pauseSession(){},getRemainingPauseMs:()=>0,
    getSyncBufFilePath:()=>'',loadGetUpdatesBuf:()=>'',saveGetUpdatesBuf:(_p,cursor)=>saved.push(cursor),
    accountRecovery:()=>({healthy(){},begin(){},failure(){},managed(){},wait:async()=>{}}),
    getUpdates:async()=>{polls++;if(polls===1)return {ret:0,get_updates_buf:'one',msgs:[{message_id:'A',from_user_id:'peer'}]};if(polls===2)return {ret:0,get_updates_buf:'two',msgs:[{message_id:'status',from_user_id:'peer',item_list:[{text_item:{text:'查看任务'}}]}]};second.resolve();await stopPoll.promise;controller.abort();return {ret:0,msgs:[]};},
    processOneMessage:async full=>{if(full.message_id==='A')await slow.promise;seen.push(full.message_id);return m.run(ctx(full.message_id==='status'?'查看任务':'attachment','openclaw-weixin'),{},()=>{});}
   });
   const work=monitor({accountId:'a',channelRuntime:{},abortSignal:controller.signal});await second.promise;await turn();
-  assert.deepEqual(seen,['status']);assert.deepEqual(saved,[],'later cursor cannot bypass earlier admission');
+  assert.deepEqual(seen,['status']);assert.deepEqual(saved,['one','two'],'both batches are durable before their cursors advance');
   slow.resolve();await turn();await turn();assert.deepEqual(seen,['status','A']);assert.deepEqual(saved,['one','two']);
   stopPoll.resolve();await work;
  }
@@ -156,7 +156,7 @@ export async function verifyTaskMediaBoundaries({plugins,tmp,dist}) {
   const counts={old:0,new:0};
   const monitor=evaluate(source,'monitorWeixinProvider',{
    a100Tasks:m,logger:{withAccount:()=>quiet},redactBody:x=>x,SESSION_EXPIRED_ERRCODE:-14,
-   WeixinConfigManager:class{async getForUser(){return {}; }},resumeSession(){},pauseSession(){},getRemainingPauseMs:()=>0,
+   WeixinConfigManager:class{getCached(){return {};}async getForUser(){return {}; }},resumeSession(){},pauseSession(){},getRemainingPauseMs:()=>0,
    getSyncBufFilePath:()=>'',loadGetUpdatesBuf:()=>'',saveGetUpdatesBuf:(_p,cursor)=>saved.push(cursor),
    accountRecovery:()=>({healthy(){},begin(){},failure(){},managed(){},wait:async()=>{}}),
    getUpdates:async({token})=>{
@@ -169,7 +169,7 @@ export async function verifyTaskMediaBoundaries({plugins,tmp,dist}) {
   });
   const old=monitor({accountId:'a',token:'old',channelRuntime:{},abortSignal:oldController.signal});await turn();
   const fresh=monitor({accountId:'a',token:'new',channelRuntime:{},abortSignal:newController.signal});await newReady.promise;await turn();
-  assert.deepEqual(saved,['new']);oldMedia.resolve();await turn();await turn();assert.deepEqual(saved,['new']);
+  assert.deepEqual(saved,['old','new']);oldMedia.resolve();await turn();await turn();assert.deepEqual(saved,['old','new']);
   newPoll.resolve();oldPoll.resolve();await Promise.all([old,fresh]);
  }
  {
@@ -177,14 +177,15 @@ export async function verifyTaskMediaBoundaries({plugins,tmp,dist}) {
   const source=fs.readFileSync(path.join(plugins,'openclaw-weixin/dist/src/monitor/monitor.js'),'utf8').replace(/^import .*;\n/gm,'').replace('export async function monitorWeixinProvider','async function monitorWeixinProvider');
   const monitor=evaluate(source,'monitorWeixinProvider',{
    a100Tasks:m,logger:{withAccount:()=>quiet},redactBody:x=>x,SESSION_EXPIRED_ERRCODE:-14,
-   WeixinConfigManager:class{async getForUser(){return {}; }},resumeSession(){},pauseSession(){},getRemainingPauseMs:()=>0,
+   WeixinConfigManager:class{getCached(){return {};}async getForUser(){return {}; }},resumeSession(){},pauseSession(){},getRemainingPauseMs:()=>0,
    getSyncBufFilePath:()=>'',loadGetUpdatesBuf:()=>'',saveGetUpdatesBuf:(_p,cursor)=>saved.push(cursor),
    accountRecovery:()=>({healthy(){},begin(){},failure(){},managed(){},wait:async()=>{}}),
    getUpdates:async()=>{if(++polls===1)return {ret:0,get_updates_buf:'failed',msgs:[{message_id:'bad',from_user_id:'peer'}]};await turn();controller.abort();return {ret:0,get_updates_buf:'later',msgs:[]};},
    processOneMessage:async()=>{throw Error('preparation failed');}
   });
   await monitor({accountId:'a',channelRuntime:{},abortSignal:controller.signal});await turn();
-  assert.deepEqual(saved,[],'failed batch must not be skipped by a later successful poll');
+  assert.deepEqual(saved,['failed','later'],'failed message is durable before cursor advances');
+  const inbox=m.createReceiveInbox({accountId:'a'});assert.ok(inbox.pending()>=1,'unadmitted message survives for retry');
  }
  } finally {for(const m of managers)m.shutdown();}
 }
